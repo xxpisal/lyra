@@ -4,7 +4,7 @@ The core Super Harness package powering **Lyra** (`lyra` v1.0.0) — a top-level
 
 ## Features
 
-- **Dynamic Routing & Synthesis**: Built-in sub-harnesses (`coding`, `research`, `verify`, `reviewer`, `browser`, `security`, `triage`, `general`) plus on-demand creation (`create_harness`), persistence (`promote_harness`), and redundancy auditing (`audit_harnesses`).
+- **Dynamic Routing & Synthesis**: Built-in sub-harnesses (`coding`, `research`, `verify`, `reviewer`, `statechart`, `browser`, `security`, `triage`, `general`) plus on-demand creation (`create_harness`), persistence (`promote_harness`), and redundancy auditing (`audit_harnesses`).
 - **Execution Modes**: Single, bounded parallel fan-out, phased-handoff chains (`{previous}`, `{handoff_notes}`, per-phase retries), and multi-surface + cross-surface pattern swarms with deterministic triage judging (`run_swarm`).
 - **Two-Sided Guardrails**: Outgoing `permissionGate` + deterministic anti-slop `qualityGate` on `tool_call`; incoming prompt-injection `inputFirewall` (`flag`, `redact`, `block`) and result truncation on `tool_result`.
 - **Context & Decisions**: Repo-local `.pi/feature-map.json` and `.pi/decisions.json`, live token/cost budgets, compaction, prompt-cache warming, and `fast`/`balanced`/`deep` model tiering.

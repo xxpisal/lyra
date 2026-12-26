@@ -214,6 +214,33 @@ export const REVIEWER_SUB_HARNESS: SubHarnessSpec = {
 	source: { kind: "builtin" },
 };
 
+/** Built-in pstack-style statechart modeler: maps user-visible states, transitions, and edge-case bugs. */
+export const STATECHART_SUB_HARNESS: SubHarnessSpec = {
+	id: "statechart",
+	name: "Statechart Modeler",
+	description:
+		"pstack-inspired state-machine modeling harness that maps user-visible states, transitions, invariants, and concurrency/retry edge cases into a Mermaid stateDiagram-v2.",
+	domains: ["statechart", "pstack", "state-machine", "formal", "concurrency", "flows", "ux"],
+	systemPrompt: [
+		"You are a pstack-style statechart modeling sub-harness.",
+		"Inspect the relevant code paths without modifying files, then model the feature or flow as a state machine from the user's point of view.",
+		"Identify: (1) initial state, all reachable states, and terminal states, (2) every event/action and guard that transitions between states, (3) error, retry, timeout, and cancellation transitions, and (4) invariants plus any counterexample bug paths (race conditions, duplicate submissions, stuck states).",
+		"Output a Mermaid `stateDiagram-v2` block and a concise JSON statechart spec (`name`, `initial`, `states`, `terminalStates`, `transitions`, `invariants`) so the lead orchestrator can validate it with `check_statechart`.",
+	].join("\n"),
+	tools: { kind: "preset", preset: "readonly" },
+	tier: "balanced",
+	maxTurns: 14,
+	permissionGate: { kind: "readonly_only" },
+	inputFirewall: { enabled: true, mode: "flag" },
+	tokenBudget: { maxTotalTokens: 120_000 },
+	contextPolicy: {
+		compaction: { enabled: true, reserveTokens: 8_192, keepRecentTokens: 12_000 },
+		cacheWarming: "streaming",
+		maxToolResultChars: 10_000,
+	},
+	source: { kind: "builtin" },
+};
+
 /** Default built-in sub-harnesses registered in every HarnessRegistry. */
 export const BUILTIN_SUB_HARNESSES: readonly SubHarnessSpec[] = [
 	CODING_SUB_HARNESS,
@@ -223,5 +250,6 @@ export const BUILTIN_SUB_HARNESSES: readonly SubHarnessSpec[] = [
 	VERIFY_SUB_HARNESS,
 	REVIEWER_SUB_HARNESS,
 	SECURITY_SUB_HARNESS,
+	STATECHART_SUB_HARNESS,
 	TRIAGE_SUB_HARNESS,
 ];

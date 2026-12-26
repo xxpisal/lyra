@@ -53,6 +53,32 @@ export interface DecisionEntry {
 	recordedAt: string;
 }
 
+/** One transition edge in a pstack-style user-facing statechart. */
+export interface StatechartTransition {
+	from: string;
+	event: string;
+	to: string;
+	guard?: string;
+}
+
+/** Structured statechart model validated deterministically and rendered to Mermaid stateDiagram-v2. */
+export interface StatechartSpec {
+	name: string;
+	initial: string;
+	states: string[];
+	terminalStates?: string[];
+	transitions: StatechartTransition[];
+	invariants?: string[];
+}
+
+/** Deterministic validation result for a StatechartSpec. */
+export interface StatechartCheckResult {
+	valid: boolean;
+	errors: string[];
+	unreachableStates: string[];
+	deadEndStates: string[];
+}
+
 /** One user-facing feature entry in `.pi/feature-map.json`. */
 export interface FeatureMapEntry {
 	id: string;

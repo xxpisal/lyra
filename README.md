@@ -113,7 +113,7 @@ User Request
 
 ## Built-in Sub-Harnesses
 
-Lyra ships with 8 specialized sub-harnesses and can create new ephemeral or persistent harnesses on demand (`create_harness` / `promote_harness`):
+Lyra ships with 9 specialized sub-harnesses and can create new ephemeral or persistent harnesses on demand (`create_harness` / `promote_harness`):
 
 | ID | Role | Tools | Default Guardrails | Model Tier |
 |----|------|-------|--------------------|------------|
@@ -123,6 +123,7 @@ Lyra ships with 8 specialized sub-harnesses and can create new ephemeral or pers
 | `reviewer` | Backpressure code review for abstraction health, duplication, and complexity | `read`, `grep`, `find`, `ls`, `bash` | `block_destructive`, `inputFirewall` (`flag`) | `balanced` |
 | `browser` | Web inspection & browser automation via MCP browser tools | MCP browser tools + `read` | `block_destructive`, `inputFirewall` (`redact`) | `balanced` |
 | `security` | Read-only security & SRE investigation (advisories, logs, configs) | `read`, `grep`, `find`, `ls` | `readonly_only`, `inputFirewall` (`redact`) | `balanced` |
+| `statechart` | pstack-style state-machine modeling (user-visible transitions, invariants, edge cases) | `read`, `grep`, `find`, `ls` | `readonly_only`, `inputFirewall` (`flag`), `check_statechart` validator | `balanced` |
 | `triage` | Swarm judge correlating surface & pattern reports into urgency buckets | `none` | `readonly_only`, deterministic all-clear guard (`degraded` if any source failed) | `fast` |
 | `general` | General writing, reasoning, planning, and Q&A | `none` | `readonly_only` | `fast` |
 
@@ -137,6 +138,7 @@ Lyra ships with 8 specialized sub-harnesses and can create new ephemeral or pers
 | `/phased <task>` | 3-phase handoff workflow (`scout` -> `implement` -> `verify`, with `maxRetries: 1`) |
 | `/high-trust <task>` | Self-verifying loop (`scout` -> `implement` -> `verify` -> fix until all checks pass) |
 | `/swarm <goal>` | Multi-surface + cross-surface pattern swarm routed through `triage` (`page_now`, `queue_review`, `clean_run`, or `degraded`) |
+| `/statechart <flow>` | Model and deterministically validate a pstack-style Mermaid `stateDiagram-v2` before implementing or reviewing |
 | `/harnesses` | List all built-in, user (`~/.pi/agent/harnesses/`), project (`.pi/harnesses/`), and ephemeral sub-harnesses |
 | `/harness <id \| auto>` | Pin routing to a specific sub-harness or return to automatic routing |
 | `/promote <id> [user \| project]` | Save a proven ephemeral sub-harness to disk for future sessions |

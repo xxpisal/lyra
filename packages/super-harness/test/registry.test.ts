@@ -72,7 +72,7 @@ describe("HarnessRegistry", () => {
 		rmSync(tempRoot, { recursive: true, force: true });
 	});
 
-	it("seeds built-in browser, coding, general, research, reviewer, security, triage, and verify sub-harnesses", () => {
+	it("seeds built-in browser, coding, general, research, reviewer, security, statechart, triage, and verify sub-harnesses", () => {
 		const registry = new HarnessRegistry({ cwd, agentDir });
 		expect(registry.list().map((h) => h.id)).toEqual([
 			"browser",
@@ -81,6 +81,7 @@ describe("HarnessRegistry", () => {
 			"research",
 			"reviewer",
 			"security",
+			"statechart",
 			"triage",
 			"verify",
 		]);
@@ -94,6 +95,7 @@ describe("HarnessRegistry", () => {
 		});
 		expect(registry.get("security")?.tools).toEqual({ kind: "preset", preset: "readonly" });
 		expect(registry.get("security")?.inputFirewall).toEqual({ enabled: true, mode: "redact" });
+		expect(registry.get("statechart")?.tools).toEqual({ kind: "preset", preset: "readonly" });
 		expect(registry.get("triage")?.tools).toEqual({ kind: "preset", preset: "none" });
 		expect(registry.get("verify")?.tools).toEqual({
 			kind: "allowlist",

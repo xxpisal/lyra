@@ -14,6 +14,7 @@ import { loadOAuthProvidersFile, registerGenericOAuthProviders } from "./oauth-p
 import { HarnessRegistry, type HarnessRegistryOptions } from "./registry.ts";
 import { addUsage, createEmptyUsage, SubHarnessRunner } from "./runner.ts";
 import { formatToolLoadout } from "./schema.ts";
+import { formatStatechartReport, validateStatechart } from "./statechart.ts";
 import { auditHarnesses, formatHarnessAudit, runSwarm, type SwarmRunOutcome } from "./swarm.ts";
 import type {
 	ContextPolicySpec,
@@ -245,6 +246,29 @@ const RecordDecisionParams = Type.Object({
 	files: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
 });
 
+const CheckStatechartParams = Type.Object({
+	name: Type.String({ description: "Name of the feature or flow modeled by this statechart" }),
+	initial: Type.String({ description: "Initial state name" }),
+	states: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "All valid state names" }),
+	terminalStates: Type.Optional(
+		Type.Array(Type.String({ minLength: 1 }), { description: "Optional terminal/end states" }),
+	),
+	transitions: Type.Array(
+		Type.Object({
+			from: Type.String({ minLength: 1 }),
+			event: Type.String({ minLength: 1 }),
+			to: Type.String({ minLength: 1 }),
+			guard: Type.Optional(Type.String({ minLength: 1 })),
+		}),
+		{ description: "State transitions with event labels and optional guards" },
+	),
+	invariants: Type.Optional(
+		Type.Array(Type.String({ minLength: 1 }), {
+			description: "Properties that must hold across all reachable states",
+		}),
+	),
+});
+
 type RunSwarmDetails = { kind: "progress"; activeHarnessId: string } | { kind: "completed"; outcome: SwarmRunOutcome };
 
 type CreateHarnessDetails = { kind: "created"; spec: SubHarnessSpec } | { kind: "error"; errors: string[] };
@@ -320,7 +344,7 @@ function buildLyraSystemPrompt(
 		"## Lyra — Super Harness Orchestration",
 		"",
 		"### Operating Protocol",
-		"1. **Router (classify & dispatch):** Inspect the task and pick a matching domain sub-harness (`coding`, `research`, `verify`, `reviewer`, `browser`, `security`, `triage`, `general`, or a custom one). If no existing sub-harness fits, call `create_harness` to spin up an ephemeral domain sub-harness on demand (promote it later with `promote_harness` if reusable; periodically run `audit_harnesses` to prune redundant duplicates).",
+		"1. **Router (classify & dispatch):** Inspect the task and pick a matching domain sub-harness (`coding`, `research`, `verify`, `reviewer`, `statechart`, `browser`, `security`, `triage`, `general`, or a custom one). If no existing sub-harness fits, call `create_harness` to spin up an ephemeral domain sub-harness on demand (promote it later with `promote_harness` if reusable; periodically run `audit_harnesses` to prune redundant duplicates).",
 		"2. **Anti-Slop & Expected Pain:** Match planning and review rigor to expected pain (`P(change) × cost to change`). Prototypes/experiments can move fast; schemas, APIs, and long-lived architecture deserve upfront alignment and `record_decision` in `.pi/decisions.json`. Never dump unreviewed output that costs the reader more attention than it took to generate.",
 		"3. **Two-Sided Defense & Scoped Credentials:** Every sub-harness uses least-privilege tools, an outgoing `permissionGate` + `qualityGate` (`tool_call`), an incoming `inputFirewall` (`tool_result`) to screen untrusted external text for prompt injections, `tokenBudget`, `tier` (`fast`/`balanced`/`deep`), and `contextPolicy`. Investigation harnesses (`security`, `research`) stay read-only and recommend actions for humans.",
 		"4. **Factory Backpressure & Swarm Loops:** For long-lived code changes, pair `coding` with backpressure: `verify` (tests/lint/build) + `reviewer` (agentic code review for abstractions, duplication, and complexity) before returning to the human. For multi-surface security/SRE/audit investigations, use `run_swarm` (surface + cross-surface pattern agents -> `triage` judge).",
@@ -918,6 +942,21 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			},
 		});
 
+		pi.registerTool({
+			name: "check_statechart",
+			label: "Check Statechart",
+			description:
+				"Deterministically validate a pstack-style statechart (unreachable states, dead-end states, undefined targets, duplicate edges) and render a Mermaid stateDiagram-v2.",
+			parameters: CheckStatechartParams,
+			async execute(_toolCallId, params) {
+				const check = validateStatechart(params);
+				return {
+					content: [{ type: "text", text: formatStatechartReport(params, check) }],
+					details: { spec: params, check },
+				};
+			},
+		});
+
 		pi.registerCommand("harnesses", {
 			description: "List all registered sub-harnesses",
 			handler: async (_args, ctx) => {
@@ -1116,6 +1155,27 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					return;
 				}
 				ctx.ui.notify(`Architectural Decisions:\n${formatDecisionsForPrompt(loaded.decisions, 20)}`, "info");
+			},
+		});
+
+		pi.registerCommand("statechart", {
+			description: "Model and validate a user-facing statechart (pstack style) before implementing or reviewing",
+			handler: async (args, ctx) => {
+				const flow = args.trim();
+				if (!flow) {
+					ctx.ui.notify("Usage: /statechart <feature, flow, or bug to model>", "warning");
+					return;
+				}
+				pi.sendUserMessage(
+					[
+						"Model this flow using Lyra's **pstack-style statechart workflow**:",
+						"1. Invoke `statechart` sub-harness to inspect the relevant code/flow and map states, events, guards, error/retry transitions, and invariants.",
+						"2. Run `check_statechart` on the resulting state machine to deterministically catch unreachable states, dead-ends, or missing targets.",
+						"3. Present the validated Mermaid `stateDiagram-v2`, invariants, and any edge-case bug paths clearly.",
+						"",
+						`Flow: ${flow}`,
+					].join("\n"),
+				);
 			},
 		});
 	};

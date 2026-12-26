@@ -65,6 +65,7 @@ export {
 	RESEARCH_SUB_HARNESS,
 	REVIEWER_SUB_HARNESS,
 	SECURITY_SUB_HARNESS,
+	STATECHART_SUB_HARNESS,
 	TRIAGE_SUB_HARNESS,
 	VERIFY_SUB_HARNESS,
 } from "./presets.ts";
@@ -94,6 +95,11 @@ export {
 	validateSubHarnessDefinition,
 } from "./schema.ts";
 export {
+	formatStatechartReport,
+	renderStatechartMermaid,
+	validateStatechart,
+} from "./statechart.ts";
+export {
 	auditHarnesses,
 	formatHarnessAudit,
 	type HarnessOverlapFinding,
@@ -117,6 +123,9 @@ export type {
 	ModelTierMap,
 	PermissionGateSpec,
 	QualityGateSpec,
+	StatechartCheckResult,
+	StatechartSpec,
+	StatechartTransition,
 	SubHarnessDefinition,
 	SubHarnessEvent,
 	SubHarnessRunResult,
