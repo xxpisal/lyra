@@ -3,7 +3,7 @@ import { keyText, type Theme } from "@earendil-works/pi-coding-agent";
 import { foregroundAnsi, rgbColor, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.0.2";
+export const LYRA_VERSION = "1.0.3";
 
 const RESET = "\x1b[0m";
 const ITALIC = "\x1b[3m";
@@ -76,6 +76,8 @@ export interface LyraFooterState {
 	thinkingLevel?: string;
 	/** Estimated context window fill percentage (0-100), if known. */
 	contextPercent?: number | null;
+	/** True when running on an automatic failover model after a provider rate-limit or quota error. */
+	usingFallback?: boolean;
 	/** True while the agent or a sub-harness is actively executing. */
 	isWorking?: boolean;
 	/** Live activity description shown next to the pink block meter (e.g. `coding › edit src/cli.ts`). */
@@ -261,7 +263,14 @@ export function renderLyraFooterLines(theme: Theme, width: number, state: LyraFo
 
 	const totalPrompt = state.usage.input + state.usage.cacheRead;
 	const cachePct = totalPrompt > 0 ? Math.round((state.usage.cacheRead / totalPrompt) * 100) : 0;
-	const modelSeg = state.modelId ? renderBracketSegment(theme, theme.fg("text", state.modelId)) : "";
+	const modelSeg = state.modelId
+		? renderBracketSegment(
+				theme,
+				state.usingFallback
+					? `${theme.fg("text", state.modelId)} ${amberAnsi}↻${RESET}`
+					: theme.fg("text", state.modelId),
+			)
+		: "";
 
 	if (state.isWorking) {
 		const pct = computeWorkingPercent(state);

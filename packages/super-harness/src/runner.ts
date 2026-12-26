@@ -11,6 +11,7 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { type ProviderHealthTracker, resolveFailoverModel } from "./failover.ts";
 import { checkTokenBudget, createSubHarnessGuardrailsExtension } from "./guardrails.ts";
 import { extractHandoffNote, formatPhaseHandoffHistory, HANDOFF_NOTE_INSTRUCTION } from "./handoff.ts";
 import type { HarnessRegistry } from "./registry.ts";
@@ -58,6 +59,10 @@ export interface RunSubHarnessOptions {
 	defaultModel?: Model<Api>;
 	/** Optional logical tier -> model ID mapping (`fast`, `balanced`, `deep`). */
 	modelTiers?: ModelTierMap;
+	/** Optional shared provider health tracker for automatic failover on 429/quota errors. */
+	providerHealth?: ProviderHealthTracker;
+	/** Optional explicit fallback model IDs (`provider/id` or `id`) tried in order on failover. */
+	fallbackModels?: readonly string[];
 	/** Default thinking level inherited from the parent when the sub-harness does not specify one. */
 	defaultThinkingLevel?: ThinkingLevel;
 	/** SettingsManager to share with the sub-harness session (overridden if spec defines contextPolicy). */
@@ -144,18 +149,39 @@ function resolveSpecModel(
 function buildSubHarnessSettingsManager(
 	baseSettings: SettingsManager | undefined,
 	contextPolicy: ContextPolicySpec | undefined,
+	disableAutoRetry = false,
 ): SettingsManager {
-	if (!contextPolicy) {
+	if (!contextPolicy && !disableAutoRetry) {
 		return baseSettings ?? SettingsManager.inMemory();
 	}
 	const initial: Record<string, unknown> = {};
-	if (contextPolicy.compaction) {
+	if (contextPolicy?.compaction) {
 		initial.compaction = { ...contextPolicy.compaction };
 	}
-	if (contextPolicy.cacheWarming !== undefined) {
+	if (contextPolicy?.cacheWarming !== undefined) {
 		initial.cacheWarming = contextPolicy.cacheWarming;
 	}
+	if (disableAutoRetry) {
+		initial.retry = { enabled: false };
+	}
 	return SettingsManager.inMemory(initial);
+}
+
+const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
+
+function resolveThinkingLevel(
+	spec: SubHarnessSpec,
+	defaultThinkingLevel: ThinkingLevel | undefined,
+): ThinkingLevel | undefined {
+	const fastOverride = process.env.LYRA_FAST_THINKING as ThinkingLevel | undefined;
+	if (
+		fastOverride &&
+		VALID_THINKING_LEVELS.has(fastOverride) &&
+		(spec.tier === "fast" || spec.thinkingLevel === "low")
+	) {
+		return fastOverride;
+	}
+	return spec.thinkingLevel ?? defaultThinkingLevel;
 }
 
 /** Run a single specialized sub-harness in an isolated in-process Pi AgentSession. */
@@ -163,6 +189,71 @@ export async function runSubHarness(
 	spec: SubHarnessSpec,
 	task: string,
 	options: RunSubHarnessOptions = {},
+): Promise<SubHarnessRunResult> {
+	const initialModel = resolveSpecModel(
+		spec.model,
+		spec.tier,
+		options.modelTiers,
+		options.modelRuntime,
+		options.modelRegistry,
+		options.defaultModel,
+	);
+	const available = options.modelRuntime
+		? options.modelRuntime.getAvailableSnapshot()
+		: options.modelRegistry?.getAvailable();
+
+	// If the chosen provider is already known to be in cooldown or exhausted, start directly on a healthy fallback.
+	let activeModel = initialModel;
+	if (
+		initialModel &&
+		options.providerHealth &&
+		available &&
+		!options.providerHealth.isAvailable(initialModel.provider)
+	) {
+		const preemptive = resolveFailoverModel({
+			failedModel: initialModel,
+			availableModels: available,
+			health: options.providerHealth,
+			configuredFallbacks: options.fallbackModels,
+			preferredTier: spec.tier,
+		});
+		if (preemptive) {
+			activeModel = preemptive;
+		}
+	}
+
+	const firstAttempt = await runSubHarnessAttempt(spec, task, options, activeModel);
+	if (
+		firstAttempt.kind === "failed" &&
+		activeModel &&
+		options.providerHealth &&
+		available &&
+		!options.signal?.aborted
+	) {
+		const failure = options.providerHealth.recordError(activeModel.provider, firstAttempt.error);
+		if (failure.kind !== "none") {
+			const fallback = resolveFailoverModel({
+				failedModel: activeModel,
+				availableModels: available,
+				health: options.providerHealth,
+				configuredFallbacks: options.fallbackModels,
+				preferredTier: spec.tier,
+			});
+			if (fallback) {
+				const retryAttempt = await runSubHarnessAttempt(spec, task, options, fallback);
+				addUsage(retryAttempt.usage, firstAttempt.usage);
+				return retryAttempt;
+			}
+		}
+	}
+	return firstAttempt;
+}
+
+async function runSubHarnessAttempt(
+	spec: SubHarnessSpec,
+	task: string,
+	options: RunSubHarnessOptions,
+	model: Model<Api> | undefined,
 ): Promise<SubHarnessRunResult> {
 	const usage = createEmptyUsage();
 
@@ -183,26 +274,16 @@ export async function runSubHarness(
 
 	const cwd = options.cwd ?? process.cwd();
 	const agentDir = options.agentDir ?? getAgentDir();
-	const settingsManager = buildSubHarnessSettingsManager(options.settingsManager, spec.contextPolicy);
-	const model = resolveSpecModel(
-		spec.model,
-		spec.tier,
-		options.modelTiers,
-		options.modelRuntime,
-		options.modelRegistry,
-		options.defaultModel,
+	const settingsManager = buildSubHarnessSettingsManager(
+		options.settingsManager,
+		spec.contextPolicy,
+		Boolean(options.providerHealth),
 	);
-	const thinkingLevel = spec.thinkingLevel ?? options.defaultThinkingLevel;
+	const thinkingLevel = resolveThinkingLevel(spec, options.defaultThinkingLevel);
 	const resolvedTools = resolveToolLoadout(spec.tools);
 
-	const extensionFactories: InlineExtension[] = [];
-	const hasGate = spec.permissionGate !== undefined && spec.permissionGate.kind !== "allow_all";
-	const hasQualityGate = spec.qualityGate !== undefined;
-	const hasFirewall = Boolean(spec.inputFirewall?.enabled);
-	const hasResultCap =
-		spec.contextPolicy?.maxToolResultChars !== undefined && spec.contextPolicy.maxToolResultChars > 0;
-	if (hasGate || hasQualityGate || hasFirewall || hasResultCap) {
-		extensionFactories.push({
+	const extensionFactories: InlineExtension[] = [
+		{
 			name: `guardrails:${spec.id}`,
 			factory: createSubHarnessGuardrailsExtension({
 				harnessId: spec.id,
@@ -218,8 +299,8 @@ export async function runSubHarness(
 					options.onEvent?.({ kind: "tool_injection_flagged", harnessId: spec.id, toolName, mode, matches });
 				},
 			}),
-		});
-	}
+		},
+	];
 
 	const effectiveSystemPrompt = `${spec.systemPrompt}${HANDOFF_NOTE_INSTRUCTION}`;
 	const resourceLoader = new DefaultResourceLoader({

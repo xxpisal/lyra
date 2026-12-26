@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionFactory, ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
+import { redactSecrets } from "./secrets.ts";
 import type {
 	InputFirewallMode,
 	InputFirewallSpec,
@@ -395,6 +396,8 @@ export interface SubHarnessGuardrailsOptions {
 	qualityGate?: QualityGateSpec;
 	inputFirewall?: InputFirewallSpec;
 	maxToolResultChars?: number;
+	/** Redact API keys, tokens, and private keys from tool outputs before sending to LLMs. Default: `true`. */
+	redactOutboundSecrets?: boolean;
 	confirm?: (title: string, message: string) => Promise<boolean>;
 	onBlocked?: (toolName: string, reason: string) => void;
 	onInjectionFlagged?: (toolName: string, mode: InputFirewallMode, matches: string[]) => void;
@@ -411,6 +414,7 @@ export function createSubHarnessGuardrailsExtension(options: SubHarnessGuardrail
 		qualityGate,
 		inputFirewall,
 		maxToolResultChars,
+		redactOutboundSecrets = true,
 		confirm,
 		onBlocked,
 		onInjectionFlagged,
@@ -457,12 +461,19 @@ export function createSubHarnessGuardrailsExtension(options: SubHarnessGuardrail
 
 		const hasFirewall = Boolean(inputFirewall?.enabled);
 		const hasResultCap = maxToolResultChars !== undefined && maxToolResultChars > 0;
-		if (hasFirewall || hasResultCap) {
+		if (hasFirewall || hasResultCap || redactOutboundSecrets) {
 			pi.on("tool_result", (event: ToolResultEvent) => {
 				let modified = false;
 				const nextContent = event.content.map((part) => {
 					if (part.type !== "text") return part;
 					let text = part.text;
+					if (redactOutboundSecrets) {
+						const cleaned = redactSecrets(text);
+						if (cleaned.redacted) {
+							modified = true;
+							text = cleaned.text;
+						}
+					}
 					if (hasFirewall) {
 						const screened = screenToolResult(text, inputFirewall);
 						if (screened.flagged) {

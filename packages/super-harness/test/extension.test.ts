@@ -304,8 +304,8 @@ describe("createSuperHarnessExtension", () => {
 		}
 	});
 
-	it("renders the Editorial Ribbon ANSI Shadow LYRA v1.0.2 header and footer", () => {
-		expect(LYRA_VERSION).toBe("1.0.2");
+	it("renders the Editorial Ribbon ANSI Shadow LYRA v1.0.3 header and footer", () => {
+		expect(LYRA_VERSION).toBe("1.0.3");
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,
@@ -324,7 +324,7 @@ describe("createSuperHarnessExtension", () => {
 		expect(joined).not.toContain("\x1b]1337;");
 		expect(plain).not.toContain("▎");
 		expect(plain).toContain("██╗     ██╗   ██╗██████╗  █████╗");
-		expect(plain).toContain("Lyra v1.0.2 · by Pisal HENG");
+		expect(plain).toContain("Lyra v1.0.3 · by Pisal HENG");
 		expect(plain).toContain("[4 harnesses]");
 		expect(plain).toContain("75% cached");
 

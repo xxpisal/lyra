@@ -13,6 +13,16 @@ export {
 	type SuperHarnessExtensionOptions,
 } from "./extension.ts";
 export {
+	classifyProviderError,
+	formatProviderHealthSummary,
+	loadConfiguredFallbackModels,
+	type ProviderFailureClass,
+	type ProviderHealthState,
+	ProviderHealthTracker,
+	type ResolveFailoverOptions,
+	resolveFailoverModel,
+} from "./failover.ts";
+export {
 	formatFeatureMapForPrompt,
 	type LoadFeatureMapResult,
 	loadFeatureMap,
@@ -95,6 +105,10 @@ export {
 	type ValidateDefinitionOptions,
 	validateSubHarnessDefinition,
 } from "./schema.ts";
+export {
+	redactSecrets,
+	type SecretRedactionResult,
+} from "./secrets.ts";
 export {
 	formatStatechartReport,
 	renderStatechartMermaid,

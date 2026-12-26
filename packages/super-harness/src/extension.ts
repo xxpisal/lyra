@@ -9,12 +9,21 @@ import type {
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { appendDecision, formatDecisionsForPrompt, loadDecisions } from "./decisions.ts";
+import {
+	formatProviderHealthSummary,
+	loadConfiguredFallbackModels,
+	ProviderHealthTracker,
+	resolveFailoverModel,
+} from "./failover.ts";
 import { formatFeatureMapForPrompt, loadFeatureMap } from "./feature-map.ts";
+import { evaluatePermissionGate, evaluateQualityGate } from "./guardrails.ts";
 import { LYRA_VERSION, renderLyraFooterLines, renderLyraHeaderLines } from "./header.ts";
 import { loadOAuthProvidersFile, registerGenericOAuthProviders } from "./oauth-provider.ts";
+import { CODING_SUB_HARNESS } from "./presets.ts";
 import { HarnessRegistry, type HarnessRegistryOptions } from "./registry.ts";
 import { addUsage, createEmptyUsage, SubHarnessRunner } from "./runner.ts";
 import { formatToolLoadout } from "./schema.ts";
+import { redactSecrets } from "./secrets.ts";
 import { formatStatechartReport, validateStatechart } from "./statechart.ts";
 import { auditHarnesses, formatHarnessAudit, runSwarm, type SwarmRunOutcome } from "./swarm.ts";
 import type {
@@ -355,10 +364,10 @@ function buildLyraSystemPrompt(
 		"## Lyra — Super Harness Orchestration",
 		"",
 		"### Operating Protocol",
-		"1. **Smart Routing Ladder (answer directly before delegating):**",
+		"1. **Smart Routing Ladder (Pi speed on small tasks, multi-agent rigor on big work):**",
 		"   - **Already in conversation context?** Answer directly with zero tool calls — never re-read or re-dispatch for information you already know.",
-		"   - **Quick read-only lookup (1–3 known files, quick `grep`/`find`/`ls`)?** Use your direct `read`, `grep`, `find`, or `ls` tools in this session instead of spawning a sub-harness.",
-		"   - **Broad exploration, edits, builds/tests, or multi-step work?** Dispatch via `invoke_harness` to the matching domain sub-harness (`coding`, `research`, `verify`, `reviewer`, `statechart`, `browser`, `security`, `triage`, `general`, or synthesize a new one via `create_harness`; promote reusable ones with `promote_harness` and prune duplicates with `audit_harnesses`). Batch related questions into **one** call instead of making sequential calls to the same sub-harness.",
+		"   - **Quick read-only lookup or small 1–2 file edit?** Use your direct `read`, `grep`, `find`, `ls`, `edit`, or `write` tools in this warm session instead of spawning a sub-harness (your direct edits are protected by the same anti-slop `qualityGate` and `permissionGate`).",
+		"   - **Multi-file feature, shell/build/test runs, broad exploration, or parallel work?** Dispatch via `invoke_harness` to the matching domain sub-harness (`coding`, `research`, `verify`, `reviewer`, `statechart`, `browser`, `security`, `triage`, `general`, or synthesize a new one via `create_harness`; promote reusable ones with `promote_harness` and prune duplicates with `audit_harnesses`). Batch related questions into **one** call instead of sequential calls to the same sub-harness.",
 		"2. **Anti-Slop & Expected Pain:** Match planning and review rigor to expected pain (`P(change) × cost to change`). Prototypes/experiments can move fast; schemas, APIs, and long-lived architecture deserve upfront alignment and `record_decision` in `.pi/decisions.json`. Never dump unreviewed output that costs the reader more attention than it took to generate.",
 		"3. **Two-Sided Defense & Scoped Credentials:** Every sub-harness uses least-privilege tools, an outgoing `permissionGate` + `qualityGate` (`tool_call`), an incoming `inputFirewall` (`tool_result`) to screen untrusted external text for prompt injections, `tokenBudget`, `tier` (`fast`/`balanced`/`deep`), and `contextPolicy`. Investigation harnesses (`security`, `research`) stay read-only and recommend actions for humans.",
 		"4. **Factory Backpressure & Swarm Loops:** For long-lived code changes, pair `coding` with backpressure: `verify` (tests/lint/build) + `reviewer` (agentic code review for abstractions, duplication, and complexity) before returning to the human. For multi-surface security/SRE/audit investigations, use `run_swarm` (surface + cross-surface pattern agents -> `triage` judge).",
@@ -481,6 +490,9 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 
 		let registry = options.registry ?? new HarnessRegistry(options);
 		let runner = new SubHarnessRunner(registry);
+		const providerHealth = new ProviderHealthTracker();
+		const fallbackModels = loadConfiguredFallbackModels(options.agentDir);
+		let usingFallback = false;
 		let pinnedHarnessId: string | undefined;
 		let activeHarnessLabel: string | undefined;
 		let isWorking = false;
@@ -620,6 +632,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 								modelId: ctx.model?.id,
 								thinkingLevel: pi.getThinkingLevel(),
 								contextPercent: ctx.getContextUsage()?.percent ?? null,
+								usingFallback,
 								isWorking,
 								activityText,
 								elapsedMs: isWorking ? Date.now() - workStartedAt : 0,
@@ -665,7 +678,45 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			}
 		});
 
-		pi.on("turn_end", (event) => {
+		pi.on("tool_call", (event) => {
+			const input = event.input as Record<string, unknown>;
+			const qualityReason = evaluateQualityGate(CODING_SUB_HARNESS.qualityGate, event.toolName, input);
+			if (qualityReason) {
+				return { block: true, reason: `[lyra] ${qualityReason}` };
+			}
+			const permReason = evaluatePermissionGate({ kind: "block_destructive" }, event.toolName, input);
+			if (permReason) {
+				return { block: true, reason: `[lyra] ${permReason}` };
+			}
+		});
+
+		pi.on("tool_result", (event) => {
+			let modified = false;
+			const nextContent = event.content.map((part) => {
+				if (part.type !== "text") return part;
+				const cleaned = redactSecrets(part.text);
+				if (!cleaned.redacted) return part;
+				modified = true;
+				return { ...part, text: cleaned.text };
+			});
+			if (!modified) return;
+			return { content: nextContent };
+		});
+
+		pi.on("after_provider_response", (event, ctx) => {
+			if (ctx.model?.provider) {
+				providerHealth.recordResponse(ctx.model.provider, event.status, event.headers);
+			}
+		});
+
+		pi.on("model_select", (event) => {
+			if (event.source === "set") {
+				usingFallback = false;
+				requestUiRender?.();
+			}
+		});
+
+		pi.on("turn_end", async (event, ctx) => {
 			if (event.message.role === "assistant") {
 				const u = event.message.usage;
 				sessionUsage.input += u.input;
@@ -674,6 +725,29 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				sessionUsage.cacheWrite += u.cacheWrite;
 				sessionUsage.cost += u.cost.total;
 				sessionUsage.totalTokens += u.totalTokens;
+
+				if (event.message.stopReason === "error" && ctx.model) {
+					const errMsg = event.message.errorMessage ?? "";
+					const failure = providerHealth.recordError(ctx.model.provider, errMsg);
+					if (failure.kind !== "none") {
+						const fallback = resolveFailoverModel({
+							failedModel: ctx.model,
+							availableModels: ctx.modelRegistry.getAvailable(),
+							health: providerHealth,
+							configuredFallbacks: fallbackModels,
+						});
+						if (fallback) {
+							const switched = await pi.setModel(fallback);
+							if (switched) {
+								usingFallback = true;
+								ctx.ui.notify(
+									`Provider "${ctx.model.provider}" ${failure.kind} — switched to ${fallback.provider}/${fallback.id}.`,
+									"warning",
+								);
+							}
+						}
+					}
+				}
 				requestUiRender?.();
 			}
 		});
@@ -862,6 +936,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						modelRegistry: ctx.modelRegistry,
 						defaultModel: ctx.model,
 						modelTiers: options.modelTiers,
+						providerHealth,
+						fallbackModels,
 						settingsManager: options.settingsManager,
 						confirm: ctx.hasUI ? (title, message) => ctx.ui.confirm(title, message) : undefined,
 						signal,
@@ -1132,6 +1208,24 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					content: [{ type: "text", text: formatStatechartReport(params, check) }],
 					details: { spec: params, check },
 				};
+			},
+		});
+
+		pi.registerCommand("providers", {
+			description: "Show authenticated provider health, rate-limit status, and failover order (/providers [reset])",
+			handler: async (args, ctx) => {
+				const available = ctx.modelRegistry.getAvailable();
+				if (args.trim().toLowerCase() === "reset") {
+					for (const m of available) {
+						providerHealth.markHealthy(m.provider);
+					}
+					usingFallback = false;
+					requestUiRender?.();
+					ctx.ui.notify("Reset health status for all providers.", "info");
+					return;
+				}
+				const report = formatProviderHealthSummary(available, providerHealth, ctx.model, fallbackModels);
+				ctx.ui.notify(report, "info");
 			},
 		});
 
