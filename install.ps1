@@ -1,10 +1,11 @@
-﻿$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Stop"
 
 $RepoUrl = if ($env:LYRA_REPO_URL) { $env:LYRA_REPO_URL } else { "https://github.com/xxpisal/lyra.git" }
 $InstallDir = if ($env:LYRA_HOME) { $env:LYRA_HOME } else { Join-Path $HOME ".lyra" }
 $BinDir = if ($env:LYRA_BIN_DIR) { $env:LYRA_BIN_DIR } else { Join-Path $HOME ".local\bin" }
 
 $Esc = [char]27
+$Block = [string][char]0x25A0
 $Pink = "$Esc[38;2;255;77;148m"
 $DimBar = "$Esc[38;2;68;74;92m"
 $Muted = "$Esc[38;2;140;148;166m"
@@ -15,8 +16,8 @@ $BarWidth = 40
 function Draw-Progress([int]$Pct) {
 	$filled = [math]::Floor($Pct * $BarWidth / 100)
 	$empty = $BarWidth - $filled
-	$barFilled = "■" * $filled
-	$barEmpty = "■" * $empty
+	$barFilled = $Block * $filled
+	$barEmpty = $Block * $empty
 	Write-Host -NoNewline "`r$Pink$barFilled$DimBar$barEmpty $Pink$("{0,3}" -f $Pct)%$Reset"
 }
 
