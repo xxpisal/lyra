@@ -1,6 +1,6 @@
 # Lyra Documentation
 
-**Lyra** (`lyra` v1.0.0) is a Super Harness AI coding and operations CLI built on top of [Pi](https://pi.dev).
+**Lyra** (`lyra` v1.0.1) is a Super Harness AI coding and operations CLI built on top of [Pi](https://pi.dev).
 
 Instead of running one monolithic agent with every tool enabled, Lyra acts as a **top-level router and orchestrator**. It classifies each request, dispatches it to specialized domain **sub-harnesses** (or synthesizes new ones on demand), enforces two-sided guardrails, and returns concise handoff notes and verified results.
 
@@ -60,7 +60,7 @@ Ensure `~/.local/bin` is on your `PATH`, then verify:
 
 ```bash
 lyra --version
-# lyra 1.0.0
+# lyra 1.0.1
 ```
 
 ### Run as a Pi Extension

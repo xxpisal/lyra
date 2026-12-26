@@ -89,6 +89,29 @@ function resolveTierModelId(
 	}
 }
 
+const FAST_MODEL_NAME_RE = /(?:^|[-_./])(haiku|flash|mini|nano|lite)(?:$|[-_./])/i;
+
+function pickFastTierFallbackModel(
+	available: readonly Model<Api>[],
+	defaultModel: Model<Api> | undefined,
+): Model<Api> | undefined {
+	if (!defaultModel) return undefined;
+	if (FAST_MODEL_NAME_RE.test(defaultModel.id)) return defaultModel;
+
+	const sameProviderFast = available.filter(
+		(m) =>
+			m.provider === defaultModel.provider &&
+			m.id !== defaultModel.id &&
+			FAST_MODEL_NAME_RE.test(m.id) &&
+			(defaultModel.cost.input <= 0 || m.cost.input <= 0 || m.cost.input < defaultModel.cost.input),
+	);
+	if (sameProviderFast.length === 0) return defaultModel;
+
+	// Prefer the highest-capability (most expensive among fast models, i.e. flash over flash-lite) or first match.
+	sameProviderFast.sort((a, b) => b.cost.input - a.cost.input);
+	return sameProviderFast[0];
+}
+
 function resolveSpecModel(
 	specModel: string | undefined,
 	specTier: HarnessModelTier | undefined,
@@ -97,9 +120,14 @@ function resolveSpecModel(
 	modelRegistry: ModelRegistry | undefined,
 	defaultModel: Model<Api> | undefined,
 ): Model<Api> | undefined {
-	const requested = specModel ?? resolveTierModelId(specTier, modelTiers);
-	if (!requested) return defaultModel;
 	const available = modelRuntime ? modelRuntime.getAvailableSnapshot() : modelRegistry?.getAvailable();
+	const requested = specModel ?? resolveTierModelId(specTier, modelTiers);
+	if (!requested) {
+		if (specTier === "fast" && available) {
+			return pickFastTierFallbackModel(available, defaultModel);
+		}
+		return defaultModel;
+	}
 	if (!available) return defaultModel;
 
 	const slashIndex = requested.indexOf("/");

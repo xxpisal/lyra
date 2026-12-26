@@ -151,6 +151,7 @@ describe("createSuperHarnessExtension", () => {
 			expect(capturedSuperSystemPrompt).toContain("Pisal HENG");
 			expect(capturedSuperSystemPrompt).toContain("Mario Zechner / Earendil Works");
 			expect(capturedSuperSystemPrompt).toContain("## Lyra — Super Harness Orchestration");
+			expect(capturedSuperSystemPrompt).toContain("Smart Routing Ladder");
 			expect(capturedSuperSystemPrompt).not.toContain("running inside pi");
 			expect(capturedSuperSystemPrompt).toContain("`coding`");
 			expect(capturedSuperSystemPrompt).toContain("`general`");
@@ -223,8 +224,88 @@ describe("createSuperHarnessExtension", () => {
 		}
 	});
 
-	it("renders the Editorial Ribbon ANSI Shadow LYRA v1.0.0 header and footer", () => {
-		expect(LYRA_VERSION).toBe("1.0.0");
+	it("retains full output for single invoke_harness calls even when <handoff_note> is present", async () => {
+		const faux = fauxProvider({ provider: "faux-super-full-output" });
+		let toolResultTextSeenByRouter = "";
+		faux.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("invoke_harness", {
+						harnessId: "general",
+						task: "Explain what Orion does.",
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage(
+				[
+					"Orion is an interactive CLI game engine with hot-reload mock previews.",
+					"",
+					"<handoff_note>",
+					"- Read PROMPT.md and PROJECT.md",
+					"- Follow Build -> Play -> Feedback -> Repeat",
+					"</handoff_note>",
+				].join("\n"),
+			),
+			(context) => {
+				const toolResult = context.messages.findLast((m) => m.role === "toolResult");
+				if (toolResult && Array.isArray(toolResult.content)) {
+					toolResultTextSeenByRouter = toolResult.content
+						.filter((p): p is { type: "text"; text: string } => p.type === "text")
+						.map((p) => p.text)
+						.join("\n");
+				}
+				return fauxAssistantMessage("Orion is an interactive CLI game engine.");
+			},
+		]);
+
+		const modelRuntime = await createTestModelRuntime(faux, agentDir);
+		const settingsManager = SettingsManager.inMemory();
+		const registry = new HarnessRegistry({ cwd, agentDir });
+		const sessionManager = SessionManager.inMemory(cwd);
+
+		const resourceLoader = new DefaultResourceLoader({
+			cwd,
+			agentDir,
+			settingsManager,
+			noExtensions: true,
+			noPromptTemplates: true,
+			noThemes: true,
+			noSkills: true,
+			extensionFactories: [
+				createSuperHarnessExtension({
+					registry,
+					modelRuntime,
+					settingsManager,
+					agentDir,
+				}),
+			],
+		});
+		await resourceLoader.reload();
+
+		const { session } = await createAgentSession({
+			cwd,
+			agentDir,
+			modelRuntime,
+			model: faux.getModel(),
+			noTools: "builtin",
+			resourceLoader,
+			sessionManager,
+			settingsManager,
+		});
+
+		try {
+			await session.bindExtensions({});
+			await session.prompt("What does Orion do?");
+			expect(toolResultTextSeenByRouter).toContain("interactive CLI game engine");
+			expect(toolResultTextSeenByRouter).toContain("Build -> Play -> Feedback -> Repeat");
+		} finally {
+			session.dispose();
+		}
+	});
+
+	it("renders the Editorial Ribbon ANSI Shadow LYRA v1.0.1 header and footer", () => {
+		expect(LYRA_VERSION).toBe("1.0.1");
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,
@@ -243,7 +324,7 @@ describe("createSuperHarnessExtension", () => {
 		expect(joined).not.toContain("\x1b]1337;");
 		expect(plain).not.toContain("▎");
 		expect(plain).toContain("██╗     ██╗   ██╗██████╗  █████╗");
-		expect(plain).toContain("Lyra v1.0.0 · by Pisal HENG");
+		expect(plain).toContain("Lyra v1.0.1 · by Pisal HENG");
 		expect(plain).toContain("[4 harnesses]");
 		expect(plain).toContain("75% cached");
 

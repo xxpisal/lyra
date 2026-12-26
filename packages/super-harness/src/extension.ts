@@ -293,10 +293,20 @@ export function formatUsageSummary(outcome: InvokeHarnessOutcome): string {
 	return parts.join(" ");
 }
 
-function formatRunResultText(result: SubHarnessRunResult): string {
+const MAX_DIRECT_RESULT_CHARS = 12_000;
+
+function formatRunResultText(result: SubHarnessRunResult, preferFullOutput = false): string {
 	switch (result.kind) {
-		case "completed":
+		case "completed": {
+			if (preferFullOutput && result.output) {
+				if (result.output.length <= MAX_DIRECT_RESULT_CHARS) {
+					return result.output;
+				}
+				const suffix = result.handoffNote ? `\n\n<handoff_note>\n${result.handoffNote}\n</handoff_note>` : "";
+				return `${result.output.slice(0, MAX_DIRECT_RESULT_CHARS)}\n…[truncated ${result.output.length - MAX_DIRECT_RESULT_CHARS} chars]${suffix}`;
+			}
 			return result.handoffNote || result.output || "(no output)";
+		}
 		case "failed":
 			return `[failed: ${result.error}]${result.handoffNote ? `\n${result.handoffNote}` : ""}`;
 		case "aborted":
@@ -306,13 +316,13 @@ function formatRunResultText(result: SubHarnessRunResult): string {
 
 function formatOutcomeText(outcome: InvokeHarnessOutcome): string {
 	if (outcome.mode === "single" && outcome.results.length === 1) {
-		return formatRunResultText(outcome.results[0]);
+		return formatRunResultText(outcome.results[0], true);
 	}
 	return outcome.results
 		.map((res, index) => {
 			const phaseLabel = res.phase ? `:${res.phase}` : "";
 			const header = `=== [${index + 1}/${outcome.results.length}] ${res.harnessId}${phaseLabel} (${res.kind}) ===`;
-			return `${header}\n${formatRunResultText(res)}`;
+			return `${header}\n${formatRunResultText(res, outcome.mode === "parallel")}`;
 		})
 		.join("\n\n");
 }
@@ -344,7 +354,10 @@ function buildLyraSystemPrompt(
 		"## Lyra — Super Harness Orchestration",
 		"",
 		"### Operating Protocol",
-		"1. **Router (classify & dispatch):** Inspect the task and pick a matching domain sub-harness (`coding`, `research`, `verify`, `reviewer`, `statechart`, `browser`, `security`, `triage`, `general`, or a custom one). If no existing sub-harness fits, call `create_harness` to spin up an ephemeral domain sub-harness on demand (promote it later with `promote_harness` if reusable; periodically run `audit_harnesses` to prune redundant duplicates).",
+		"1. **Smart Routing Ladder (answer directly before delegating):**",
+		"   - **Already in conversation context?** Answer directly with zero tool calls — never re-read or re-dispatch for information you already know.",
+		"   - **Quick read-only lookup (1–3 known files, quick `grep`/`find`/`ls`)?** Use your direct `read`, `grep`, `find`, or `ls` tools in this session instead of spawning a sub-harness.",
+		"   - **Broad exploration, edits, builds/tests, or multi-step work?** Dispatch via `invoke_harness` to the matching domain sub-harness (`coding`, `research`, `verify`, `reviewer`, `statechart`, `browser`, `security`, `triage`, `general`, or synthesize a new one via `create_harness`; promote reusable ones with `promote_harness` and prune duplicates with `audit_harnesses`). Batch related questions into **one** call instead of making sequential calls to the same sub-harness.",
 		"2. **Anti-Slop & Expected Pain:** Match planning and review rigor to expected pain (`P(change) × cost to change`). Prototypes/experiments can move fast; schemas, APIs, and long-lived architecture deserve upfront alignment and `record_decision` in `.pi/decisions.json`. Never dump unreviewed output that costs the reader more attention than it took to generate.",
 		"3. **Two-Sided Defense & Scoped Credentials:** Every sub-harness uses least-privilege tools, an outgoing `permissionGate` + `qualityGate` (`tool_call`), an incoming `inputFirewall` (`tool_result`) to screen untrusted external text for prompt injections, `tokenBudget`, `tier` (`fast`/`balanced`/`deep`), and `contextPolicy`. Investigation harnesses (`security`, `research`) stay read-only and recommend actions for humans.",
 		"4. **Factory Backpressure & Swarm Loops:** For long-lived code changes, pair `coding` with backpressure: `verify` (tests/lint/build) + `reviewer` (agentic code review for abstractions, duplication, and complexity) before returning to the human. For multi-surface security/SRE/audit investigations, use `run_swarm` (surface + cross-surface pattern agents -> `triage` judge).",

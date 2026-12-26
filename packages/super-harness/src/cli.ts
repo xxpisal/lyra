@@ -16,7 +16,7 @@ const hasExplicitToolFlag = rawArgs.some((arg) => {
 	return TOOL_OVERRIDE_FLAGS.has(flag);
 });
 
-const cliArgs = hasExplicitToolFlag ? rawArgs : ["--no-builtin-tools", ...rawArgs];
+const cliArgs = hasExplicitToolFlag ? rawArgs : ["--no-builtin-tools", "--tools", "+read,+grep,+find,+ls", ...rawArgs];
 
 await main(cliArgs, {
 	extensionFactories: [

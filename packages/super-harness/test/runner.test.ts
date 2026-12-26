@@ -217,6 +217,36 @@ describe("SubHarnessRunner", () => {
 		expect(result.turns).toBe(0);
 	});
 
+	it("auto-selects a same-provider fast sibling model for tier: fast when LYRA_MODEL_FAST is unset", async () => {
+		const faux = fauxProvider({
+			provider: "faux-runner-fast-tier",
+			models: [
+				{ id: "pro-model", name: "Pro Model", cost: { input: 10, output: 30, cacheRead: 1, cacheWrite: 2 } },
+				{ id: "pro-model-mini", name: "Pro Mini", cost: { input: 1, output: 3, cacheRead: 0.1, cacheWrite: 0.2 } },
+			],
+		});
+		faux.setResponses([fauxAssistantMessage("Fast answer.")]);
+		const modelRuntime = await createTestModelRuntime(faux, agentDir);
+		const registry = new HarnessRegistry({ cwd, agentDir });
+		const runner = new SubHarnessRunner(registry);
+
+		const outcome = await runner.execute(
+			{ kind: "single", task: { harnessId: "general", task: "Quick question" } },
+			{
+				cwd,
+				agentDir,
+				modelRuntime,
+				defaultModel: faux.getModel("pro-model"),
+				settingsManager: SettingsManager.inMemory(),
+			},
+		);
+
+		expect(outcome.results[0].kind).toBe("completed");
+		if (outcome.results[0].kind === "completed") {
+			expect(outcome.results[0].model).toBe("faux-runner-fast-tier/pro-model-mini");
+		}
+	});
+
 	it("returns failed result for unknown harness ID", async () => {
 		const registry = new HarnessRegistry({ cwd, agentDir });
 		const runner = new SubHarnessRunner(registry);
