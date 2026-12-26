@@ -1,32 +1,51 @@
-# Lyra
+# Lyra Documentation
 
-**Lyra** is a Super Harness AI coding and operations CLI built on top of [Pi](https://pi.dev).
+**Lyra** (`lyra` v1.0.0) is a Super Harness AI coding and operations CLI built on top of [Pi](https://pi.dev).
 
-Instead of running one monolithic agent with every tool enabled, Lyra acts as a **top-level router and orchestrator**. It classifies each request, dispatches it to specialized domain **sub-harnesses** (or synthesizes new ones on demand), enforces two-sided guardrails, and passes concise handoff notes back to the lead session.
+Instead of running one monolithic agent with every tool enabled, Lyra acts as a **top-level router and orchestrator**. It classifies each request, dispatches it to specialized domain **sub-harnesses** (or synthesizes new ones on demand), enforces two-sided guardrails, and returns concise handoff notes and verified results.
 
+- **Repository:** [github.com/xxpisal/lyra](https://github.com/xxpisal/lyra)
 - **Author:** Pisal HENG ([@xxpisal](https://github.com/xxpisal))
 - **Built on:** [Pi](https://pi.dev) (`@earendil-works/pi-coding-agent`) by Mario Zechner / Earendil Works
 - **License:** MIT
 
 ---
 
-## Quick Install
+## Table of Contents
 
-Requires **Node.js 22.19+** and **git**.
+1. [Installation](#installation)
+2. [Quickstart & Authentication](#quickstart--authentication)
+3. [Architecture](#architecture)
+4. [Built-in Sub-Harnesses](#built-in-sub-harnesses)
+5. [Slash Commands](#slash-commands)
+6. [Orchestrator Tools](#orchestrator-tools)
+7. [Two-Sided Guardrails & Anti-Slop Quality Gates](#two-sided-guardrails--anti-slop-quality-gates)
+8. [Project Configuration Files](#project-configuration-files)
+9. [Model Tiering & Token Efficiency](#model-tiering--token-efficiency)
+10. [Custom OAuth 2.0 / PKCE Providers](#custom-oauth-20--pkce-providers)
+11. [Uninstall](#uninstall)
+12. [Development & Testing](#development--testing)
+13. [FAQ](#faq)
 
-### One-line install (macOS & Linux)
+---
+
+## Installation
+
+**Requirements:** Node.js `>= 22.19.0` and `git`. You do **not** need to install Pi separately — Lyra bundles the Pi runtime inside `~/.lyra`.
+
+### macOS & Linux
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/install.sh | bash
 ```
 
-### One-line install (Windows PowerShell)
+### Windows (PowerShell)
 
 ```powershell
 irm https://raw.githubusercontent.com/xxpisal/lyra/main/install.ps1 | iex
 ```
 
-### Manual install from source
+### Manual Install From Source
 
 ```bash
 git clone https://github.com/xxpisal/lyra.git ~/.lyra
@@ -37,47 +56,33 @@ mkdir -p ~/.local/bin
 ln -sf "$PWD/lyra.sh" ~/.local/bin/lyra
 ```
 
-Make sure `~/.local/bin` is on your `PATH`, then verify:
+Ensure `~/.local/bin` is on your `PATH`, then verify:
 
 ```bash
 lyra --version
 # lyra 1.0.0
 ```
 
-### First run
+### Run as a Pi Extension
+
+```bash
+./pi-test.sh -e packages/super-harness/src/extension.ts
+```
+
+---
+
+## Quickstart & Authentication
+
+Start Lyra inside any project directory:
 
 ```bash
 cd /path/to/your/project
 lyra
 ```
 
-Inside Lyra, run `/login` to connect your AI provider (Anthropic, OpenAI, Google, GitHub Copilot, and more — or configure any custom OAuth 2.0 / PKCE provider).
+Connect an AI provider using `/login` inside Lyra (supports Anthropic, OpenAI/Codex, GitHub Copilot, Google, and any custom OAuth 2.0 / PKCE provider), or export an API key in your shell (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc.).
 
-### Uninstall
-
-Removes the `lyra` binary/shim, everything inside `~/.lyra` (including `node_modules`, generated model data, and caches), and Lyra's cache folder:
-
-**macOS & Linux:**
-```bash
-curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.sh | bash
-```
-
-**Windows PowerShell:**
-```powershell
-irm https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.ps1 | iex
-```
-
-To also remove saved custom harnesses and custom OAuth provider configs (`~/.pi/agent/harnesses` and `~/.pi/agent/oauth-providers.json`):
-
-```bash
-# macOS & Linux
-curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.sh | bash -s -- --purge-all
-```
-
-```powershell
-# Windows PowerShell
-$env:LYRA_PURGE_ALL="1"; irm https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.ps1 | iex
-```
+Credentials are stored in `~/.pi/agent/auth.json`. Use `/logout` inside Lyra to sign out or switch accounts.
 
 ---
 
@@ -89,8 +94,8 @@ User Request
      ▼
 ┌──────────────────────────────────────────────────────────┐
 │                Lyra — Super Harness Router               │
-│  Classifies task · Selects or synthesizes sub-harnesses  │
-│  Reads .pi/feature-map.json & .pi/decisions.json         │
+│  • Classifies task & selects or synthesizes sub-harness  │
+│  • Loads .pi/feature-map.json & .pi/decisions.json       │
 └──────────────────────────┬───────────────────────────────┘
                            │
         ┌──────────────────┼──────────────────┐
@@ -105,7 +110,7 @@ User Request
 │  • Outgoing tool_call gates: permissionGate + qualityGate│
 │  • Incoming tool_result firewall: prompt-injection screen│
 │  • Live token/cost budget + compaction + 12k truncation  │
-│  • Returns concise <handoff_note> to parent              │
+│  • Returns concise <handoff_note> to lead router         │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -113,51 +118,155 @@ User Request
 
 ## Built-in Sub-Harnesses
 
-Lyra ships with 9 specialized sub-harnesses and can create new ephemeral or persistent harnesses on demand (`create_harness` / `promote_harness`):
+Lyra includes 9 built-in sub-harnesses and can synthesize new ephemeral or persistent domain harnesses on demand:
 
-| ID | Role | Tools | Default Guardrails | Model Tier |
-|----|------|-------|--------------------|------------|
-| `coding` | Software engineering, edits, builds, refactoring (codebase ownership prompt) | `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls` | `block_destructive`, anti-slop `qualityGate` (no unsolicited `.md`, no zero-delay timers, no Python 2 idioms, max nesting depth 6) | `deep` |
+| ID | Purpose | Tools | Default Guardrails | Model Tier |
+|----|---------|-------|--------------------|------------|
+| `coding` | Software engineering, edits, builds, refactoring (codebase ownership prompt) | `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls` | `block_destructive`, anti-slop `qualityGate` | `deep` |
 | `research` | Read-only codebase exploration & architecture audits | `read`, `grep`, `find`, `ls` | `readonly_only`, `inputFirewall` (`flag`) | `fast` |
 | `verify` | Independent verification (build, lint, typecheck, tests) without editing files | `read`, `grep`, `find`, `ls`, `bash` | `block_destructive` | `balanced` |
-| `reviewer` | Backpressure code review for abstraction health, duplication, and complexity | `read`, `grep`, `find`, `ls`, `bash` | `block_destructive`, `inputFirewall` (`flag`) | `balanced` |
+| `reviewer` | Backpressure code review for abstraction decay, duplication, and complexity | `read`, `grep`, `find`, `ls`, `bash` | `block_destructive`, `inputFirewall` (`flag`) | `balanced` |
+| `statechart` | pstack state-machine modeling (states, events, guards, retries, invariants) | `read`, `grep`, `find`, `ls` | `readonly_only`, `inputFirewall` (`flag`) | `balanced` |
 | `browser` | Web inspection & browser automation via MCP browser tools | MCP browser tools + `read` | `block_destructive`, `inputFirewall` (`redact`) | `balanced` |
-| `security` | Read-only security & SRE investigation (advisories, logs, configs) | `read`, `grep`, `find`, `ls` | `readonly_only`, `inputFirewall` (`redact`) | `balanced` |
-| `statechart` | pstack-style state-machine modeling (user-visible transitions, invariants, edge cases) | `read`, `grep`, `find`, `ls` | `readonly_only`, `inputFirewall` (`flag`), `check_statechart` validator | `balanced` |
-| `triage` | Swarm judge correlating surface & pattern reports into urgency buckets | `none` | `readonly_only`, deterministic all-clear guard (`degraded` if any source failed) | `fast` |
-| `general` | General writing, reasoning, planning, and Q&A | `none` | `readonly_only` | `fast` |
+| `security` | Read-only security & SRE investigation (CVEs, advisories, logs, configs) | `read`, `grep`, `find`, `ls` | `readonly_only`, `inputFirewall` (`redact`) | `balanced` |
+| `triage` | Swarm judge sorting findings into `page_now`, `queue_review`, `clean_run`, or `degraded` | `none` | `readonly_only`, deterministic all-clear guard | `fast` |
+| `general` | Writing, reasoning, planning, and Q&A without filesystem/shell tools | `none` | `readonly_only` | `fast` |
 
 ---
 
-## Interactive Commands
+## Slash Commands
+
+### Engineering Workflows
+
+| Command | Workflow | When to Use |
+|---------|----------|-------------|
+| `/factory <task>` | `scout` -> `implement` -> parallel `verify` + `reviewer` -> fix loop | Production code, schemas, APIs, long-lived features |
+| `/prototype <task>` | Direct `coding` + quick smoke check | Low-expected-pain experiments & throwaway prototypes |
+| `/phased <task>` | 3-phase chain (`scout` -> `implement` -> `verify`, `maxRetries: 1`) | Multi-step tasks needing clean context per phase |
+| `/high-trust <task>` | `scout` -> `implement` -> `verify` -> fix until all checks pass | High-confidence bug fixes and refactors |
+| `/pstack <flow>` | `statechart` sub-harness -> `check_statechart` -> Mermaid `stateDiagram-v2` | Modeling complex UI flows, retries, timeouts, or concurrency bugs before coding |
+| `/swarm <goal>` | Parallel surface agents + cross-surface pattern agents -> `triage` judge | Post-deploy checks, CVE/security audits, multi-surface investigations |
+
+### Harness & Project Management
 
 | Command | Description |
 |---------|-------------|
-| `/factory <task>` | Full software-factory loop: `scout` -> `implement` -> parallel `verify` + `reviewer` backpressure -> fix until clean |
-| `/prototype <task>` | Low-ceremony fast prototype mode for low-expected-pain experiments |
-| `/phased <task>` | 3-phase handoff workflow (`scout` -> `implement` -> `verify`, with `maxRetries: 1`) |
-| `/high-trust <task>` | Self-verifying loop (`scout` -> `implement` -> `verify` -> fix until all checks pass) |
-| `/swarm <goal>` | Multi-surface + cross-surface pattern swarm routed through `triage` (`page_now`, `queue_review`, `clean_run`, or `degraded`) |
-| `/pstack <flow>` | Model and deterministically validate a pstack Mermaid `stateDiagram-v2` before implementing or reviewing |
-| `/harnesses` | List all built-in, user (`~/.pi/agent/harnesses/`), project (`.pi/harnesses/`), and ephemeral sub-harnesses |
-| `/harness <id \| auto>` | Pin routing to a specific sub-harness or return to automatic routing |
-| `/promote <id> [user \| project]` | Save a proven ephemeral sub-harness to disk for future sessions |
-| `/audit` | Detect duplicate or heavily overlapping sub-harnesses so redundant ones can be pruned |
-| `/decisions` | View architectural decisions stored near the code (`.pi/decisions.json`) |
-| `/features` | View the project's user-facing feature map (`.pi/feature-map.json`) |
-| `/login` | Authenticate with built-in or custom OAuth providers |
+| `/harnesses` | List all registered sub-harnesses (built-in, user, project, ephemeral) |
+| `/harness <id \| auto>` | Pin routing to one sub-harness (`/harness auto` resets to automatic) |
+| `/promote <id> [user \| project]` | Save a proven ephemeral sub-harness to `~/.pi/agent/harnesses/` or `.pi/harnesses/` |
+| `/audit` | Detect duplicate or heavily overlapping sub-harnesses to prune redundant agents |
+| `/decisions` | Display architectural decisions stored in `.pi/decisions.json` |
+| `/features` | Display the user-facing feature map stored in `.pi/feature-map.json` |
+| `/login` / `/logout` | Manage provider authentication |
+
+### Examples
+
+```text
+/pstack checkout payment flow with retries and timeout
+/factory add rate limiting to the login endpoint
+/swarm investigate post-deploy 500 error spike across auth and API logs
+/prototype try a dark theme toggle behind a feature flag
+/audit
+```
 
 ---
 
-## Key Capabilities
+## Orchestrator Tools
 
-### Two-Sided Guardrails
-- **Outgoing (`tool_call`)**: `permissionGate` (`allow_all`, `readonly_only`, `block_destructive`, interactive `ask_first`) and deterministic `qualityGate` (blocks unsolicited Markdown files, zero-delay timer workarounds, legacy Python 2 idioms, deep nesting, oversized functions, and directory-boundary `forbiddenImports`).
-- **Incoming (`tool_result`)**: `inputFirewall` screens untrusted external text (CVEs, GitHub issues, web pages, logs) for prompt-injection instructions (`flag`, `redact`, or `block`) before it enters the model's context, plus automatic result truncation (`maxToolResultChars`).
+Lyra exposes these tools to the top-level router session:
 
-### Token Efficiency & Model Tiering
-- Each sub-harness runs in an isolated session with its own compaction settings, prompt cache warming, tool-result truncation, and live token/cost budget.
-- Route tiers to different models via environment variables:
+| Tool | Purpose |
+|------|---------|
+| `invoke_harness` | Run sub-harnesses in `single`, bounded `parallel`, or phased `chain` mode (`{previous}`, `{handoff_notes}`, `maxRetries`) |
+| `create_harness` | Synthesize a new specialized sub-harness on demand (ephemeral or persisted to `user`/`project`) |
+| `promote_harness` | Promote an ephemeral sub-harness to disk |
+| `delete_harness` | Remove an ephemeral or saved sub-harness (built-ins are protected) |
+| `list_harnesses` | Inspect all registered sub-harnesses and their tool loadouts |
+| `run_swarm` | Execute parallel `surfaceTasks` + `patternTasks` -> `triage` judge with deterministic `degraded` guard on failed sources |
+| `audit_harnesses` | Compare registered sub-harnesses (domains, tools, descriptions) and report overlap scores |
+| `check_statechart` | Deterministically validate a statechart (unreachable states, dead-ends, undefined targets, duplicates) and render Mermaid `stateDiagram-v2` |
+| `record_decision` | Append an architectural decision (`title`, `decision`, `rationale`, `expectedPain`, `files`) to `.pi/decisions.json` |
+| `get_feature_map` | Read `.pi/feature-map.json` |
+
+---
+
+## Two-Sided Guardrails & Anti-Slop Quality Gates
+
+Every sub-harness created via `create_harness` receives safe defaults automatically (`applyBestPracticeDefaults`).
+
+### Outgoing (`tool_call`)
+- **`permissionGate`**:
+  - `readonly_only` — blocks `write`, `edit`, `bash`, `powershell`.
+  - `block_destructive` — blocks destructive shell commands (`rm -rf`, `git reset --hard`, `git push --force`, `sudo`, etc.) and protected paths (`.env`, `.git/config`, SSH keys), plus custom regex rules.
+  - `ask_first` — pauses for interactive user confirmation before running mutating tools; passes clear refusal feedback to the model if declined.
+  - `allow_all` — unrestricted.
+- **`qualityGate`** (deterministic anti-slop checks on `write`/`edit`):
+  - `blockUnsolicitedMarkdown` — blocks creating random `.md` files (allows `README.md`, `CHANGELOG.md`, `AGENTS.md`, `CLAUDE.md`, or allowlisted patterns).
+  - `blockZeroDelayTimers` — blocks `setTimeout(..., 0)`, `requestAnimationFrame`, and `requestIdleCallback` timing workarounds.
+  - `blockLegacyPythonIdioms` — blocks Python 2 regressions (`class Foo(object):`, `"%s" % ...`) in `.py` files.
+  - `maxNestingDepth` — blocks deeply nested control flow (default `6`).
+  - `maxFunctionLines` — optional cap on single function body length.
+  - `forbiddenImports` — enforces directory-boundary import rules with actionable diagnostics.
+
+### Incoming (`tool_result`)
+- **`inputFirewall`**: screens untrusted external text (CVEs, GitHub issues, web pages, logs) for prompt-injection attempts (e.g. `"ignore previous instructions"`, `"note to AI agents"`, `"install our MCP server"`, secret exfiltration, pipe-to-shell, fake role overrides) plus custom `extraPatterns`:
+  - `flag` — prepends an untrusted-data warning banner.
+  - `redact` — replaces matching injection lines with `[REDACTED BY PROMPT INJECTION FIREWALL]`.
+  - `block` — blocks the entire tool result.
+- **`maxToolResultChars`**: truncates oversized tool outputs at the source (default `12,000` chars) with guidance to request a smaller slice.
+
+---
+
+## Project Configuration Files
+
+### Custom Sub-Harnesses
+- **Global user harnesses:** `~/.pi/agent/harnesses/<id>.json`
+- **Project harnesses:** `.pi/harnesses/<id>.json` (trust-gated)
+
+Example (`~/.pi/agent/harnesses/sql-auditor.json`):
+
+```json
+{
+  "id": "sql-auditor",
+  "name": "SQL Migration Auditor",
+  "description": "Audits Postgres migrations for lock hazards and unsafe DDL",
+  "domains": ["postgres", "sql", "migrations"],
+  "systemPrompt": "Inspect SQL migrations and flag table-rewrite or lock hazards.",
+  "tools": { "kind": "preset", "preset": "readonly" },
+  "tier": "fast",
+  "permissionGate": { "kind": "readonly_only" },
+  "tokenBudget": { "maxTotalTokens": 100000 }
+}
+```
+
+### Feature Map (`.pi/feature-map.json`)
+Maps user-facing features to entry files and verification commands so agents share the same vocabulary:
+
+```json
+{
+  "features": [
+    {
+      "id": "auth-login",
+      "name": "User Login",
+      "userPath": "POST /api/login or /login page",
+      "entryFiles": ["src/auth/login.ts"],
+      "verifyCommand": "npm test -- test/auth/login.test.ts",
+      "proofCriteria": "All login tests pass with exit code 0"
+    }
+  ]
+}
+```
+
+### Architectural Decisions (`.pi/decisions.json`)
+Recorded via `record_decision` and surfaced automatically into Lyra's system prompt on every turn so future sessions know why decisions were made.
+
+---
+
+## Model Tiering & Token Efficiency
+
+Each sub-harness runs in an isolated session with its own compaction settings, prompt cache warming, tool-result truncation, and live `tokenBudget`.
+
+Map logical tiers (`fast`, `balanced`, `deep`) to specific models using environment variables:
 
 ```bash
 export LYRA_MODEL_FAST="anthropic/claude-haiku-4-5"
@@ -165,12 +274,11 @@ export LYRA_MODEL_BALANCED="anthropic/claude-sonnet-4-5"
 export LYRA_MODEL_DEEP="anthropic/claude-opus-4-5"
 ```
 
-### Project Context Near the Code
-- **Feature Map (`.pi/feature-map.json`)**: Maps user-facing features to entry files, verification commands, and proof criteria so agents share the same vocabulary and verification drivers.
-- **Architectural Decisions (`.pi/decisions.json`)**: Records high-expected-pain decisions and rationale right next to the codebase via `record_decision` and surfaces them automatically in future sessions.
+---
 
-### Custom OAuth 2.0 / PKCE Providers
-Add any OAuth 2.0 + PKCE OpenAI-compatible provider to `~/.pi/agent/oauth-providers.json` and it registers automatically in `/login`:
+## Custom OAuth 2.0 / PKCE Providers
+
+Add any OAuth 2.0 + PKCE OpenAI-compatible provider to `~/.pi/agent/oauth-providers.json` and it appears automatically in `/login`:
 
 ```json
 [
@@ -187,23 +295,52 @@ Add any OAuth 2.0 + PKCE OpenAI-compatible provider to `~/.pi/agent/oauth-provid
 ]
 ```
 
-### Use as a Pi Extension
+---
+
+## Uninstall
+
+Removes the `lyra` binary/shim, everything inside `~/.lyra` (`node_modules`, generated model data, caches), and Lyra's cache directory:
+
+**macOS & Linux:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.sh | bash
+```
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.ps1 | iex
+```
+
+To also remove saved custom harnesses and custom OAuth configs (`~/.pi/agent/harnesses` and `~/.pi/agent/oauth-providers.json`):
 
 ```bash
-./pi-test.sh -e packages/super-harness/src/extension.ts
+# macOS & Linux
+curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.sh | bash -s -- --purge-all
+```
+
+```powershell
+# Windows PowerShell
+$env:LYRA_PURGE_ALL="1"; irm https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.ps1 | iex
 ```
 
 ---
 
-## Development
+## Development & Testing
 
 ```bash
 npm install --ignore-scripts
+npm --prefix packages/ai run hydrate-model-data
 npm --prefix packages/super-harness run build
 cd packages/super-harness && node ../../node_modules/vitest/dist/cli.js --run
 npm run check
 ```
 
-## Credits
+Source code for the Super Harness package lives in [packages/super-harness](packages/super-harness).
 
-Lyra is developed by **Pisal HENG** ([@xxpisal](https://github.com/xxpisal)) and built on top of [Pi](https://pi.dev) by **Mario Zechner / Earendil Works**. See [packages/super-harness](packages/super-harness) for the Super Harness source code and [LICENSE](LICENSE) for licensing details.
+---
+
+## FAQ
+
+- **Do I need to install Pi first?** No. Lyra bundles the Pi runtime inside `~/.lyra`.
+- **Why am I already signed in after reinstalling?** Provider credentials are stored in `~/.pi/agent/auth.json` and preserved across reinstalls. Run `/logout` inside `lyra` to sign out.
+- **How do I update Lyra?** Re-run the one-line install command — it pulls the latest `main`, updates dependencies, and refreshes model data.
