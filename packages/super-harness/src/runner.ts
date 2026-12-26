@@ -1,0 +1,555 @@
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import {
+	type AgentSessionEvent,
+	createAgentSession,
+	DefaultResourceLoader,
+	getAgentDir,
+	type InlineExtension,
+	type ModelRegistry,
+	type ModelRuntime,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import { checkTokenBudget, createSubHarnessGuardrailsExtension } from "./guardrails.ts";
+import { extractHandoffNote, formatPhaseHandoffHistory, HANDOFF_NOTE_INSTRUCTION } from "./handoff.ts";
+import type { HarnessRegistry } from "./registry.ts";
+import { resolveToolLoadout } from "./schema.ts";
+import type {
+	ContextPolicySpec,
+	HarnessModelTier,
+	InvokeHarnessOutcome,
+	InvokeHarnessRequest,
+	ModelTierMap,
+	SubHarnessEvent,
+	SubHarnessRunResult,
+	SubHarnessSpec,
+	SubHarnessTask,
+	SubHarnessUsage,
+} from "./types.ts";
+
+const DEFAULT_PARALLEL_CONCURRENCY = 4;
+
+/** Return a zeroed SubHarnessUsage accumulator. */
+export function createEmptyUsage(): SubHarnessUsage {
+	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: 0 };
+}
+
+/** Add `delta` usage counters into `target` in place. */
+export function addUsage(target: SubHarnessUsage, delta: SubHarnessUsage): void {
+	target.input += delta.input;
+	target.output += delta.output;
+	target.cacheRead += delta.cacheRead;
+	target.cacheWrite += delta.cacheWrite;
+	target.cost += delta.cost;
+	target.totalTokens += delta.totalTokens;
+}
+
+export interface RunSubHarnessOptions {
+	/** Working directory for the sub-harness session. Default: `process.cwd()`. */
+	cwd?: string;
+	/** Global Pi agent directory. Default: `getAgentDir()`. */
+	agentDir?: string;
+	/** Shared ModelRuntime (auth + model catalog) from the parent session. */
+	modelRuntime?: ModelRuntime;
+	/** Optional ModelRegistry fallback (e.g. from ExtensionContext) for resolving spec.model. */
+	modelRegistry?: ModelRegistry;
+	/** Default model inherited from the parent when the sub-harness does not specify one. */
+	defaultModel?: Model<Api>;
+	/** Optional logical tier -> model ID mapping (`fast`, `balanced`, `deep`). */
+	modelTiers?: ModelTierMap;
+	/** Default thinking level inherited from the parent when the sub-harness does not specify one. */
+	defaultThinkingLevel?: ThinkingLevel;
+	/** SettingsManager to share with the sub-harness session (overridden if spec defines contextPolicy). */
+	settingsManager?: SettingsManager;
+	/** Optional phase label for phased handoff tracking. */
+	phase?: string;
+	/** Interactive confirmation callback used by `ask_first` permission gates. */
+	confirm?: (title: string, message: string) => Promise<boolean>;
+	/** Abort signal propagated from the parent session / user Ctrl+C. */
+	signal?: AbortSignal;
+	/** Streaming event callback for progress display. */
+	onEvent?: (event: SubHarnessEvent) => void;
+}
+
+function resolveTierModelId(
+	tier: HarnessModelTier | undefined,
+	modelTiers: ModelTierMap | undefined,
+): string | undefined {
+	if (!tier) return undefined;
+	const configured = modelTiers?.[tier];
+	if (configured) return configured;
+	switch (tier) {
+		case "fast":
+			return process.env.LYRA_MODEL_FAST;
+		case "balanced":
+			return process.env.LYRA_MODEL_BALANCED;
+		case "deep":
+			return process.env.LYRA_MODEL_DEEP;
+	}
+}
+
+function resolveSpecModel(
+	specModel: string | undefined,
+	specTier: HarnessModelTier | undefined,
+	modelTiers: ModelTierMap | undefined,
+	modelRuntime: ModelRuntime | undefined,
+	modelRegistry: ModelRegistry | undefined,
+	defaultModel: Model<Api> | undefined,
+): Model<Api> | undefined {
+	const requested = specModel ?? resolveTierModelId(specTier, modelTiers);
+	if (!requested) return defaultModel;
+	const available = modelRuntime ? modelRuntime.getAvailableSnapshot() : modelRegistry?.getAvailable();
+	if (!available) return defaultModel;
+
+	const slashIndex = requested.indexOf("/");
+	if (slashIndex > 0) {
+		const provider = requested.slice(0, slashIndex);
+		const id = requested.slice(slashIndex + 1);
+		const exact = available.find((m) => m.provider === provider && m.id === id);
+		if (exact) return exact;
+	}
+	const byId = available.find((m) => m.id === requested);
+	return byId ?? defaultModel;
+}
+
+function buildSubHarnessSettingsManager(
+	baseSettings: SettingsManager | undefined,
+	contextPolicy: ContextPolicySpec | undefined,
+): SettingsManager {
+	if (!contextPolicy) {
+		return baseSettings ?? SettingsManager.inMemory();
+	}
+	const initial: Record<string, unknown> = {};
+	if (contextPolicy.compaction) {
+		initial.compaction = { ...contextPolicy.compaction };
+	}
+	if (contextPolicy.cacheWarming !== undefined) {
+		initial.cacheWarming = contextPolicy.cacheWarming;
+	}
+	return SettingsManager.inMemory(initial);
+}
+
+/** Run a single specialized sub-harness in an isolated in-process Pi AgentSession. */
+export async function runSubHarness(
+	spec: SubHarnessSpec,
+	task: string,
+	options: RunSubHarnessOptions = {},
+): Promise<SubHarnessRunResult> {
+	const usage = createEmptyUsage();
+
+	if (options.signal?.aborted) {
+		const aborted: SubHarnessRunResult = {
+			kind: "aborted",
+			harnessId: spec.id,
+			...(options.phase ? { phase: options.phase } : {}),
+			task,
+			partialOutput: "",
+			handoffNote: "",
+			turns: 0,
+			usage,
+		};
+		options.onEvent?.({ kind: "done", result: aborted });
+		return aborted;
+	}
+
+	const cwd = options.cwd ?? process.cwd();
+	const agentDir = options.agentDir ?? getAgentDir();
+	const settingsManager = buildSubHarnessSettingsManager(options.settingsManager, spec.contextPolicy);
+	const model = resolveSpecModel(
+		spec.model,
+		spec.tier,
+		options.modelTiers,
+		options.modelRuntime,
+		options.modelRegistry,
+		options.defaultModel,
+	);
+	const thinkingLevel = spec.thinkingLevel ?? options.defaultThinkingLevel;
+	const resolvedTools = resolveToolLoadout(spec.tools);
+
+	const extensionFactories: InlineExtension[] = [];
+	const hasGate = spec.permissionGate !== undefined && spec.permissionGate.kind !== "allow_all";
+	const hasQualityGate = spec.qualityGate !== undefined;
+	const hasFirewall = Boolean(spec.inputFirewall?.enabled);
+	const hasResultCap =
+		spec.contextPolicy?.maxToolResultChars !== undefined && spec.contextPolicy.maxToolResultChars > 0;
+	if (hasGate || hasQualityGate || hasFirewall || hasResultCap) {
+		extensionFactories.push({
+			name: `guardrails:${spec.id}`,
+			factory: createSubHarnessGuardrailsExtension({
+				harnessId: spec.id,
+				permissionGate: spec.permissionGate,
+				qualityGate: spec.qualityGate,
+				inputFirewall: spec.inputFirewall,
+				maxToolResultChars: spec.contextPolicy?.maxToolResultChars,
+				confirm: options.confirm,
+				onBlocked: (toolName, reason) => {
+					options.onEvent?.({ kind: "tool_blocked", harnessId: spec.id, toolName, reason });
+				},
+				onInjectionFlagged: (toolName, mode, matches) => {
+					options.onEvent?.({ kind: "tool_injection_flagged", harnessId: spec.id, toolName, mode, matches });
+				},
+			}),
+		});
+	}
+
+	const effectiveSystemPrompt = `${spec.systemPrompt}${HANDOFF_NOTE_INSTRUCTION}`;
+	const resourceLoader = new DefaultResourceLoader({
+		cwd,
+		agentDir,
+		settingsManager,
+		noExtensions: true,
+		extensionFactories,
+		noPromptTemplates: true,
+		noThemes: true,
+		noSkills: !(spec.skills && spec.skills.length > 0),
+		additionalSkillPaths: spec.skills,
+		systemPromptOverride: () => effectiveSystemPrompt,
+	});
+	await resourceLoader.reload();
+
+	const { session } = await createAgentSession({
+		cwd,
+		agentDir,
+		modelRuntime: options.modelRuntime,
+		model,
+		thinkingLevel,
+		...(resolvedTools.length === 0 ? { noTools: "all" as const } : { tools: resolvedTools }),
+		resourceLoader,
+		sessionManager: SessionManager.inMemory(cwd),
+		settingsManager,
+	});
+
+	if (extensionFactories.length > 0) {
+		await session.bindExtensions({});
+	}
+
+	let turns = 0;
+	let partialOutput = "";
+	let maxTurnsExceeded = false;
+	let budgetError: string | undefined;
+	let lastErrorMessage: string | undefined;
+	let modelName = model ? `${model.provider}/${model.id}` : undefined;
+
+	const onAbort = () => {
+		void session.abort();
+	};
+	options.signal?.addEventListener("abort", onAbort, { once: true });
+
+	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+		switch (event.type) {
+			case "message_update":
+				if (event.assistantMessageEvent.type === "text_delta") {
+					partialOutput += event.assistantMessageEvent.delta;
+					options.onEvent?.({
+						kind: "text_delta",
+						harnessId: spec.id,
+						delta: event.assistantMessageEvent.delta,
+					});
+				}
+				break;
+			case "tool_execution_start":
+				options.onEvent?.({
+					kind: "tool_start",
+					harnessId: spec.id,
+					toolName: event.toolName,
+					args: (event.args ?? {}) as Record<string, unknown>,
+				});
+				break;
+			case "tool_execution_end":
+				options.onEvent?.({
+					kind: "tool_end",
+					harnessId: spec.id,
+					toolName: event.toolName,
+					isError: event.isError,
+				});
+				break;
+			case "turn_end": {
+				turns += 1;
+				if (event.message.role === "assistant") {
+					const msgUsage = event.message.usage;
+					usage.input += msgUsage.input;
+					usage.output += msgUsage.output;
+					usage.cacheRead += msgUsage.cacheRead;
+					usage.cacheWrite += msgUsage.cacheWrite;
+					usage.cost += msgUsage.cost.total;
+					usage.totalTokens += msgUsage.totalTokens;
+					modelName = `${event.message.provider}/${event.message.model}`;
+					if (event.message.stopReason === "error") {
+						lastErrorMessage = event.message.errorMessage ?? "Model returned an error response";
+					}
+				}
+				options.onEvent?.({ kind: "turn_end", harnessId: spec.id, turn: turns });
+
+				const exceeded = checkTokenBudget(usage, spec.tokenBudget);
+				if (exceeded) {
+					budgetError = exceeded;
+					void session.abort();
+				} else if (spec.maxTurns !== undefined && turns >= spec.maxTurns) {
+					maxTurnsExceeded = true;
+					void session.abort();
+				}
+				break;
+			}
+		}
+	});
+
+	options.onEvent?.({
+		kind: "start",
+		harnessId: spec.id,
+		task,
+		...(options.phase ? { phase: options.phase } : {}),
+	});
+
+	let result: SubHarnessRunResult;
+	try {
+		await session.prompt(task);
+		const finalText = session.getLastAssistantText() ?? partialOutput;
+		const handoffNote = extractHandoffNote(finalText);
+		const phaseField = options.phase ? { phase: options.phase } : {};
+
+		if (options.signal?.aborted) {
+			result = {
+				kind: "aborted",
+				harnessId: spec.id,
+				...phaseField,
+				task,
+				partialOutput: finalText,
+				handoffNote,
+				turns,
+				usage,
+				model: modelName,
+			};
+		} else if (budgetError !== undefined) {
+			result = {
+				kind: "failed",
+				harnessId: spec.id,
+				...phaseField,
+				task,
+				error: `Sub-harness "${spec.id}": ${budgetError}`,
+				partialOutput: finalText,
+				handoffNote,
+				turns,
+				usage,
+				model: modelName,
+			};
+		} else if (maxTurnsExceeded) {
+			result = {
+				kind: "failed",
+				harnessId: spec.id,
+				...phaseField,
+				task,
+				error: `Sub-harness "${spec.id}" reached maxTurns limit (${spec.maxTurns})`,
+				partialOutput: finalText,
+				handoffNote,
+				turns,
+				usage,
+				model: modelName,
+			};
+		} else if (lastErrorMessage !== undefined) {
+			result = {
+				kind: "failed",
+				harnessId: spec.id,
+				...phaseField,
+				task,
+				error: lastErrorMessage,
+				partialOutput: finalText,
+				handoffNote,
+				turns,
+				usage,
+				model: modelName,
+			};
+		} else {
+			result = {
+				kind: "completed",
+				harnessId: spec.id,
+				...phaseField,
+				task,
+				output: finalText,
+				handoffNote,
+				turns,
+				usage,
+				model: modelName,
+			};
+		}
+	} catch (error) {
+		const finalText = session.getLastAssistantText() ?? partialOutput;
+		const handoffNote = extractHandoffNote(finalText);
+		const phaseField = options.phase ? { phase: options.phase } : {};
+
+		if (options.signal?.aborted) {
+			result = {
+				kind: "aborted",
+				harnessId: spec.id,
+				...phaseField,
+				task,
+				partialOutput: finalText,
+				handoffNote,
+				turns,
+				usage,
+				model: modelName,
+			};
+		} else {
+			result = {
+				kind: "failed",
+				harnessId: spec.id,
+				...phaseField,
+				task,
+				error: error instanceof Error ? error.message : String(error),
+				partialOutput: finalText,
+				handoffNote,
+				turns,
+				usage,
+				model: modelName,
+			};
+		}
+	} finally {
+		unsubscribe();
+		options.signal?.removeEventListener("abort", onAbort);
+		session.dispose();
+	}
+
+	options.onEvent?.({ kind: "done", result });
+	return result;
+}
+
+/**
+ * Orchestrates single, parallel, and phased-handoff chain sub-harness invocations backed by a HarnessRegistry.
+ */
+export class SubHarnessRunner {
+	private readonly registry: HarnessRegistry;
+
+	constructor(registry: HarnessRegistry) {
+		this.registry = registry;
+	}
+
+	/** Execute an InvokeHarnessRequest (single, parallel, or phased chain). */
+	async execute(request: InvokeHarnessRequest, options: RunSubHarnessOptions = {}): Promise<InvokeHarnessOutcome> {
+		switch (request.kind) {
+			case "single": {
+				const res = await this.runTask(request.task, options);
+				return { mode: "single", results: [res], usage: { ...res.usage } };
+			}
+			case "parallel":
+				return this.runParallel(request.tasks, request.concurrency ?? DEFAULT_PARALLEL_CONCURRENCY, options);
+			case "chain":
+				return this.runChain(request.steps, options);
+		}
+	}
+
+	private async runTask(task: SubHarnessTask, options: RunSubHarnessOptions): Promise<SubHarnessRunResult> {
+		const spec = this.registry.get(task.harnessId);
+		if (!spec) {
+			const failed: SubHarnessRunResult = {
+				kind: "failed",
+				harnessId: task.harnessId,
+				...(task.phase ? { phase: task.phase } : {}),
+				task: task.task,
+				error: `Unknown sub-harness "${task.harnessId}". Call list_harnesses to see available harnesses or create_harness to define one.`,
+				partialOutput: "",
+				handoffNote: "",
+				turns: 0,
+				usage: createEmptyUsage(),
+			};
+			options.onEvent?.({ kind: "done", result: failed });
+			return failed;
+		}
+		return runSubHarness(spec, task.task, {
+			...options,
+			cwd: task.cwd ?? options.cwd,
+			phase: task.phase ?? options.phase,
+		});
+	}
+
+	private async runParallel(
+		tasks: SubHarnessTask[],
+		concurrency: number,
+		options: RunSubHarnessOptions,
+	): Promise<InvokeHarnessOutcome> {
+		const limit = Math.max(1, Math.min(concurrency, tasks.length || 1));
+		const results = new Array<SubHarnessRunResult>(tasks.length);
+		let nextIndex = 0;
+
+		const worker = async (): Promise<void> => {
+			while (true) {
+				const current = nextIndex;
+				nextIndex += 1;
+				if (current >= tasks.length) return;
+				results[current] = await this.runTask(tasks[current], options);
+			}
+		};
+
+		await Promise.all(Array.from({ length: limit }, () => worker()));
+
+		const totalUsage = createEmptyUsage();
+		for (const res of results) {
+			addUsage(totalUsage, res.usage);
+		}
+		return { mode: "parallel", results, usage: totalUsage };
+	}
+
+	private async runChain(steps: SubHarnessTask[], options: RunSubHarnessOptions): Promise<InvokeHarnessOutcome> {
+		const results: SubHarnessRunResult[] = [];
+		const handoffHistory: Array<{ index: number; phase?: string; harnessId: string; handoffNote: string }> = [];
+		const totalUsage = createEmptyUsage();
+		let previousHandoff = "";
+		let previousFullOutput = "";
+
+		for (let i = 0; i < steps.length; i++) {
+			const step = steps[i];
+			const allNotes = formatPhaseHandoffHistory(handoffHistory);
+			let resolvedTask = step.task
+				.replaceAll("{previous}", previousHandoff)
+				.replaceAll("{previous_full}", previousFullOutput)
+				.replaceAll("{handoff_notes}", allNotes);
+
+			// If this is a subsequent phase and the caller did not embed an explicit placeholder,
+			// automatically prepend the concise handoff note from earlier phases into the clean context.
+			if (
+				i > 0 &&
+				allNotes &&
+				!step.task.includes("{previous}") &&
+				!step.task.includes("{previous_full}") &&
+				!step.task.includes("{handoff_notes}")
+			) {
+				resolvedTask = `Prior phase handoff notes:\n${allNotes}\n\nCurrent phase task:\n${resolvedTask}`;
+			}
+
+			const maxAttempts = 1 + Math.max(0, Math.floor(step.maxRetries ?? 0));
+			let attempt = 0;
+			let res: SubHarnessRunResult | undefined;
+			const phaseUsage = createEmptyUsage();
+
+			while (attempt < maxAttempts) {
+				attempt += 1;
+				res = await this.runTask({ ...step, task: resolvedTask }, options);
+				addUsage(phaseUsage, res.usage);
+				addUsage(totalUsage, res.usage);
+				if (res.kind === "completed" || res.kind === "aborted") {
+					break;
+				}
+			}
+
+			if (!res) break;
+			const finalPhaseResult: SubHarnessRunResult = {
+				...res,
+				attempts: attempt,
+				usage: phaseUsage,
+			};
+			results.push(finalPhaseResult);
+			if (finalPhaseResult.kind !== "completed") {
+				break;
+			}
+			previousHandoff = finalPhaseResult.handoffNote;
+			previousFullOutput = finalPhaseResult.output;
+			handoffHistory.push({
+				index: i,
+				phase: step.phase,
+				harnessId: step.harnessId,
+				handoffNote: finalPhaseResult.handoffNote,
+			});
+		}
+
+		return { mode: "chain", results, usage: totalUsage };
+	}
+}
