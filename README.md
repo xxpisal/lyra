@@ -20,6 +20,12 @@ Requires **Node.js 22.19+** and **git**.
 curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/install.sh | bash
 ```
 
+### One-line install (Windows PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/xxpisal/lyra/main/install.ps1 | iex
+```
+
 ### Manual install from source
 
 ```bash
@@ -49,16 +55,28 @@ Inside Lyra, run `/login` to connect your AI provider (Anthropic, OpenAI, Google
 
 ### Uninstall
 
-Removes the `lyra` binary symlink, everything inside `~/.lyra` (including `node_modules`, generated model data, and caches), and `~/.cache/lyra`:
+Removes the `lyra` binary/shim, everything inside `~/.lyra` (including `node_modules`, generated model data, and caches), and Lyra's cache folder:
 
+**macOS & Linux:**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.sh | bash
+```
+
+**Windows PowerShell:**
+```powershell
+irm https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.ps1 | iex
 ```
 
 To also remove saved custom harnesses and custom OAuth provider configs (`~/.pi/agent/harnesses` and `~/.pi/agent/oauth-providers.json`):
 
 ```bash
+# macOS & Linux
 curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.sh | bash -s -- --purge-all
+```
+
+```powershell
+# Windows PowerShell
+$env:LYRA_PURGE_ALL="1"; irm https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.ps1 | iex
 ```
 
 ---
