@@ -1158,17 +1158,17 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			},
 		});
 
-		pi.registerCommand("statechart", {
-			description: "Model and validate a user-facing statechart (pstack style) before implementing or reviewing",
+		pi.registerCommand("pstack", {
+			description: "Model and validate a user-facing statechart (pstack) before implementing or reviewing",
 			handler: async (args, ctx) => {
 				const flow = args.trim();
 				if (!flow) {
-					ctx.ui.notify("Usage: /statechart <feature, flow, or bug to model>", "warning");
+					ctx.ui.notify("Usage: /pstack <feature, flow, or bug to model>", "warning");
 					return;
 				}
 				pi.sendUserMessage(
 					[
-						"Model this flow using Lyra's **pstack-style statechart workflow**:",
+						"Model this flow using Lyra's **pstack statechart workflow**:",
 						"1. Invoke `statechart` sub-harness to inspect the relevant code/flow and map states, events, guards, error/retry transitions, and invariants.",
 						"2. Run `check_statechart` on the resulting state machine to deterministically catch unreachable states, dead-ends, or missing targets.",
 						"3. Present the validated Mermaid `stateDiagram-v2`, invariants, and any edge-case bug paths clearly.",

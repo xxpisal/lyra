@@ -138,7 +138,7 @@ Lyra ships with 9 specialized sub-harnesses and can create new ephemeral or pers
 | `/phased <task>` | 3-phase handoff workflow (`scout` -> `implement` -> `verify`, with `maxRetries: 1`) |
 | `/high-trust <task>` | Self-verifying loop (`scout` -> `implement` -> `verify` -> fix until all checks pass) |
 | `/swarm <goal>` | Multi-surface + cross-surface pattern swarm routed through `triage` (`page_now`, `queue_review`, `clean_run`, or `degraded`) |
-| `/statechart <flow>` | Model and deterministically validate a pstack-style Mermaid `stateDiagram-v2` before implementing or reviewing |
+| `/pstack <flow>` | Model and deterministically validate a pstack Mermaid `stateDiagram-v2` before implementing or reviewing |
 | `/harnesses` | List all built-in, user (`~/.pi/agent/harnesses/`), project (`.pi/harnesses/`), and ephemeral sub-harnesses |
 | `/harness <id \| auto>` | Pin routing to a specific sub-harness or return to automatic routing |
 | `/promote <id> [user \| project]` | Save a proven ephemeral sub-harness to disk for future sessions |
