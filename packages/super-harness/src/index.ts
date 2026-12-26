@@ -43,6 +43,7 @@ export {
 	type LyraFooterState,
 	type LyraHeaderState,
 	renderLyraFooterLine,
+	renderLyraFooterLines,
 	renderLyraHeaderLines,
 } from "./header.ts";
 export {

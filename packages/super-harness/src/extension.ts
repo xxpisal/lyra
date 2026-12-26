@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -9,7 +10,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { appendDecision, formatDecisionsForPrompt, loadDecisions } from "./decisions.ts";
 import { formatFeatureMapForPrompt, loadFeatureMap } from "./feature-map.ts";
-import { LYRA_VERSION, renderLyraFooterLine, renderLyraHeaderLines } from "./header.ts";
+import { LYRA_VERSION, renderLyraFooterLines, renderLyraHeaderLines } from "./header.ts";
 import { loadOAuthProvidersFile, registerGenericOAuthProviders } from "./oauth-provider.ts";
 import { HarnessRegistry, type HarnessRegistryOptions } from "./registry.ts";
 import { addUsage, createEmptyUsage, SubHarnessRunner } from "./runner.ts";
@@ -482,8 +483,78 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		let runner = new SubHarnessRunner(registry);
 		let pinnedHarnessId: string | undefined;
 		let activeHarnessLabel: string | undefined;
+		let isWorking = false;
+		let workStartedAt = 0;
+		let workTick = 0;
+		let activityText: string | undefined;
+		let stepIndex: number | undefined;
+		let stepTotal: number | undefined;
+		let workTimer: ReturnType<typeof setInterval> | undefined;
+		let idleTimer: ReturnType<typeof setInterval> | undefined;
+		let idleTick = 0;
+		let gitDirtyCount = 0;
 		const sessionUsage = createEmptyUsage();
 		let requestUiRender: (() => void) | undefined;
+
+		const stopIdleTimer = (): void => {
+			if (idleTimer) {
+				clearInterval(idleTimer);
+				idleTimer = undefined;
+			}
+		};
+
+		const startIdleTimer = (): void => {
+			if (idleTimer) return;
+			idleTimer = setInterval(() => {
+				if (!isWorking) {
+					idleTick += 1;
+					requestUiRender?.();
+				}
+			}, 450);
+			idleTimer.unref();
+		};
+
+		const refreshGitDirtyCount = (cwd: string): void => {
+			execFile("git", ["status", "--porcelain"], { cwd, timeout: 1500 }, (err, stdout) => {
+				if (err) {
+					gitDirtyCount = 0;
+					return;
+				}
+				const count = stdout
+					.split("\n")
+					.map((l) => l.trim())
+					.filter(Boolean).length;
+				if (count !== gitDirtyCount) {
+					gitDirtyCount = count;
+					requestUiRender?.();
+				}
+			});
+		};
+
+		const stopWorkTimer = (): void => {
+			if (workTimer) {
+				clearInterval(workTimer);
+				workTimer = undefined;
+			}
+		};
+
+		const startWorkTimer = (): void => {
+			if (workTimer) return;
+			workTimer = setInterval(() => {
+				workTick += 1;
+				requestUiRender?.();
+			}, 120);
+			workTimer.unref();
+		};
+
+		const formatToolTarget = (args: unknown): string => {
+			if (!args || typeof args !== "object") return "";
+			const rec = args as Record<string, unknown>;
+			const raw = rec.path ?? rec.pattern ?? rec.command ?? rec.harnessId;
+			if (typeof raw !== "string" || !raw.trim()) return "";
+			const trimmed = raw.trim().replace(/\s+/g, " ");
+			return trimmed.length > 32 ? `${trimmed.slice(0, 29)}...` : trimmed;
+		};
 
 		const ensureRegistryForCwd = (cwd: string): HarnessRegistry => {
 			if (!options.registry && !options.cwd) {
@@ -508,6 +579,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			const activeRegistry = ensureRegistryForCwd(ctx.cwd);
 			restoreSessionHarnesses(activeRegistry, ctx);
 			applyWindowTitle(ctx);
+			refreshGitDirtyCount(ctx.cwd);
 			if (ctx.mode === "tui") {
 				// Re-apply after Pi's post-startup title initialization sets `π - <cwd>`.
 				const titleTimer = setTimeout(() => applyWindowTitle(ctx), 150);
@@ -529,26 +601,97 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				});
 				ctx.ui.setFooter((tui, theme, footerData) => {
 					const unsub = footerData.onBranchChange(() => tui.requestRender());
+					startIdleTimer();
 					return {
-						dispose: unsub,
+						dispose() {
+							stopWorkTimer();
+							stopIdleTimer();
+							unsub();
+						},
 						invalidate() {},
 						render(width: number): string[] {
-							return [
-								renderLyraFooterLine(theme, width, {
-									pinnedHarnessId,
-									activeHarnessLabel,
-									usage: sessionUsage,
-									cwd: ctx.cwd,
-									gitBranch: footerData.getGitBranch(),
-									modelId: ctx.model?.id,
-									thinkingLevel: pi.getThinkingLevel(),
-								}),
-							];
+							return renderLyraFooterLines(theme, width, {
+								pinnedHarnessId,
+								activeHarnessLabel,
+								usage: sessionUsage,
+								cwd: ctx.cwd,
+								gitBranch: footerData.getGitBranch(),
+								gitDirtyCount,
+								modelId: ctx.model?.id,
+								thinkingLevel: pi.getThinkingLevel(),
+								contextPercent: ctx.getContextUsage()?.percent ?? null,
+								isWorking,
+								activityText,
+								elapsedMs: isWorking ? Date.now() - workStartedAt : 0,
+								stepIndex,
+								stepTotal,
+								tick: isWorking ? workTick : idleTick,
+							});
 						},
 					};
 				});
 			}
 			updateIdleStatus(ctx);
+		});
+
+		pi.on("agent_start", () => {
+			isWorking = true;
+			workStartedAt = Date.now();
+			workTick = 0;
+			activityText = "lyra › thinking";
+			stepIndex = undefined;
+			stepTotal = undefined;
+			startWorkTimer();
+			requestUiRender?.();
+		});
+
+		pi.on("tool_execution_start", (event) => {
+			if (!isWorking) {
+				isWorking = true;
+				workStartedAt = Date.now();
+				startWorkTimer();
+			}
+			if (event.toolName !== "invoke_harness" && event.toolName !== "run_swarm") {
+				const target = formatToolTarget(event.args);
+				activityText = target ? `lyra › ${event.toolName} ${target}` : `lyra › ${event.toolName}`;
+				requestUiRender?.();
+			}
+		});
+
+		pi.on("tool_execution_end", () => {
+			if (isWorking && !activeHarnessLabel) {
+				activityText = "lyra › thinking";
+				requestUiRender?.();
+			}
+		});
+
+		pi.on("turn_end", (event) => {
+			if (event.message.role === "assistant") {
+				const u = event.message.usage;
+				sessionUsage.input += u.input;
+				sessionUsage.output += u.output;
+				sessionUsage.cacheRead += u.cacheRead;
+				sessionUsage.cacheWrite += u.cacheWrite;
+				sessionUsage.cost += u.cost.total;
+				sessionUsage.totalTokens += u.totalTokens;
+				requestUiRender?.();
+			}
+		});
+
+		pi.on("agent_end", (_event, ctx) => {
+			isWorking = false;
+			activityText = undefined;
+			stepIndex = undefined;
+			stepTotal = undefined;
+			stopWorkTimer();
+			refreshGitDirtyCount(ctx.cwd);
+			updateIdleStatus(ctx);
+		});
+
+		pi.on("session_shutdown", () => {
+			isWorking = false;
+			stopWorkTimer();
+			stopIdleTimer();
 		});
 
 		pi.on("before_agent_start", (event, ctx) => {
@@ -702,6 +845,15 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				}
 
 				let outcome: InvokeHarnessOutcome;
+				const totalSteps =
+					parsed.request.kind === "chain"
+						? parsed.request.steps.length
+						: parsed.request.kind === "parallel"
+							? parsed.request.tasks.length
+							: 1;
+				let startedSteps = 0;
+				stepTotal = totalSteps > 1 ? totalSteps : undefined;
+				stepIndex = totalSteps > 1 ? 1 : undefined;
 				try {
 					outcome = await runner.execute(parsed.request, {
 						cwd: ctx.cwd,
@@ -716,7 +868,14 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						onEvent: (event) => {
 							options.onSubHarnessEvent?.(event);
 							if (event.kind === "start") {
+								startedSteps += 1;
+								if (totalSteps > 1) {
+									stepIndex = Math.min(startedSteps, totalSteps);
+								}
 								activeHarnessLabel = event.phase ? `${event.harnessId}:${event.phase}` : event.harnessId;
+								activityText = event.phase
+									? `${event.harnessId} › ${event.phase}`
+									: `${event.harnessId} › running`;
 								ctx.ui.setStatus("lyra", `lyra -> ${activeHarnessLabel}`);
 								requestUiRender?.();
 								onUpdate?.({
@@ -725,6 +884,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 								});
 							} else if (event.kind === "tool_start") {
 								activeHarnessLabel = `${event.harnessId}:${event.toolName}`;
+								const target = formatToolTarget(event.args);
+								activityText = target
+									? `${event.harnessId} › ${event.toolName} ${target}`
+									: `${event.harnessId} › ${event.toolName}`;
 								ctx.ui.setStatus("lyra", `lyra -> ${activeHarnessLabel}`);
 								requestUiRender?.();
 								onUpdate?.({
@@ -741,6 +904,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					});
 					addUsage(sessionUsage, outcome.usage);
 				} finally {
+					stepIndex = undefined;
+					stepTotal = undefined;
 					updateIdleStatus(ctx);
 				}
 

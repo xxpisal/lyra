@@ -1,8 +1,24 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
 $RepoUrl = if ($env:LYRA_REPO_URL) { $env:LYRA_REPO_URL } else { "https://github.com/xxpisal/lyra.git" }
 $InstallDir = if ($env:LYRA_HOME) { $env:LYRA_HOME } else { Join-Path $HOME ".lyra" }
 $BinDir = if ($env:LYRA_BIN_DIR) { $env:LYRA_BIN_DIR } else { Join-Path $HOME ".local\bin" }
+
+$Esc = [char]27
+$Pink = "$Esc[38;2;255;77;148m"
+$DimBar = "$Esc[38;2;68;74;92m"
+$Muted = "$Esc[38;2;140;148;166m"
+$White = "$Esc[97m"
+$Reset = "$Esc[0m"
+$BarWidth = 40
+
+function Draw-Progress([int]$Pct) {
+	$filled = [math]::Floor($Pct * $BarWidth / 100)
+	$empty = $BarWidth - $filled
+	$barFilled = "■" * $filled
+	$barEmpty = "■" * $empty
+	Write-Host -NoNewline "`r$Pink$barFilled$DimBar$barEmpty $Pink$("{0,3}" -f $Pct)%$Reset"
+}
 
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
 	Write-Error "git is required to install Lyra. Install Git for Windows and retry."
@@ -22,27 +38,35 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if (Test-Path (Join-Path $InstallDir ".git")) {
-	Write-Host "Updating Lyra in $InstallDir..."
-	& git -C $InstallDir pull --ff-only
+	& git -C $InstallDir pull --ff-only *>$null
 	if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } else {
-	Write-Host "Cloning Lyra into $InstallDir..."
-	& git clone --depth 1 $RepoUrl $InstallDir
+	& git clone --depth 1 $RepoUrl $InstallDir *>$null
 	if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-Write-Host "Installing dependencies..."
-& npm --prefix $InstallDir install --ignore-scripts
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$PkgPath = Join-Path $InstallDir "packages\super-harness\package.json"
+$LyraVer = (Get-Content $PkgPath -Raw | ConvertFrom-Json).version
 
-Write-Host "Hydrating provider model data..."
-& npm --prefix (Join-Path $InstallDir "packages\ai") run hydrate-model-data
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Host ""
+Write-Host "${Muted}Installing ${White}Lyra ${Muted}version: ${White}$LyraVer${Reset}"
+Draw-Progress 20
+
+& npm --prefix $InstallDir install --ignore-scripts *>$null
+if ($LASTEXITCODE -ne 0) { Write-Host ""; exit $LASTEXITCODE }
+Draw-Progress 75
+
+& npm --prefix (Join-Path $InstallDir "packages\ai") run hydrate-model-data *>$null
+if ($LASTEXITCODE -ne 0) { Write-Host ""; exit $LASTEXITCODE }
+Draw-Progress 95
 
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 $ShimPath = Join-Path $BinDir "lyra.cmd"
 $ShimContent = "@echo off`r`nsetlocal`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\lyra.ps1`" %*`r`nexit /b %ERRORLEVEL%`r`n"
 Set-Content -Path $ShimPath -Value $ShimContent -Encoding ASCII
+
+Draw-Progress 100
+Write-Host ""
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 $PathEntries = if ($UserPath) { $UserPath.Split(";") | Where-Object { $_ -ne "" } } else { @() }
@@ -50,12 +74,5 @@ if ($PathEntries -notcontains $BinDir) {
 	$NewUserPath = (@($BinDir) + $PathEntries) -join ";"
 	[Environment]::SetEnvironmentVariable("Path", $NewUserPath, "User")
 	$env:Path = "$BinDir;$env:Path"
-	Write-Host "Added $BinDir to your User PATH (restart open terminals if needed)."
+	Write-Host "${Muted}Successfully added ${White}lyra ${Muted}to ${White}User PATH${Reset}"
 }
-
-$Version = & $ShimPath --version
-Write-Host ""
-Write-Host "Installed: $Version"
-Write-Host "Binary:    $ShimPath"
-Write-Host ""
-Write-Host "Run 'lyra' inside any project, then use /login to connect your AI provider."

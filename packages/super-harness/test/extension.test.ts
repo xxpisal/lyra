@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSuperHarnessExtension, SUPER_HARNESS_SPEC_ENTRY } from "../src/extension.ts";
-import { LYRA_VERSION, renderLyraFooterLine, renderLyraHeaderLines } from "../src/header.ts";
+import { LYRA_VERSION, renderLyraFooterLine, renderLyraFooterLines, renderLyraHeaderLines } from "../src/header.ts";
 import { HarnessRegistry } from "../src/registry.ts";
 
 async function createTestModelRuntime(faux: ReturnType<typeof fauxProvider>, agentDir: string): Promise<ModelRuntime> {
@@ -328,16 +328,56 @@ describe("createSuperHarnessExtension", () => {
 		expect(plain).toContain("[4 harnesses]");
 		expect(plain).toContain("75% cached");
 
-		const footer = renderLyraFooterLine(fakeTheme, 100, {
+		const freshFooter = renderLyraFooterLine(fakeTheme, 120, {
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: 0 },
+			cwd: "/tmp/demo-repo",
+			gitBranch: "main",
+			gitDirtyCount: 0,
+			modelId: "gpt-6.2-sol",
+			thinkingLevel: "medium",
+			tick: 0,
+		}).replace(/\x1b\[[0-9;]*m/g, "");
+		expect(freshFooter).toContain("[✦·✧ lyra]");
+		expect(freshFooter).toContain("[demo-repo]");
+		expect(freshFooter).toContain("[main]");
+		expect(freshFooter).not.toContain("$0.00");
+		expect(freshFooter).toContain("[gpt-6.2-sol]");
+
+		const footer = renderLyraFooterLine(fakeTheme, 120, {
+			usage: { ...usage, cost: 0.042 },
+			cwd: "/tmp/demo-repo",
+			gitBranch: "main",
+			gitDirtyCount: 0,
+			contextPercent: 18,
+			modelId: "gpt-6.2-sol",
+			thinkingLevel: "medium",
+			tick: 1,
+		}).replace(/\x1b\[[0-9;]*m/g, "");
+		expect(footer).toContain("[✧✦· lyra]");
+		expect(footer).toContain("[18% · $0.04]");
+		expect(footer).toContain("[gpt-6.2-sol]");
+
+		const workingLines = renderLyraFooterLines(fakeTheme, 120, {
 			usage,
 			cwd: "/tmp/demo-repo",
 			gitBranch: "main",
+			gitDirtyCount: 6,
 			modelId: "gpt-6.2-sol",
 			thinkingLevel: "medium",
-		}).replace(/\x1b\[[0-9;]*m/g, "");
-		expect(footer).toContain("[lyra:auto]");
-		expect(footer).toContain("/tmp/demo-repo (main)");
-		expect(footer).toContain("75% cache");
-		expect(footer).toContain("gpt-6.2-sol · medium");
+			isWorking: true,
+			activityText: "coding › edit src/cli.ts",
+			elapsedMs: 4200,
+			stepIndex: 2,
+			stepTotal: 3,
+			tick: 5,
+		}).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+		expect(workingLines).toHaveLength(1);
+		expect(workingLines[0]).toContain("■");
+		expect(workingLines[0]).toContain("%]");
+		expect(workingLines[0]).toContain("[coding:edit (2/3)]");
+		expect(workingLines[0]).toContain("[demo-repo]");
+		expect(workingLines[0]).toContain("[main !6]");
+		expect(workingLines[0]).toContain("[4.2s]");
+		expect(workingLines[0]).toContain("[gpt-6.2-sol]");
 	});
 });
