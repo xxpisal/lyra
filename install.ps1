@@ -21,6 +21,22 @@ function Draw-Progress([int]$Pct) {
 	Write-Host -NoNewline "`r$Pink$barFilled$DimBar$barEmpty $Pink$("{0,3}" -f $Pct)%$Reset"
 }
 
+function Invoke-Quiet([string]$Exe, [string[]]$ArgList) {
+	$prev = $ErrorActionPreference
+	$ErrorActionPreference = "Continue"
+	try {
+		$output = & $Exe @ArgList 2>&1
+		$code = $LASTEXITCODE
+	} finally {
+		$ErrorActionPreference = $prev
+	}
+	if ($code -ne 0) {
+		Write-Host ""
+		if ($output) { $output | ForEach-Object { Write-Host $_ } }
+		exit $code
+	}
+}
+
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
 	Write-Error "git is required to install Lyra. Install Git for Windows and retry."
 	exit 1
@@ -39,11 +55,9 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if (Test-Path (Join-Path $InstallDir ".git")) {
-	& git -C $InstallDir pull --ff-only *>$null
-	if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+	Invoke-Quiet "git" @("-C", $InstallDir, "pull", "--ff-only")
 } else {
-	& git clone --depth 1 $RepoUrl $InstallDir *>$null
-	if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+	Invoke-Quiet "git" @("clone", "--depth", "1", $RepoUrl, $InstallDir)
 }
 
 $PkgPath = Join-Path $InstallDir "packages\super-harness\package.json"
@@ -53,12 +67,10 @@ Write-Host ""
 Write-Host "${Muted}Installing ${White}Lyra ${Muted}version: ${White}$LyraVer${Reset}"
 Draw-Progress 20
 
-& npm --prefix $InstallDir install --ignore-scripts *>$null
-if ($LASTEXITCODE -ne 0) { Write-Host ""; exit $LASTEXITCODE }
+Invoke-Quiet "npm" @("--prefix", $InstallDir, "install", "--ignore-scripts")
 Draw-Progress 75
 
-& npm --prefix (Join-Path $InstallDir "packages\ai") run hydrate-model-data *>$null
-if ($LASTEXITCODE -ne 0) { Write-Host ""; exit $LASTEXITCODE }
+Invoke-Quiet "npm" @("--prefix", (Join-Path $InstallDir "packages\ai"), "run", "hydrate-model-data")
 Draw-Progress 95
 
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
