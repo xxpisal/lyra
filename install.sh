@@ -32,6 +32,9 @@ fi
 echo "Installing dependencies..."
 npm --prefix "$INSTALL_DIR" install --ignore-scripts
 
+echo "Hydrating provider model data..."
+npm --prefix "$INSTALL_DIR/packages/ai" run hydrate-model-data
+
 chmod +x "$INSTALL_DIR/lyra.sh"
 mkdir -p "$BIN_DIR"
 ln -sf "$INSTALL_DIR/lyra.sh" "$BIN_DIR/lyra"
