@@ -8,6 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { appendAuditEntry } from "./audit.ts";
 import { CheckpointManager } from "./checkpoint.ts";
 import { appendDecision, formatDecisionsForPrompt, loadDecisions } from "./decisions.ts";
 import {
@@ -541,6 +542,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		const providerHealth = new ProviderHealthTracker();
 		const fallbackModels = loadConfiguredFallbackModels(options.agentDir);
 		let usingFallback = false;
+		const envBudget = Number(process.env.LYRA_MAX_COST_USD);
+		let sessionMaxCostUsd: number | undefined = Number.isFinite(envBudget) && envBudget > 0 ? envBudget : undefined;
 		let pinnedHarnessId: string | undefined;
 		let activeHarnessLabel: string | undefined;
 		let isWorking = false;
@@ -745,25 +748,43 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			}
 		});
 
-		pi.on("tool_call", (event) => {
+		pi.on("tool_call", (event, ctx) => {
 			const input = event.input as Record<string, unknown>;
 			const qualityReason = evaluateQualityGate(CODING_SUB_HARNESS.qualityGate, event.toolName, input);
 			if (qualityReason) {
+				appendAuditEntry(ctx.cwd, {
+					kind: "tool_blocked",
+					harnessId: "lyra",
+					toolName: event.toolName,
+					detail: qualityReason,
+				});
 				return { block: true, reason: `[lyra] ${qualityReason}` };
 			}
-			const permReason = evaluatePermissionGate({ kind: "block_destructive" }, event.toolName, input);
+			const permReason = evaluatePermissionGate({ kind: "block_destructive" }, event.toolName, input, ctx.cwd);
 			if (permReason) {
+				appendAuditEntry(ctx.cwd, {
+					kind: "tool_blocked",
+					harnessId: "lyra",
+					toolName: event.toolName,
+					detail: permReason,
+				});
 				return { block: true, reason: `[lyra] ${permReason}` };
 			}
 		});
 
-		pi.on("tool_result", (event) => {
+		pi.on("tool_result", (event, ctx) => {
 			let modified = false;
 			const nextContent = event.content.map((part) => {
 				if (part.type !== "text") return part;
 				const cleaned = redactSecrets(part.text);
 				if (!cleaned.redacted) return part;
 				modified = true;
+				appendAuditEntry(ctx.cwd, {
+					kind: "secret_redacted",
+					harnessId: "lyra",
+					toolName: event.toolName,
+					detail: cleaned.kinds.join(", "),
+				});
 				return { ...part, text: cleaned.text };
 			});
 			if (!modified) return;
@@ -807,6 +828,11 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 							const switched = await pi.setModel(fallback);
 							if (switched) {
 								usingFallback = true;
+								appendAuditEntry(ctx.cwd, {
+									kind: "provider_failover",
+									harnessId: "lyra",
+									detail: `${ctx.model.provider}/${ctx.model.id} (${failure.kind}) -> ${fallback.provider}/${fallback.id}`,
+								});
 								ctx.ui.notify(
 									`Provider "${ctx.model.provider}" ${failure.kind} — switched to ${fallback.provider}/${fallback.id}.`,
 									"warning",
@@ -980,6 +1006,15 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				"Invoke one or more specialized sub-harnesses in isolated sessions. Supports single (`harnessId` + `task`), parallel (`tasks`), or sequential chain (`chain` with `{previous}`).",
 			parameters: InvokeHarnessParams,
 			async execute(_toolCallId, params, signal, onUpdate, ctx) {
+				if (sessionMaxCostUsd !== undefined && sessionUsage.cost >= sessionMaxCostUsd) {
+					const msg = `Session budget cap reached ($${sessionUsage.cost.toFixed(3)} >= $${sessionMaxCostUsd.toFixed(2)}). Run /budget <usd> to raise or /budget off to clear.`;
+					appendAuditEntry(ctx.cwd, { kind: "budget_exceeded", harnessId: "lyra", detail: msg });
+					return {
+						content: [{ type: "text", text: msg }],
+						details: { kind: "error", error: msg },
+					};
+				}
+
 				const parsed = parseInvokeRequest(params);
 				if (parsed.kind === "error") {
 					return {
@@ -1301,6 +1336,11 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						return;
 					case "restored": {
 						refreshGitDirtyCount(ctx.cwd);
+						appendAuditEntry(ctx.cwd, {
+							kind: "checkpoint_undo",
+							harnessId: "lyra",
+							detail: `Restored ${result.checkpoint.id} (${result.checkpoint.label})`,
+						});
 						const extra =
 							result.removedUntracked.length > 0
 								? ` (removed ${result.removedUntracked.length} new file${result.removedUntracked.length === 1 ? "" : "s"})`
@@ -1312,6 +1352,53 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						return;
 					}
 				}
+			},
+		});
+
+		pi.registerCommand("learn", {
+			description:
+				"Save a 1-line project convention into .pi/decisions.json so future sessions obey it (/learn <rule>)",
+			handler: async (args, ctx) => {
+				const rule = args.trim();
+				if (!rule) {
+					ctx.ui.notify("Usage: /learn <project rule or convention>", "warning");
+					return;
+				}
+				const saved = appendDecision(ctx.cwd, {
+					title: rule.length > 64 ? `${rule.slice(0, 61)}...` : rule,
+					decision: rule,
+					rationale: "Saved via /learn for future Lyra sessions.",
+					expectedPain: "medium",
+				});
+				if (saved.kind === "error") {
+					ctx.ui.notify(`Failed to save rule: ${saved.errors.join("; ")}`, "warning");
+					return;
+				}
+				ctx.ui.notify(`Learned rule (${saved.entry.id}) saved to ${saved.path}.`, "info");
+			},
+		});
+
+		pi.registerCommand("budget", {
+			description: "View or set a hard session USD spend cap (/budget [amount | off])",
+			handler: async (args, ctx) => {
+				const raw = args.trim().toLowerCase();
+				if (!raw) {
+					const capText = sessionMaxCostUsd !== undefined ? `$${sessionMaxCostUsd.toFixed(2)}` : "unlimited";
+					ctx.ui.notify(`Session spend: $${sessionUsage.cost.toFixed(3)} / ${capText}`, "info");
+					return;
+				}
+				if (raw === "off" || raw === "none" || raw === "clear") {
+					sessionMaxCostUsd = undefined;
+					ctx.ui.notify("Cleared session spend cap (unlimited).", "info");
+					return;
+				}
+				const parsed = Number(raw.replace(/^\$/, ""));
+				if (!Number.isFinite(parsed) || parsed <= 0) {
+					ctx.ui.notify("Usage: /budget <usd> (e.g. /budget 1.50) or /budget off", "warning");
+					return;
+				}
+				sessionMaxCostUsd = parsed;
+				ctx.ui.notify(`Set session spend cap to $${parsed.toFixed(2)}.`, "info");
 			},
 		});
 

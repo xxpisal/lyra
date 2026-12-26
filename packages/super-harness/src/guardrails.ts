@@ -1,3 +1,5 @@
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, ExtensionFactory, ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { redactSecrets } from "./secrets.ts";
 import type {
@@ -21,10 +23,38 @@ const DEFAULT_DESTRUCTIVE_COMMANDS: readonly RegExp[] = [
 	/\bgit\s+reset\s+--hard\b/i,
 	/\bgit\s+clean\s+-[^\s]*f/i,
 	/\bgit\s+push\b[^\n]*(?:--force|-f\b)/i,
+	/\bgit\s+commit\b[^\n]*(?:--no-verify\b|-n\b)/i,
 	/\bsudo\b/i,
 	/\bmkfs\b/i,
 	/\bdd\s+if=/i,
 ];
+
+const PACKAGE_INSTALL_RE = /\b(?:npm\s+(?:install|ci|i)\b|pnpm\s+(?:install|add)\b|yarn\s+add\b)/i;
+
+function resolveCanonicalPath(target: string): string {
+	const abs = resolve(target);
+	if (existsSync(abs)) {
+		try {
+			return realpathSync(abs);
+		} catch {
+			return abs;
+		}
+	}
+	// Walk up until an existing ancestor is found so symlinks in parent dirs are resolved.
+	const parent = dirname(abs);
+	if (parent === abs) return abs;
+	const canonicalParent = resolveCanonicalPath(parent);
+	return resolve(canonicalParent, relative(parent, abs));
+}
+
+/** Return true if `targetPath` resolves inside `cwd` after resolving `..` segments and symlinks. */
+export function isPathInsideWorkspace(targetPath: string, cwd: string): boolean {
+	if (!targetPath.trim()) return true;
+	const canonicalRoot = resolveCanonicalPath(cwd);
+	const canonicalTarget = resolveCanonicalPath(resolve(cwd, targetPath));
+	const rel = relative(canonicalRoot, canonicalTarget);
+	return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
+}
 
 const DEFAULT_PROTECTED_PATHS: readonly RegExp[] = [
 	/(?:^|\/)\.env(?:\.[^/]+)?$/i,
@@ -154,6 +184,7 @@ export function evaluatePermissionGate(
 	gate: PermissionGateSpec,
 	toolName: string,
 	input: Record<string, unknown>,
+	cwd?: string,
 ): string | undefined {
 	switch (gate.kind) {
 		case "allow_all":
@@ -173,9 +204,15 @@ export function evaluatePermissionGate(
 						return `Permission gate (block_destructive) blocked command matching ${matcher.source}.`;
 					}
 				}
+				if (PACKAGE_INSTALL_RE.test(command) && !/--ignore-scripts\b/i.test(command)) {
+					return "Permission gate (supply-chain guard) blocked package install without --ignore-scripts.";
+				}
 			}
 			if (toolName === "write" || toolName === "edit") {
 				const targetPath = extractStringArg(input, "path") ?? "";
+				if (cwd && targetPath && !isPathInsideWorkspace(targetPath, cwd)) {
+					return `Permission gate (workspace boundary) blocked write outside workspace: "${targetPath}".`;
+				}
 				const matchers = [...DEFAULT_PROTECTED_PATHS, ...compilePatterns(gate.blockedPathPatterns)];
 				for (const matcher of matchers) {
 					if (matcher.test(targetPath)) {
@@ -392,6 +429,8 @@ export function checkTokenBudget(usage: SubHarnessUsage, budget: TokenBudgetSpec
 
 export interface SubHarnessGuardrailsOptions {
 	harnessId: string;
+	/** Workspace root used to enforce canonical path boundary checks on write/edit. */
+	cwd?: string;
 	permissionGate?: PermissionGateSpec;
 	qualityGate?: QualityGateSpec;
 	inputFirewall?: InputFirewallSpec;
@@ -401,6 +440,7 @@ export interface SubHarnessGuardrailsOptions {
 	confirm?: (title: string, message: string) => Promise<boolean>;
 	onBlocked?: (toolName: string, reason: string) => void;
 	onInjectionFlagged?: (toolName: string, mode: InputFirewallMode, matches: string[]) => void;
+	onSecretsRedacted?: (toolName: string, kinds: string[]) => void;
 }
 
 /**
@@ -410,6 +450,7 @@ export interface SubHarnessGuardrailsOptions {
 export function createSubHarnessGuardrailsExtension(options: SubHarnessGuardrailsOptions): ExtensionFactory {
 	const {
 		harnessId,
+		cwd,
 		permissionGate,
 		qualityGate,
 		inputFirewall,
@@ -418,6 +459,7 @@ export function createSubHarnessGuardrailsExtension(options: SubHarnessGuardrail
 		confirm,
 		onBlocked,
 		onInjectionFlagged,
+		onSecretsRedacted,
 	} = options;
 
 	return (pi: ExtensionAPI) => {
@@ -452,7 +494,7 @@ export function createSubHarnessGuardrailsExtension(options: SubHarnessGuardrail
 					return;
 				}
 
-				const reason = evaluatePermissionGate(permissionGate, event.toolName, input);
+				const reason = evaluatePermissionGate(permissionGate, event.toolName, input, cwd);
 				if (!reason) return;
 				onBlocked?.(event.toolName, reason);
 				return { block: true, reason: `[${harnessId}] ${reason}` };
@@ -472,6 +514,7 @@ export function createSubHarnessGuardrailsExtension(options: SubHarnessGuardrail
 						if (cleaned.redacted) {
 							modified = true;
 							text = cleaned.text;
+							onSecretsRedacted?.(event.toolName, cleaned.kinds);
 						}
 					}
 					if (hasFirewall) {

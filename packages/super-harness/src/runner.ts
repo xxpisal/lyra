@@ -12,6 +12,7 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { appendAuditEntry } from "./audit.ts";
 import { type ProviderHealthTracker, resolveFailoverModel } from "./failover.ts";
 import { checkTokenBudget, createSubHarnessGuardrailsExtension } from "./guardrails.ts";
 import { extractHandoffNote, formatPhaseHandoffHistory, HANDOFF_NOTE_INSTRUCTION } from "./handoff.ts";
@@ -360,16 +361,32 @@ async function runSubHarnessAttempt(
 				name: `guardrails:${spec.id}`,
 				factory: createSubHarnessGuardrailsExtension({
 					harnessId: spec.id,
+					cwd,
 					permissionGate: spec.permissionGate,
 					qualityGate: spec.qualityGate,
 					inputFirewall: spec.inputFirewall,
 					maxToolResultChars: spec.contextPolicy?.maxToolResultChars,
 					confirm: options.confirm,
 					onBlocked: (toolName, reason) => {
+						appendAuditEntry(cwd, { kind: "tool_blocked", harnessId: spec.id, toolName, detail: reason });
 						options.onEvent?.({ kind: "tool_blocked", harnessId: spec.id, toolName, reason });
 					},
 					onInjectionFlagged: (toolName, mode, matches) => {
+						appendAuditEntry(cwd, {
+							kind: "injection_flagged",
+							harnessId: spec.id,
+							toolName,
+							detail: `${mode}: ${matches.join(", ")}`,
+						});
 						options.onEvent?.({ kind: "tool_injection_flagged", harnessId: spec.id, toolName, mode, matches });
+					},
+					onSecretsRedacted: (toolName, kinds) => {
+						appendAuditEntry(cwd, {
+							kind: "secret_redacted",
+							harnessId: spec.id,
+							toolName,
+							detail: kinds.join(", "),
+						});
 					},
 				}),
 			},

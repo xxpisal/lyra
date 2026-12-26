@@ -1,4 +1,11 @@
 export {
+	AUDIT_RELATIVE_PATH,
+	type AuditEntry,
+	type AuditEventKind,
+	appendAuditEntry,
+	readAuditEntries,
+} from "./audit.ts";
+export {
 	CheckpointManager,
 	type GitCheckpoint,
 	type RestoreCheckpointResult,
@@ -43,6 +50,7 @@ export {
 	evaluateQualityGate,
 	type FirewallScreenResult,
 	fitToolResult,
+	isPathInsideWorkspace,
 	measureMaxFunctionLines,
 	measureMaxNestingDepth,
 	type SubHarnessGuardrailsOptions,

@@ -15,7 +15,7 @@
 *Precision over noise. Verified code over blind generation.*
 *One constellation router commanding nine specialized minds — built on [Pi](https://pi.dev).*
 
-[![Version](https://img.shields.io/badge/lyra-v1.0.4-ff4d94?style=flat-square&labelColor=11131b)](https://github.com/xxpisal/lyra/releases)
+[![Version](https://img.shields.io/badge/lyra-v1.0.5-ff4d94?style=flat-square&labelColor=11131b)](https://github.com/xxpisal/lyra/releases)
 [![Built on Pi](https://img.shields.io/badge/engine-Pi%20Runtime-a63a72?style=flat-square&labelColor=11131b)](https://pi.dev)
 [![Harnesses](https://img.shields.io/badge/constellation-9%20harnesses-6ee7b7?style=flat-square&labelColor=11131b)](#02--the-constellation-built-in-sub-harnesses)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19.0-7aa2f7?style=flat-square&labelColor=11131b)](https://nodejs.org)
@@ -84,7 +84,7 @@ Verify your summoning:
 
 ```bash
 lyra --version
-# lyra 1.0.4
+# lyra 1.0.5
 ```
 
 ### First Run & Sign-In
@@ -111,7 +111,7 @@ You can also run Lyra directly as a Pi extension:
                              │
                              ▼
 ┌─────────────────────────────────────────────────────────────┐
-│             LYRA — Super Harness Router (v1.0.4)            │
+│             LYRA — Super Harness Router (v1.0.5)            │
 │  1. In context?          -> Answer directly (0 tools)       │
 │  2. Quick 1-2 file edit? -> Direct gated read/edit/write    │
 │  3. Broad / bash work?   -> Dispatch to specialist harness  │
@@ -173,6 +173,8 @@ Lyra commands **9 built-in specialists** and can synthesize new ephemeral or per
 | `/decisions` | Inspect architectural decisions recorded in `.pi/decisions.json` |
 | `/features` | Inspect the project's feature map in `.pi/feature-map.json` |
 | `/undo` | Restore the workspace to the git checkpoint taken before the last mutating sub-harness run |
+| `/learn <rule>` | Save a 1-line project convention into `.pi/decisions.json` for future sessions |
+| `/budget [usd \| off]` | View or set a hard session USD spend cap (`LYRA_MAX_COST_USD`) |
 | `/providers [reset]` | View authenticated provider health (`ok` / `cooldown` / `exhausted`) and failover order |
 | `/login` / `/logout` | Manage provider OAuth & API credentials |
 
