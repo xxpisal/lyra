@@ -1,4 +1,9 @@
 export {
+	CheckpointManager,
+	type GitCheckpoint,
+	type RestoreCheckpointResult,
+} from "./checkpoint.ts";
+export {
 	appendDecision,
 	DECISIONS_RELATIVE_PATH,
 	formatDecisionsForPrompt,
@@ -91,6 +96,7 @@ export {
 	type RunSubHarnessOptions,
 	runSubHarness,
 	SubHarnessRunner,
+	SubHarnessSessionPool,
 } from "./runner.ts";
 export {
 	applyBestPracticeDefaults,
@@ -153,3 +159,9 @@ export type {
 	ToolLoadoutSpec,
 	ValidationResult,
 } from "./types.ts";
+export {
+	type DetectedVerifyCommand,
+	detectProjectVerification,
+	formatDetectedVerifyForPrompt,
+	type VerifyCommandKind,
+} from "./verify-detect.ts";

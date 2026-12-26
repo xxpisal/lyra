@@ -8,6 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { CheckpointManager } from "./checkpoint.ts";
 import { appendDecision, formatDecisionsForPrompt, loadDecisions } from "./decisions.ts";
 import {
 	formatProviderHealthSummary,
@@ -45,6 +46,11 @@ import type {
 	TokenBudgetSpec,
 	ToolLoadoutSpec,
 } from "./types.ts";
+import {
+	type DetectedVerifyCommand,
+	detectProjectVerification,
+	formatDetectedVerifyForPrompt,
+} from "./verify-detect.ts";
 
 export const SUPER_HARNESS_SPEC_ENTRY = "super-harness:spec";
 export const SUPER_HARNESS_DELETED_ENTRY = "super-harness:deleted";
@@ -187,12 +193,24 @@ const TaskItemParam = Type.Object({
 	maxRetries: Type.Optional(
 		Type.Integer({ minimum: 0, maximum: 5, description: "Retries for this phase on failure with fresh context" }),
 	),
+	sessionKey: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description: "Optional key to keep this sub-harness session warm across follow-up calls",
+		}),
+	),
 	cwd: Type.Optional(Type.String({ description: "Optional working directory override" })),
 });
 
 const InvokeHarnessParams = Type.Object({
 	harnessId: Type.Optional(Type.String({ description: "Single mode: ID of the sub-harness to invoke" })),
 	task: Type.Optional(Type.String({ description: "Single mode: task prompt for the sub-harness" })),
+	sessionKey: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description: "Single mode: optional key to reuse a warm sub-harness session across follow-up calls",
+		}),
+	),
 	cwd: Type.Optional(Type.String({ description: "Single mode: optional working directory override" })),
 	tasks: Type.Optional(
 		Type.Array(TaskItemParam, { description: "Parallel mode: run multiple sub-harness tasks concurrently" }),
@@ -355,6 +373,7 @@ function buildLyraSystemPrompt(
 	pinnedHarnessId: string | undefined,
 	features: readonly FeatureMapEntry[],
 	decisions: readonly DecisionEntry[],
+	detectedVerify: readonly DetectedVerifyCommand[],
 ): string {
 	const lines = [
 		`You are **Lyra** (v${LYRA_VERSION}), a personal Super Harness AI assistant developed by **Pisal HENG**, built on top of **Pi** (by Mario Zechner / Earendil Works, https://pi.dev).`,
@@ -391,6 +410,12 @@ function buildLyraSystemPrompt(
 		lines.push(formatFeatureMapForPrompt(features));
 	}
 
+	if (detectedVerify.length > 0) {
+		lines.push("");
+		lines.push("### Auto-Detected Verification Commands");
+		lines.push(formatDetectedVerifyForPrompt(detectedVerify));
+	}
+
 	if (decisions.length > 0) {
 		lines.push("");
 		lines.push("### Recent Architectural Decisions (.pi/decisions.json)");
@@ -409,10 +434,25 @@ function buildLyraSystemPrompt(
 function parseInvokeRequest(params: {
 	harnessId?: string;
 	task?: string;
+	sessionKey?: string;
 	cwd?: string;
-	tasks?: Array<{ harnessId: string; task: string; cwd?: string }>;
+	tasks?: Array<{
+		harnessId: string;
+		task: string;
+		phase?: string;
+		maxRetries?: number;
+		sessionKey?: string;
+		cwd?: string;
+	}>;
 	concurrency?: number;
-	chain?: Array<{ harnessId: string; task: string; cwd?: string }>;
+	chain?: Array<{
+		harnessId: string;
+		task: string;
+		phase?: string;
+		maxRetries?: number;
+		sessionKey?: string;
+		cwd?: string;
+	}>;
 }): { kind: "ok"; request: InvokeHarnessRequest } | { kind: "error"; message: string } {
 	const hasSingle = Boolean(params.harnessId && params.task);
 	const hasParallel = Boolean(params.tasks && params.tasks.length > 0);
@@ -432,7 +472,12 @@ function parseInvokeRequest(params: {
 			kind: "ok",
 			request: {
 				kind: "single",
-				task: { harnessId: params.harnessId, task: params.task, cwd: params.cwd },
+				task: {
+					harnessId: params.harnessId,
+					task: params.task,
+					...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+					cwd: params.cwd,
+				},
 			},
 		};
 	}
@@ -490,6 +535,9 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 
 		let registry = options.registry ?? new HarnessRegistry(options);
 		let runner = new SubHarnessRunner(registry);
+		const checkpoints = new CheckpointManager();
+		let cachedVerifyCwd: string | undefined;
+		let cachedVerifyCommands: DetectedVerifyCommand[] = [];
 		const providerHealth = new ProviderHealthTracker();
 		const fallbackModels = loadConfiguredFallbackModels(options.agentDir);
 		let usingFallback = false;
@@ -566,6 +614,25 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			if (typeof raw !== "string" || !raw.trim()) return "";
 			const trimmed = raw.trim().replace(/\s+/g, " ");
 			return trimmed.length > 32 ? `${trimmed.slice(0, 29)}...` : trimmed;
+		};
+
+		const getDetectedVerify = (cwd: string): readonly DetectedVerifyCommand[] => {
+			if (cachedVerifyCwd !== cwd) {
+				cachedVerifyCwd = cwd;
+				cachedVerifyCommands = detectProjectVerification(cwd);
+			}
+			return cachedVerifyCommands;
+		};
+
+		const requestMayMutateFiles = (req: InvokeHarnessRequest): boolean => {
+			const tasks = req.kind === "single" ? [req.task] : req.kind === "parallel" ? req.tasks : req.steps;
+			return tasks.some((t) => {
+				const spec = registry.get(t.harnessId);
+				if (!spec) return false;
+				if (spec.permissionGate?.kind === "readonly_only") return false;
+				if (spec.tools.kind === "preset") return spec.tools.preset === "coding";
+				return spec.tools.tools.some((tool) => tool === "write" || tool === "edit" || tool === "bash");
+			});
 		};
 
 		const ensureRegistryForCwd = (cwd: string): HarnessRegistry => {
@@ -766,12 +833,14 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			isWorking = false;
 			stopWorkTimer();
 			stopIdleTimer();
+			runner.disposeSessions();
 		});
 
 		pi.on("before_agent_start", (event, ctx) => {
 			applyWindowTitle(ctx);
 			const featureMap = loadFeatureMap(ctx.cwd);
 			const decisions = loadDecisions(ctx.cwd);
+			const detectedVerify = getDetectedVerify(ctx.cwd);
 			return {
 				systemPrompt: buildLyraSystemPrompt(
 					event.systemPrompt,
@@ -779,6 +848,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					pinnedHarnessId,
 					featureMap.features,
 					decisions.decisions,
+					detectedVerify,
 				),
 			};
 		});
@@ -919,6 +989,13 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				}
 
 				let outcome: InvokeHarnessOutcome;
+				if (requestMayMutateFiles(parsed.request)) {
+					const label =
+						parsed.request.kind === "single"
+							? parsed.request.task.harnessId
+							: `${parsed.request.kind} (${parsed.request.kind === "chain" ? parsed.request.steps.length : parsed.request.tasks.length})`;
+					checkpoints.create(ctx.cwd, label);
+				}
 				const totalSteps =
 					parsed.request.kind === "chain"
 						? parsed.request.steps.length
@@ -1208,6 +1285,33 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					content: [{ type: "text", text: formatStatechartReport(params, check) }],
 					details: { spec: params, check },
 				};
+			},
+		});
+
+		pi.registerCommand("undo", {
+			description: "Restore the workspace to the git checkpoint taken before the last mutating sub-harness run",
+			handler: async (_args, ctx) => {
+				const result = checkpoints.undoLatest(ctx.cwd);
+				switch (result.kind) {
+					case "empty":
+						ctx.ui.notify("No git checkpoints available to undo in this session.", "info");
+						return;
+					case "error":
+						ctx.ui.notify(result.message, "warning");
+						return;
+					case "restored": {
+						refreshGitDirtyCount(ctx.cwd);
+						const extra =
+							result.removedUntracked.length > 0
+								? ` (removed ${result.removedUntracked.length} new file${result.removedUntracked.length === 1 ? "" : "s"})`
+								: "";
+						ctx.ui.notify(
+							`Restored checkpoint ${result.checkpoint.id} ("${result.checkpoint.label}")${extra}.`,
+							"info",
+						);
+						return;
+					}
+				}
 			},
 		});
 

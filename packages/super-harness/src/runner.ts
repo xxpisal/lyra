@@ -1,6 +1,7 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
+	type AgentSession,
 	type AgentSessionEvent,
 	createAgentSession,
 	DefaultResourceLoader,
@@ -69,6 +70,10 @@ export interface RunSubHarnessOptions {
 	settingsManager?: SettingsManager;
 	/** Optional phase label for phased handoff tracking. */
 	phase?: string;
+	/** Optional key to reuse a warm sub-harness session across follow-up turns. */
+	sessionKey?: string;
+	/** Pool holding warm resumable sub-harness sessions. */
+	sessionPool?: SubHarnessSessionPool;
 	/** Interactive confirmation callback used by `ask_first` permission gates. */
 	confirm?: (title: string, message: string) => Promise<boolean>;
 	/** Abort signal propagated from the parent session / user Ctrl+C. */
@@ -165,6 +170,66 @@ function buildSubHarnessSettingsManager(
 		initial.retry = { enabled: false };
 	}
 	return SettingsManager.inMemory(initial);
+}
+
+interface PooledSubHarnessSession {
+	session: AgentSession;
+	modelKey: string;
+	cwd: string;
+}
+
+/** In-memory pool of warm resumable sub-harness sessions keyed by `${harnessId}:${sessionKey}`. */
+export class SubHarnessSessionPool {
+	private readonly sessions = new Map<string, PooledSubHarnessSession>();
+
+	private makeKey(harnessId: string, sessionKey: string): string {
+		return `${harnessId}:${sessionKey}`;
+	}
+
+	/** Retrieve a warm session if it matches `modelKey` and `cwd`. */
+	get(harnessId: string, sessionKey: string, modelKey: string, cwd: string): AgentSession | undefined {
+		const entry = this.sessions.get(this.makeKey(harnessId, sessionKey));
+		if (!entry) return undefined;
+		if (entry.modelKey !== modelKey || entry.cwd !== cwd) {
+			entry.session.dispose();
+			this.sessions.delete(this.makeKey(harnessId, sessionKey));
+			return undefined;
+		}
+		return entry.session;
+	}
+
+	/** Store a warm session under `${harnessId}:${sessionKey}`, disposing any previous one. */
+	set(harnessId: string, sessionKey: string, session: AgentSession, modelKey: string, cwd: string): void {
+		const key = this.makeKey(harnessId, sessionKey);
+		const prev = this.sessions.get(key);
+		if (prev && prev.session !== session) {
+			prev.session.dispose();
+		}
+		this.sessions.set(key, { session, modelKey, cwd });
+	}
+
+	/** Dispose and remove a single pooled session. */
+	delete(harnessId: string, sessionKey: string): void {
+		const key = this.makeKey(harnessId, sessionKey);
+		const entry = this.sessions.get(key);
+		if (entry) {
+			entry.session.dispose();
+			this.sessions.delete(key);
+		}
+	}
+
+	/** Return the number of warm sessions currently held in the pool. */
+	size(): number {
+		return this.sessions.size;
+	}
+
+	/** Dispose all pooled sessions (called on parent `session_shutdown`). */
+	disposeAll(): void {
+		for (const entry of this.sessions.values()) {
+			entry.session.dispose();
+		}
+		this.sessions.clear();
+	}
 }
 
 const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
@@ -281,56 +346,70 @@ async function runSubHarnessAttempt(
 	);
 	const thinkingLevel = resolveThinkingLevel(spec, options.defaultThinkingLevel);
 	const resolvedTools = resolveToolLoadout(spec.tools);
+	const modelKey = model ? `${model.provider}/${model.id}` : "";
+	const usePool = Boolean(options.sessionKey && options.sessionPool);
 
-	const extensionFactories: InlineExtension[] = [
-		{
-			name: `guardrails:${spec.id}`,
-			factory: createSubHarnessGuardrailsExtension({
-				harnessId: spec.id,
-				permissionGate: spec.permissionGate,
-				qualityGate: spec.qualityGate,
-				inputFirewall: spec.inputFirewall,
-				maxToolResultChars: spec.contextPolicy?.maxToolResultChars,
-				confirm: options.confirm,
-				onBlocked: (toolName, reason) => {
-					options.onEvent?.({ kind: "tool_blocked", harnessId: spec.id, toolName, reason });
-				},
-				onInjectionFlagged: (toolName, mode, matches) => {
-					options.onEvent?.({ kind: "tool_injection_flagged", harnessId: spec.id, toolName, mode, matches });
-				},
-			}),
-		},
-	];
+	let session: AgentSession | undefined =
+		usePool && options.sessionKey && options.sessionPool
+			? options.sessionPool.get(spec.id, options.sessionKey, modelKey, cwd)
+			: undefined;
 
-	const effectiveSystemPrompt = `${spec.systemPrompt}${HANDOFF_NOTE_INSTRUCTION}`;
-	const resourceLoader = new DefaultResourceLoader({
-		cwd,
-		agentDir,
-		settingsManager,
-		noExtensions: true,
-		extensionFactories,
-		noPromptTemplates: true,
-		noThemes: true,
-		noSkills: !(spec.skills && spec.skills.length > 0),
-		additionalSkillPaths: spec.skills,
-		systemPromptOverride: () => effectiveSystemPrompt,
-	});
-	await resourceLoader.reload();
+	if (!session) {
+		const extensionFactories: InlineExtension[] = [
+			{
+				name: `guardrails:${spec.id}`,
+				factory: createSubHarnessGuardrailsExtension({
+					harnessId: spec.id,
+					permissionGate: spec.permissionGate,
+					qualityGate: spec.qualityGate,
+					inputFirewall: spec.inputFirewall,
+					maxToolResultChars: spec.contextPolicy?.maxToolResultChars,
+					confirm: options.confirm,
+					onBlocked: (toolName, reason) => {
+						options.onEvent?.({ kind: "tool_blocked", harnessId: spec.id, toolName, reason });
+					},
+					onInjectionFlagged: (toolName, mode, matches) => {
+						options.onEvent?.({ kind: "tool_injection_flagged", harnessId: spec.id, toolName, mode, matches });
+					},
+				}),
+			},
+		];
 
-	const { session } = await createAgentSession({
-		cwd,
-		agentDir,
-		modelRuntime: options.modelRuntime,
-		model,
-		thinkingLevel,
-		...(resolvedTools.length === 0 ? { noTools: "all" as const } : { tools: resolvedTools }),
-		resourceLoader,
-		sessionManager: SessionManager.inMemory(cwd),
-		settingsManager,
-	});
+		const effectiveSystemPrompt = `${spec.systemPrompt}${HANDOFF_NOTE_INSTRUCTION}`;
+		const resourceLoader = new DefaultResourceLoader({
+			cwd,
+			agentDir,
+			settingsManager,
+			noExtensions: true,
+			extensionFactories,
+			noPromptTemplates: true,
+			noThemes: true,
+			noSkills: !(spec.skills && spec.skills.length > 0),
+			additionalSkillPaths: spec.skills,
+			systemPromptOverride: () => effectiveSystemPrompt,
+		});
+		await resourceLoader.reload();
 
-	if (extensionFactories.length > 0) {
-		await session.bindExtensions({});
+		const created = await createAgentSession({
+			cwd,
+			agentDir,
+			modelRuntime: options.modelRuntime,
+			model,
+			thinkingLevel,
+			...(resolvedTools.length === 0 ? { noTools: "all" as const } : { tools: resolvedTools }),
+			resourceLoader,
+			sessionManager: SessionManager.inMemory(cwd),
+			settingsManager,
+		});
+		session = created.session;
+
+		if (extensionFactories.length > 0) {
+			await session.bindExtensions({});
+		}
+
+		if (usePool && options.sessionKey && options.sessionPool) {
+			options.sessionPool.set(spec.id, options.sessionKey, session, modelKey, cwd);
+		}
 	}
 
 	let turns = 0;
@@ -515,7 +594,11 @@ async function runSubHarnessAttempt(
 	} finally {
 		unsubscribe();
 		options.signal?.removeEventListener("abort", onAbort);
-		session.dispose();
+		if (!usePool) {
+			session.dispose();
+		} else if (options.signal?.aborted && options.sessionKey && options.sessionPool) {
+			options.sessionPool.delete(spec.id, options.sessionKey);
+		}
 	}
 
 	options.onEvent?.({ kind: "done", result });
@@ -527,9 +610,15 @@ async function runSubHarnessAttempt(
  */
 export class SubHarnessRunner {
 	private readonly registry: HarnessRegistry;
+	private readonly sessionPool = new SubHarnessSessionPool();
 
 	constructor(registry: HarnessRegistry) {
 		this.registry = registry;
+	}
+
+	/** Dispose all warm resumable sub-harness sessions held by this runner. */
+	disposeSessions(): void {
+		this.sessionPool.disposeAll();
 	}
 
 	/** Execute an InvokeHarnessRequest (single, parallel, or phased chain). */
@@ -567,6 +656,8 @@ export class SubHarnessRunner {
 			...options,
 			cwd: task.cwd ?? options.cwd,
 			phase: task.phase ?? options.phase,
+			sessionKey: task.sessionKey ?? options.sessionKey,
+			sessionPool: options.sessionPool ?? this.sessionPool,
 		});
 	}
 

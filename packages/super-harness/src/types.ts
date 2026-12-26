@@ -243,6 +243,8 @@ export interface SubHarnessTask {
 	phase?: string;
 	/** Optional retries for this phase on failure (starts each retry with a fresh context). */
 	maxRetries?: number;
+	/** Optional key to keep this sub-harness session warm in memory across follow-up calls. */
+	sessionKey?: string;
 	cwd?: string;
 }
 
