@@ -2,12 +2,23 @@
 import { main } from "@earendil-works/pi-coding-agent";
 import { createSuperHarnessExtension } from "./extension.ts";
 import { LYRA_VERSION } from "./header.ts";
+import { runLyraUpdate } from "./update.ts";
 
 const TOOL_OVERRIDE_FLAGS = new Set(["--tools", "-t", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"]);
 const rawArgs = process.argv.slice(2);
 
 if (rawArgs.includes("--version") || rawArgs.includes("-v")) {
 	console.log(`lyra ${LYRA_VERSION}`);
+	process.exit(0);
+}
+
+if (rawArgs[0] === "update" || rawArgs[0] === "upgrade") {
+	const full = rawArgs.includes("--full");
+	const outcome = runLyraUpdate({ full });
+	if (outcome.kind === "error") {
+		console.error(`Error: ${outcome.message}`);
+		process.exit(1);
+	}
 	process.exit(0);
 }
 

@@ -63,6 +63,14 @@ lyra --version
 # lyra 1.0.1
 ```
 
+### Updating Lyra
+
+```bash
+lyra update
+# or force a full dependency reinstall + model catalog refresh:
+lyra update --full
+```
+
 ### Run as a Pi Extension
 
 ```bash
