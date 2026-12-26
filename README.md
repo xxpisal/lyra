@@ -47,6 +47,20 @@ lyra
 
 Inside Lyra, run `/login` to connect your AI provider (Anthropic, OpenAI, Google, GitHub Copilot, and more — or configure any custom OAuth 2.0 / PKCE provider).
 
+### Uninstall
+
+Removes the `lyra` binary symlink, everything inside `~/.lyra` (including `node_modules`, generated model data, and caches), and `~/.cache/lyra`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.sh | bash
+```
+
+To also remove saved custom harnesses and custom OAuth provider configs (`~/.pi/agent/harnesses` and `~/.pi/agent/oauth-providers.json`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.sh | bash -s -- --purge-all
+```
+
 ---
 
 ## Architecture
