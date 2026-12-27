@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { appendAuditEntry } from "./audit.ts";
 import { unfinishedWorkDisclosure } from "./behavior-spec.ts";
+import { isFastFallbackDisabled } from "./factory.ts";
 import { type ProviderHealthTracker, resolveFailoverModel } from "./failover.ts";
 import {
 	checkTokenBudget,
@@ -225,7 +226,7 @@ function resolveSpecModel(
 	const { defaultModel } = options;
 	const requested = spec.model ?? resolveTierModelId(spec.tier, options.modelTiers);
 	if (!requested) {
-		if (spec.tier === "fast" && available) {
+		if (spec.tier === "fast" && available && !isFastFallbackDisabled()) {
 			const baseline = pickFastTierFallbackModel(available, defaultModel);
 			return baseline && !options.sessionKey && options.performance
 				? options.performance.select(spec, task, available, baseline)
@@ -338,10 +339,17 @@ const THINKING_LEVELS = [
 ] as const satisfies readonly ThinkingLevel[];
 const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(THINKING_LEVELS);
 
+function pinnedThinkingLevel(): ThinkingLevel | undefined {
+	const pinned = process.env.LYRA_PIN_THINKING as ThinkingLevel | undefined;
+	return pinned && VALID_THINKING_LEVELS.has(pinned) ? pinned : undefined;
+}
+
 function resolveThinkingLevel(
 	spec: SubHarnessSpec,
 	defaultThinkingLevel: ThinkingLevel | undefined,
 ): ThinkingLevel | undefined {
+	const pinned = pinnedThinkingLevel();
+	if (pinned) return pinned;
 	const fastOverride = process.env.LYRA_FAST_THINKING as ThinkingLevel | undefined;
 	if (
 		fastOverride &&
@@ -428,6 +436,7 @@ async function runWithFailover(
 		initialModel &&
 		options.providerHealth &&
 		available &&
+		!isFastFallbackDisabled() &&
 		!options.providerHealth.isAvailable(initialModel.provider)
 	) {
 		const preemptive = resolveFailoverModel({
@@ -448,6 +457,7 @@ async function runWithFailover(
 		activeModel &&
 		options.providerHealth &&
 		available &&
+		!isFastFallbackDisabled() &&
 		!options.signal?.aborted &&
 		!recovery.blocked
 	) {
@@ -501,7 +511,8 @@ async function runSubHarnessAttempt(
 		Boolean(options.providerHealth),
 	);
 	const inherited = resolveThinkingLevel(spec, options.defaultThinkingLevel);
-	const adapted = spec.thinkingLevel ? { level: inherited, task } : adaptThinkingLevel(task, inherited);
+	const adapted =
+		pinnedThinkingLevel() || spec.thinkingLevel ? { level: inherited, task } : adaptThinkingLevel(task, inherited);
 	const thinkingLevel = adapted.level;
 	task = adapted.task;
 	const resolvedTools = resolveToolLoadout(spec.tools);

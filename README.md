@@ -155,7 +155,7 @@ Lyra commands **9 built-in specialists** and can synthesize new ephemeral or per
 
 | Command | Formation | Best For |
 |---------|-----------|----------|
-| `/factory <task>` | `scout` -> `implement` -> parallel `verify` + `reviewer` -> fix loop | Production features, schemas, APIs, long-lived code |
+| `/factory <task>` | `scout` -> `implement` -> parallel `verify` + `reviewer` -> fix loop (max 2 rounds) | Production features, schemas, APIs, long-lived code |
 | `/prototype <task>` | Direct `coding` + quick smoke check | Fast experiments & low-expected-pain prototypes |
 | `/phased <task>` | 3-phase chain (`scout` -> `implement` -> `verify`, `maxRetries: 1`) | Multi-step changes needing clean phase context |
 | `/high-trust <task>` | `scout` -> `implement` -> `verify` -> fix until green | High-confidence bug fixes and refactors |
@@ -174,7 +174,7 @@ Lyra commands **9 built-in specialists** and can synthesize new ephemeral or per
 | `/features` | Inspect the project's feature map in `.pi/feature-map.json` |
 | `/undo` | Restore the workspace to the git checkpoint taken before the last mutating sub-harness run |
 | `/learn <rule>` | Save a 1-line project convention into `.pi/decisions.json` for future sessions |
-| `/budget [usd \| off]` | View or set a hard session USD spend cap (`LYRA_MAX_COST_USD`) |
+| `/budget [usd \| tokens <n> \| off]` | View or set a hard session USD or token cap (`LYRA_MAX_COST_USD`, `LYRA_MAX_TOKENS`) |
 | `/providers [reset]` | View authenticated provider health (`ok` / `cooldown` / `exhausted`) and failover order |
 | `/login` / `/logout` | Manage provider OAuth & API credentials |
 
@@ -248,6 +248,16 @@ Both trials report which targeted checks recovered, which still fail and whether
 /audit
 ```
 
+Headless factory:
+
+```bash
+lyra factory "add rate limiting to the login endpoint"
+# or:
+lyra --mode json -p "/factory add rate limiting to the login endpoint"
+```
+
+Headless runs exit `0` only when verification passes. A failed check, error, budget stop, token cap, or exhausted fix-round cap exits non-zero.
+
 ### Router Tools
 
 | Tool | Role |
@@ -302,6 +312,15 @@ export LYRA_MODEL_FAST="anthropic/claude-haiku-4-5"
 export LYRA_MODEL_BALANCED="anthropic/claude-sonnet-4-5"
 export LYRA_MODEL_DEEP="anthropic/claude-opus-4-5"
 ```
+
+Single-model medium effort (no automatic fast-tier downgrade):
+
+```bash
+export LYRA_DISABLE_FAST_FALLBACK=1
+export LYRA_PIN_THINKING=medium
+```
+
+Select Grok 4.7 as the session model (`--model xai/grok-4.7` or your default). Pinning `LYRA_MODEL_FAST`, `LYRA_MODEL_BALANCED`, and `LYRA_MODEL_DEEP` to the same model ID also keeps every specialist on that model.
 
 ### Custom Sub-Harnesses
 - **Global:** `~/.pi/agent/harnesses/<id>.json`
@@ -379,6 +398,7 @@ Super Harness source lives in [`packages/super-harness`](packages/super-harness)
 <div align="center">
 
 ✦  *Crafted by **Pisal HENG** ([@xxpisal](https://github.com/xxpisal))*  ✦
+*Contributor: **Abell***
 *Built on **[Pi](https://pi.dev)** (`@earendil-works/pi-coding-agent`) by Mario Zechner / Earendil Works*
 *MIT License*
 
