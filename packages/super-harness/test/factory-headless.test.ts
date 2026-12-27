@@ -71,6 +71,7 @@ describe("factory helpers", () => {
 			"-p",
 			"/factory add login",
 		]);
+		expect(rewriteFactoryCliArgs(["factory", "--no-verify-gate", "add login"])).toEqual(["-p", "/factory add login"]);
 	});
 
 	it("stops after the default two fix rounds and reports unverified", () => {
@@ -103,6 +104,7 @@ describe("headless factory session", () => {
 		mkdirSync(cwd, { recursive: true });
 		mkdirSync(agentDir, { recursive: true });
 		process.exitCode = 0;
+		vi.stubEnv("LYRA_LEDGER_PATH", join(tempRoot, "factory-ledger.jsonl"));
 	});
 
 	afterEach(() => {

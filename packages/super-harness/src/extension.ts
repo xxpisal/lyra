@@ -28,6 +28,7 @@ import {
 	buildFactoryPrompt,
 	type FactoryRun,
 	factoryHeadlessExitCode,
+	isVerifyGateDisabled,
 	markFactoryStopped,
 	readFactoryMaxFixRounds,
 	recordFactoryHarnessResult,
@@ -45,6 +46,7 @@ import {
 import { formatFeatureMapForPrompt, loadFeatureMap } from "./feature-map.ts";
 import { evaluatePermissionGate, evaluateQualityGate } from "./guardrails.ts";
 import { LYRA_VERSION, renderLyraFooterLines, renderLyraHeaderLines } from "./header.ts";
+import { appendFactoryLedger, monthlyFactoryCapMessage, readGitBranch } from "./ledger.ts";
 import { registerMemory } from "./memory.ts";
 import { loadOAuthProvidersFile, registerGenericOAuthProviders } from "./oauth-provider.ts";
 import { registerPerformance } from "./performance.ts";
@@ -1939,16 +1941,34 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.ui.notify("Usage: /factory <task description>", "warning");
 					return;
 				}
+				if (isHeadless(ctx)) {
+					const cap = monthlyFactoryCapMessage();
+					if (cap) {
+						console.error(cap);
+						ctx.ui.notify(cap, "warning");
+						process.exitCode = 1;
+						return;
+					}
+				}
+				const startedAt = Date.now();
+				const usageBefore = {
+					input: sessionUsage.input,
+					output: sessionUsage.output,
+					cost: sessionUsage.cost,
+				};
 				const run = startFactoryRun(readFactoryMaxFixRounds());
 				factoryRun = run;
 				warnZeroCostBudget(ctx);
+				let passed = false;
 				try {
 					await dispatchUserTurn(ctx, buildFactoryPrompt(task, run.maxFixRounds));
-					const projectVerify = isHeadless(ctx) ? await runDetectedVerification(ctx.cwd) : undefined;
+					const skipGate = isVerifyGateDisabled();
+					const projectVerify = isHeadless(ctx) && !skipGate ? await runDetectedVerification(ctx.cwd) : undefined;
 					if (projectVerify?.ran) {
 						run.lastVerify = projectVerify.ok ? "pass" : "fail";
 					}
 					const exitCode = factoryHeadlessExitCode(run, projectVerify);
+					passed = exitCode === 0;
 					if (exitCode !== 0) {
 						const detail =
 							run.summary ||
@@ -1970,6 +1990,18 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.ui.notify(run.summary, "error");
 					if (isHeadless(ctx)) process.exitCode = 1;
 				} finally {
+					const issueRaw = Number(process.env.LYRA_FACTORY_ISSUE);
+					appendFactoryLedger({
+						timestamp: new Date().toISOString(),
+						task: task.length > 500 ? `${task.slice(0, 497)}...` : task,
+						...(Number.isInteger(issueRaw) && issueRaw > 0 ? { issue: issueRaw } : {}),
+						branch: readGitBranch(ctx.cwd),
+						inputTokens: Math.max(0, sessionUsage.input - usageBefore.input),
+						outputTokens: Math.max(0, sessionUsage.output - usageBefore.output),
+						costUsd: Math.max(0, sessionUsage.cost - usageBefore.cost),
+						durationMs: Date.now() - startedAt,
+						status: passed ? "pass" : "fail",
+					});
 					factoryRun = undefined;
 				}
 			},

@@ -1,8 +1,5 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
 import { detectProjectVerification } from "./verify-detect.ts";
-
-const execFileAsync = promisify(execFile);
 
 export const DEFAULT_FACTORY_MAX_FIX_ROUNDS = 2;
 
@@ -117,18 +114,36 @@ export function factoryHeadlessExitCode(run: FactoryRun, projectVerify?: { ran: 
 	return 1;
 }
 
+export function isVerifyGateDisabled(args: readonly string[] = process.argv): boolean {
+	if (process.env.LYRA_NO_VERIFY_GATE === "1" || process.env.LYRA_NO_VERIFY_GATE === "true") return true;
+	return args.includes("--no-verify-gate");
+}
+
+function runShellCommand(command: string, cwd: string): Promise<{ code: number; detail: string }> {
+	return new Promise((resolve) => {
+		const child = spawn(command, { cwd, shell: true, stdio: "inherit", timeout: 120_000 });
+		child.on("error", (error) => {
+			resolve({ code: 1, detail: error.message });
+		});
+		child.on("close", (code) => {
+			resolve({ code: code ?? 1, detail: code === 0 ? "" : `exit ${code ?? 1}` });
+		});
+	});
+}
+
 export async function runDetectedVerification(cwd: string): Promise<{ ran: boolean; ok: boolean; detail: string }> {
 	const commands = detectProjectVerification(cwd);
 	if (commands.length === 0) return { ran: false, ok: false, detail: "no detected verification commands" };
 	for (const entry of commands) {
-		const [command, ...args] = entry.command.split(" ");
-		try {
-			await execFileAsync(command, args, { cwd, timeout: 120_000 });
-		} catch (error) {
-			const detail = error instanceof Error ? error.message : String(error);
-			return { ran: true, ok: false, detail: `${entry.command} failed: ${detail}` };
+		console.error(`Verify gate: ${entry.command}`);
+		const result = await runShellCommand(entry.command, cwd);
+		if (result.code !== 0) {
+			const detail = `Verify gate failed: ${entry.command} (${result.detail})`;
+			console.error(detail);
+			return { ran: true, ok: false, detail };
 		}
 	}
+	console.error("Verify gate passed.");
 	return { ran: true, ok: true, detail: "verification passed" };
 }
 
@@ -150,12 +165,18 @@ export function rewriteFactoryCliArgs(args: readonly string[]): string[] {
 	const factoryIndex = findFactoryCommandIndex(args);
 	if (factoryIndex < 0) return [...args];
 
-	const before = args.slice(0, factoryIndex);
+	const before = args.slice(0, factoryIndex).filter((arg) => arg !== "--no-verify-gate" && arg !== "--dry-run");
 	const after = args.slice(factoryIndex + 1);
 	const flags: string[] = [];
 	const taskParts: string[] = [];
 	for (let i = 0; i < after.length; i++) {
 		const arg = after[i];
+		if (arg === "--no-verify-gate" || arg === "--dry-run") continue;
+		if (arg === "--issue") {
+			i += 1;
+			continue;
+		}
+		if (arg.startsWith("--issue=")) continue;
 		if (arg.startsWith("-")) {
 			flags.push(arg);
 			if (!arg.includes("=") && VALUE_FLAGS.has(arg) && after[i + 1] && !after[i + 1].startsWith("-")) {
