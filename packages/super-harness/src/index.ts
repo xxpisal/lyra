@@ -5,6 +5,13 @@ export {
 	appendAuditEntry,
 	readAuditEntries,
 } from "./audit.ts";
+export type { BehaviorCheck, BehaviorObservation, BehaviorRuleId } from "./behavior-spec.ts";
+export {
+	BEHAVIOR_SPEC,
+	checkBehaviorSpec,
+	formatBehaviorSpecForPrompt,
+	unfinishedWorkDisclosure,
+} from "./behavior-spec.ts";
 export {
 	CheckpointManager,
 	type GitCheckpoint,

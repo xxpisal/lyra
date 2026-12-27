@@ -182,6 +182,16 @@ export interface SubHarnessUsage {
 	cacheWrite: number;
 	cost: number;
 	totalTokens: number;
+	/** Largest assistant prompt, including cache reads and writes. */
+	peakPromptTokens?: number;
+	/** UTF-16 code units across all tool result text, including errors. */
+	toolTextChars?: number;
+	/** Largest single result, summing its text parts. */
+	peakToolTextChars?: number;
+	/** Successful read calls, including repeats. */
+	readCalls?: number;
+	/** Successful reads of an exact path, offset and limit already read successfully in this attempt. */
+	repeatedReads?: number;
 }
 
 /** Streaming lifecycle events emitted while a sub-harness executes. */

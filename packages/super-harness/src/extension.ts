@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { calculateCost } from "@earendil-works/pi-ai";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -9,8 +10,19 @@ import type {
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { appendAuditEntry } from "./audit.ts";
+import { formatBehaviorSpecForPrompt } from "./behavior-spec.ts";
 import { CheckpointManager } from "./checkpoint.ts";
+import { CODING_PROMPT, CODING_SUITE, CODING_TASKS, gradeCodingAnswer } from "./coding-evaluation.ts";
 import { appendDecision, formatDecisionsForPrompt, loadDecisions } from "./decisions.ts";
+import {
+	type EvaluationRun,
+	evaluateHarness,
+	formatCodingReminders,
+	formatEvaluation,
+	formatImprovementTrial,
+	planImprovement,
+} from "./evaluation.ts";
+import { checkCodingHistory, EvaluationStoreError, loadEvaluations, saveEvaluation } from "./evaluation-store.ts";
 import {
 	formatProviderHealthSummary,
 	loadConfiguredFallbackModels,
@@ -23,7 +35,7 @@ import { LYRA_VERSION, renderLyraFooterLines, renderLyraHeaderLines } from "./he
 import { loadOAuthProvidersFile, registerGenericOAuthProviders } from "./oauth-provider.ts";
 import { CODING_SUB_HARNESS } from "./presets.ts";
 import { HarnessRegistry, type HarnessRegistryOptions } from "./registry.ts";
-import { addUsage, createEmptyUsage, SubHarnessRunner } from "./runner.ts";
+import { addUsage, createEmptyUsage, formatContextProfile, SubHarnessRunner } from "./runner.ts";
 import { formatToolLoadout } from "./schema.ts";
 import { redactSecrets } from "./secrets.ts";
 import { formatStatechartReport, validateStatechart } from "./statechart.ts";
@@ -308,18 +320,11 @@ type InvokeHarnessDetails =
 type DeleteHarnessDetails = { kind: "deleted"; id: string } | { kind: "error"; error: string };
 type PromoteHarnessDetails = { kind: "promoted"; spec: SubHarnessSpec } | { kind: "error"; error: string };
 
-export function formatUsageSummary(outcome: InvokeHarnessOutcome): string {
-	const u = outcome.usage;
-	const parts: string[] = [];
-	const totalPrompt = u.input + u.cacheRead;
-	if (totalPrompt > 0) parts.push(`in:${totalPrompt}`);
-	if (u.cacheRead > 0) {
-		const pct = totalPrompt > 0 ? Math.round((u.cacheRead / totalPrompt) * 100) : 0;
-		parts.push(`cached:${u.cacheRead} (${pct}%)`);
-	}
-	if (u.output > 0) parts.push(`out:${u.output}`);
-	if (u.cost > 0) parts.push(`$${u.cost.toFixed(4)}`);
-	return parts.join(" ");
+export function formatUsageSummary({ usage }: InvokeHarnessOutcome | SubHarnessRunResult): string {
+	const { totalTokens, input, output, cacheRead, cacheWrite, cost } = usage;
+	const promptTokens = input + cacheRead + cacheWrite;
+	const hitRate = cacheRead > 0 ? ` (${Math.round((cacheRead / promptTokens) * 100)}%)` : "";
+	return `total:${totalTokens} in:${input} out:${output} cacheRead:${cacheRead}${hitRate} cacheWrite:${cacheWrite} $${cost.toFixed(4)}`;
 }
 
 const MAX_DIRECT_RESULT_CHARS = 12_000;
@@ -343,15 +348,24 @@ function formatRunResultText(result: SubHarnessRunResult, preferFullOutput = fal
 	}
 }
 
-function formatOutcomeText(outcome: InvokeHarnessOutcome): string {
+export function formatOutcomeText(outcome: InvokeHarnessOutcome, target: "router" | "expanded"): string {
+	function profileLine(result: SubHarnessRunResult): string {
+		if (target !== "expanded") return "";
+		const profile = formatContextProfile(result.usage);
+		if (!profile || (result.kind === "failed" && result.error.includes(profile))) return "";
+		return `${profile}\n`;
+	}
+
 	if (outcome.mode === "single" && outcome.results.length === 1) {
-		return formatRunResultText(outcome.results[0], true);
+		const result = outcome.results[0];
+		return profileLine(result) + formatRunResultText(result, true);
 	}
 	return outcome.results
 		.map((res, index) => {
 			const phaseLabel = res.phase ? `:${res.phase}` : "";
 			const header = `=== [${index + 1}/${outcome.results.length}] ${res.harnessId}${phaseLabel} (${res.kind}) ===`;
-			return `${header}\n${formatRunResultText(res, outcome.mode === "parallel")}`;
+			const usage = target === "expanded" && outcome.results.length > 1 ? `${formatUsageSummary(res)}\n` : "";
+			return `${header}\n${usage}${profileLine(res)}${formatRunResultText(res, outcome.mode === "parallel")}`;
 		})
 		.join("\n\n");
 }
@@ -384,14 +398,20 @@ function buildLyraSystemPrompt(
 		"## Lyra — Super Harness Orchestration",
 		"",
 		"### Operating Protocol",
-		"1. **Smart Routing Ladder (Pi speed on small tasks, multi-agent rigor on big work):**",
-		"   - **Already in conversation context?** Answer directly with zero tool calls — never re-read or re-dispatch for information you already know.",
-		"   - **Quick read-only lookup or small 1–2 file edit?** Use your direct `read`, `grep`, `find`, `ls`, `edit`, or `write` tools in this warm session instead of spawning a sub-harness (your direct edits are protected by the same anti-slop `qualityGate` and `permissionGate`).",
-		"   - **Multi-file feature, shell/build/test runs, broad exploration, or parallel work?** Dispatch via `invoke_harness` to the matching domain sub-harness (`coding`, `research`, `verify`, `reviewer`, `statechart`, `browser`, `security`, `triage`, `general`, or synthesize a new one via `create_harness`; promote reusable ones with `promote_harness` and prune duplicates with `audit_harnesses`). Batch related questions into **one** call instead of sequential calls to the same sub-harness.",
+		"1. **Smart Routing Ladder (quality first):**",
+		"   - Honor explicit user routes first, then any pinned harness. In automatic routing, choose the cheapest route only among equally capable routes.",
+		"   - Prioritize correctness, security, completeness, and verification over token or cost savings. Never skip necessary research, review, or tests to save money or tokens.",
+		"   - If a budget blocks completion, disclose what remains unfinished or unverified and obtain user authorization before raising limits.",
+		"   - Answer simple questions directly when conversation context suffices. For clear, low-risk lookups or 1–2 file edits, use direct tools (`read`, `grep`, `find`, `ls`, `edit`, `write`) under `qualityGate` and `permissionGate`.",
+		"   - Risk or uncertainty overrides file count: involve specialists as needed even for a single file.",
+		"   - When delegating via `invoke_harness`, use `general` (fast) for Q&A, `research` for read-only exploration, `coding` for implementation or complex debugging, and `verify` for builds and tests. Batch related questions into one call.",
+		"   - For specialized work, choose a matching harness from the catalog or synthesize one via `create_harness`. Promote reusable ones with `promote_harness` and prune duplicates with `audit_harnesses`.",
 		"2. **Anti-Slop & Expected Pain:** Match planning and review rigor to expected pain (`P(change) × cost to change`). Prototypes/experiments can move fast; schemas, APIs, and long-lived architecture deserve upfront alignment and `record_decision` in `.pi/decisions.json`. Never dump unreviewed output that costs the reader more attention than it took to generate.",
 		"3. **Two-Sided Defense & Scoped Credentials:** Every sub-harness uses least-privilege tools, an outgoing `permissionGate` + `qualityGate` (`tool_call`), an incoming `inputFirewall` (`tool_result`) to screen untrusted external text for prompt injections, `tokenBudget`, `tier` (`fast`/`balanced`/`deep`), and `contextPolicy`. Investigation harnesses (`security`, `research`) stay read-only and recommend actions for humans.",
 		"4. **Factory Backpressure & Swarm Loops:** For long-lived code changes, pair `coding` with backpressure: `verify` (tests/lint/build) + `reviewer` (agentic code review for abstractions, duplication, and complexity) before returning to the human. For multi-surface security/SRE/audit investigations, use `run_swarm` (surface + cross-surface pattern agents -> `triage` judge).",
 		"5. **Synthesize:** Combine the returned handoff notes, review/triage verdicts, and verification evidence into a clear, concise final answer for the user.",
+		"",
+		formatBehaviorSpecForPrompt(),
 		"",
 	];
 
@@ -557,6 +577,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		let idleTick = 0;
 		let gitDirtyCount = 0;
 		const sessionUsage = createEmptyUsage();
+		let codingEvaluation: AbortController | undefined;
 		let requestUiRender: (() => void) | undefined;
 
 		const stopIdleTimer = (): void => {
@@ -856,6 +877,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.on("session_shutdown", () => {
+			codingEvaluation?.abort();
 			isWorking = false;
 			stopWorkTimer();
 			stopIdleTimer();
@@ -867,16 +889,25 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			const featureMap = loadFeatureMap(ctx.cwd);
 			const decisions = loadDecisions(ctx.cwd);
 			const detectedVerify = getDetectedVerify(ctx.cwd);
-			return {
-				systemPrompt: buildLyraSystemPrompt(
-					event.systemPrompt,
-					registry,
-					pinnedHarnessId,
-					featureMap.features,
-					decisions.decisions,
-					detectedVerify,
-				),
-			};
+			let systemPrompt = buildLyraSystemPrompt(
+				event.systemPrompt,
+				registry,
+				pinnedHarnessId,
+				featureMap.features,
+				decisions.decisions,
+				detectedVerify,
+			);
+			if (ctx.model) {
+				try {
+					const reminders = formatCodingReminders(loadEvaluations(ctx.cwd), ctx.model);
+					if (reminders) {
+						systemPrompt += `\n\n### Coding reminders\nConsider these suggestions only when relevant.\n${reminders}`;
+					}
+				} catch {
+					// Corrupt evaluation history must not block normal turns.
+				}
+			}
+			return { systemPrompt };
 		});
 
 		pi.registerTool({
@@ -1098,7 +1129,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				}
 
 				return {
-					content: [{ type: "text", text: formatOutcomeText(outcome) }],
+					content: [{ type: "text", text: formatOutcomeText(outcome, "router") }],
 					details: { kind: "completed", outcome },
 				};
 			},
@@ -1132,12 +1163,11 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				const summary = outcome.results
 					.map((r) => `${r.harnessId}:${r.kind === "completed" ? "ok" : r.kind}`)
 					.join(", ");
-				const usage = formatUsageSummary(outcome);
-				const header = `${summary}${usage ? ` (${usage})` : ""}`;
+				const header = `${summary} (${formatUsageSummary(outcome)})`;
 				if (!expanded) {
 					return new Text(theme.fg("muted", header), 0, 0);
 				}
-				return new Text(`${theme.fg("muted", header)}\n${formatOutcomeText(outcome)}`, 0, 0);
+				return new Text(`${theme.fg("muted", header)}\n${formatOutcomeText(outcome, "expanded")}`, 0, 0);
 			},
 		});
 
@@ -1552,6 +1582,148 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				);
 			},
 		});
+
+		const evaluateCoding = async (
+			ctx: ExtensionContext,
+			model: NonNullable<ExtensionContext["model"]>,
+			guidance?: string,
+		) => {
+			if (!ctx.hasUI) {
+				ctx.ui.notify("Coding evaluation requires interactive confirmation.", "warning");
+				return;
+			}
+			if (codingEvaluation) {
+				ctx.ui.notify("A coding evaluation is already in progress.", "warning");
+				return;
+			}
+			const maxTokens = 4096;
+			const withinBudget = () => {
+				if (sessionMaxCostUsd === undefined) return true;
+				const remaining = sessionMaxCostUsd - sessionUsage.cost;
+				if (remaining <= 0) {
+					ctx.ui.notify("Session budget cap reached. Check /budget before evaluating.", "warning");
+					return false;
+				}
+				// Allow one token per UTF-8 byte plus message framing, without reducing the answer allowance.
+				const input = Buffer.byteLength(CODING_PROMPT) + Buffer.byteLength(guidance ?? "") + 64;
+				const estimate = calculateCost(model, {
+					input,
+					output: maxTokens,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: input + maxTokens,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				}).total;
+				if (estimate <= remaining) return true;
+				ctx.ui.notify(
+					"Estimated coding evaluation cost exceeds the remaining session budget. Check /budget.",
+					"warning",
+				);
+				return false;
+			};
+			if (!withinBudget()) return;
+			if (guidance === undefined) checkCodingHistory(ctx.cwd, model);
+			codingEvaluation = new AbortController();
+			const signal = ctx.signal ? AbortSignal.any([ctx.signal, codingEvaluation.signal]) : codingEvaluation.signal;
+			const { provider, id } = model;
+			try {
+				const budgetNote =
+					sessionMaxCostUsd === undefined
+						? ""
+						: " The session budget is a soft cap; the actual charge may differ from the estimate.";
+				const preview = guidance === undefined ? "" : `\n\nGuided trial system prompt:\n${guidance}`;
+				const confirmed = await ctx.ui.confirm(
+					guidance === undefined ? "Run coding evaluation?" : "Run guided coding trial?",
+					`Send ${CODING_TASKS.length} fixed engineering challenges to ${provider}/${id} in one paid request? No tools or project context will be included. The response is limited to ${maxTokens} tokens.${budgetNote}${preview}`,
+					{ signal },
+				);
+				if (!confirmed || signal.aborted || !withinBudget()) return;
+				const response = await ctx.modelRegistry
+					.streamSimple(
+						model,
+						{
+							...(guidance === undefined ? {} : { systemPrompt: guidance }),
+							messages: [{ role: "user", content: CODING_PROMPT, timestamp: Date.now() }],
+						},
+						{ signal, maxTokens, maxRetries: 0 },
+					)
+					.result();
+				addUsage(sessionUsage, { ...response.usage, cost: response.usage.cost.total });
+				requestUiRender?.();
+				if (signal.aborted || response.stopReason !== "stop") {
+					ctx.ui.notify("Coding evaluation failed: no complete model response. Nothing saved.", "error");
+					return;
+				}
+				const text = response.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+				const failed = await gradeCodingAnswer(text, signal);
+				if (signal.aborted) return;
+				return failed;
+			} finally {
+				codingEvaluation = undefined;
+			}
+		};
+
+		for (const [command, description] of [
+			["evaluate", "Run offline harness checks or confirm a model call with /evaluate coding"],
+			["insights", "Summarize saved harness evaluations or use /insights coding for the selected model"],
+			["improve", "Recommend improvements or verify them without saving (/improve [verify] [coding])"],
+			["lessons", "Show recurring failures and fixes (/lessons [coding])"],
+		] as const) {
+			pi.registerCommand(command, {
+				description,
+				handler: async (args, ctx) => {
+					const mode = args.trim();
+					const verify = command === "improve" && (mode === "verify" || mode === "verify coding");
+					if (mode && mode !== "coding" && !verify) {
+						ctx.ui.notify(`Usage: /${command}${command === "improve" ? " [verify]" : ""} [coding]`, "warning");
+						return;
+					}
+					const coding = mode === "coding" || mode === "verify coding";
+					const model = coding ? ctx.model : undefined;
+					if (coding && !model) {
+						ctx.ui.notify(`Select a model before running /${command} ${mode}.`, "warning");
+						return;
+					}
+					try {
+						if (verify) {
+							const plan = planImprovement(loadEvaluations(ctx.cwd), model);
+							if (plan.kind === "unavailable") {
+								ctx.ui.notify(plan.message, "info");
+								return;
+							}
+							const failed = model ? await evaluateCoding(ctx, model, plan.guidance) : evaluateHarness().failed;
+							if (failed) ctx.ui.notify(formatImprovementTrial(plan, failed), "info");
+							return;
+						}
+						let history: EvaluationRun[];
+						if (command !== "evaluate") {
+							history = loadEvaluations(ctx.cwd);
+						} else if (model) {
+							const { provider, id } = model;
+							const failed = await evaluateCoding(ctx, model);
+							if (!failed) return;
+							history = saveEvaluation(ctx.cwd, {
+								suite: CODING_SUITE,
+								timestamp: new Date().toISOString(),
+								failed,
+								model: { provider, id },
+							});
+						} else {
+							history = saveEvaluation(ctx.cwd, evaluateHarness());
+						}
+						ctx.ui.notify(formatEvaluation(command, history, model), "info");
+					} catch (error) {
+						const reason =
+							model && !(error instanceof EvaluationStoreError)
+								? "Coding evaluation unavailable."
+								: error instanceof Error
+									? error.message
+									: error;
+						ctx.ui.notify(`/${command} failed: ${reason}`, "error");
+					}
+				},
+			});
+		}
 
 		pi.registerCommand("audit", {
 			description: "Audit registered sub-harnesses for duplicate or overlapping assignments",

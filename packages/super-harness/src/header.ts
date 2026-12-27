@@ -3,7 +3,7 @@ import { keyText, type Theme } from "@earendil-works/pi-coding-agent";
 import { foregroundAnsi, rgbColor, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.0.5";
+export const LYRA_VERSION = "1.0.6";
 
 const RESET = "\x1b[0m";
 const ITALIC = "\x1b[3m";

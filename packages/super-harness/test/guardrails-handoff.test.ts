@@ -1,15 +1,15 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { contentText, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { formatUsageSummary } from "../src/extension.ts";
+import { formatOutcomeText, formatUsageSummary } from "../src/extension.ts";
 import { ASK_FIRST_DENIED_REASON, checkTokenBudget, evaluatePermissionGate, fitToolResult } from "../src/guardrails.ts";
-import { extractHandoffNote } from "../src/handoff.ts";
+import { extractHandoffNote, resolvePhaseTask } from "../src/handoff.ts";
 import { HarnessRegistry } from "../src/registry.ts";
-import { runSubHarness, SubHarnessRunner } from "../src/runner.ts";
-import type { SubHarnessEvent } from "../src/types.ts";
+import { formatContextProfile, runSubHarness, SubHarnessRunner } from "../src/runner.ts";
+import type { InvokeHarnessOutcome, SubHarnessEvent } from "../src/types.ts";
 
 async function createTestModelRuntime(faux: ReturnType<typeof fauxProvider>, agentDir: string): Promise<ModelRuntime> {
 	const runtime = await ModelRuntime.create({
@@ -35,6 +35,35 @@ async function createTestModelRuntime(faux: ReturnType<typeof fauxProvider>, age
 	});
 	return runtime;
 }
+
+describe("resolvePhaseTask", () => {
+	it("replaces repeated placeholders once without interpreting replacement syntax or nested placeholders", () => {
+		const note = "$& $` $' $$ {previous_full} {handoff_notes}";
+		const full = "raw $& {handoff_notes}";
+		const history = "history $$ {previous}";
+		expect(resolvePhaseTask("{previous}|{previous_full}|{handoff_notes}|{previous}", note, full, history)).toEqual({
+			task: `${note}|${full}|${history}|${note}`,
+			includesPreviousNote: true,
+		});
+	});
+
+	it("prepends history only when available and no explicit placeholder was used", () => {
+		expect(resolvePhaseTask("Plan", "", "", "")).toEqual({ task: "Plan", includesPreviousNote: false });
+		expect(resolvePhaseTask("Fix {unknown}", "note", "raw", "history")).toEqual({
+			task: "Prior phase handoff notes:\nhistory\n\nCurrent phase task:\nFix {unknown}",
+			includesPreviousNote: true,
+		});
+		expect(resolvePhaseTask("Fix {previous}", "", "raw", "history").task).toBe("Fix ");
+	});
+
+	it.each([
+		["{previous}", "note", true],
+		["{handoff_notes}", "history", true],
+		["{previous_full}", "raw note", false],
+	] as const)("tracks note inclusion by placeholder, not text overlap: %s", (template, task, includesPreviousNote) => {
+		expect(resolvePhaseTask(template, "note", "raw note", "history")).toEqual({ task, includesPreviousNote });
+	});
+});
 
 describe("guardrails and phased handoffs", () => {
 	let tempRoot: string;
@@ -111,15 +140,7 @@ describe("guardrails and phased handoffs", () => {
 			),
 			(context) => {
 				const lastUser = context.messages.findLast((m) => m.role === "user");
-				phase2Prompt =
-					lastUser && typeof lastUser.content === "string"
-						? lastUser.content
-						: Array.isArray(lastUser?.content)
-							? lastUser.content
-									.filter((p): p is { type: "text"; text: string } => p.type === "text")
-									.map((p) => p.text)
-									.join("\n")
-							: "";
+				phase2Prompt = contentText(lastUser?.content ?? "");
 				return fauxAssistantMessage("Fixed!\n<handoff_note>- Added null check in src/auth.ts:42</handoff_note>");
 			},
 		]);
@@ -152,6 +173,146 @@ describe("guardrails and phased handoffs", () => {
 		expect(phase2Prompt).toContain("Phase 1: scout (general)");
 		expect(phase2Prompt).toContain("Bug in src/auth.ts:42");
 		expect(phase2Prompt).not.toContain("Detailed raw analysis of 50 files");
+	});
+
+	it.each([
+		{ scenario: "unchanged", expected: "Source matches: notes.txt" },
+		{ scenario: "changed", expected: "Recheck source: notes.txt" },
+		{ scenario: "unmatched", expected: undefined },
+		{ scenario: "cross-cwd", expected: undefined },
+		{ scenario: "no-read", expected: undefined },
+		{ scenario: "ask-reader", expected: undefined },
+	])("limits source advisories to cited reads in the same workspace: $scenario", async ({ scenario, expected }) => {
+		const source = join(cwd, "notes.txt");
+		writeFileSync(source, "private original contents");
+		const recipientCwd = scenario === "cross-cwd" ? join(tempRoot, "other") : cwd;
+		if (recipientCwd !== cwd) mkdirSync(recipientCwd);
+		const citation = scenario === "unmatched" ? "other.txt" : "notes.txt";
+		const note = `Observed \`${citation}\` $& {previous_full}`;
+		const faux = fauxProvider({ provider: `faux-source-${scenario}` });
+		let readResult = "";
+		let prompt = "";
+		let recipientContext = "";
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("read", { path: "notes.txt" })], { stopReason: "toolUse" }),
+			(context) => {
+				readResult = contentText(context.messages.findLast((m) => m.role === "toolResult")?.content ?? "");
+				if (scenario === "changed") writeFileSync(source, "private updated contents");
+				return fauxAssistantMessage(`${readResult}\n<handoff_note>${note}</handoff_note>`);
+			},
+			(context) => {
+				prompt = contentText(context.messages.findLast((m) => m.role === "user")?.content ?? "");
+				recipientContext = context.messages.map((m) => contentText(m.content)).join("\n");
+				return fauxAssistantMessage("Done.");
+			},
+		]);
+		const registry = new HarnessRegistry({ cwd, agentDir });
+		let recipient = scenario === "no-read" ? "general" : "coding";
+		if (scenario === "ask-reader") {
+			recipient = scenario;
+			const registered = registry.registerEphemeral({
+				id: recipient,
+				name: "Ask Reader",
+				description: "Asks before reading files",
+				domains: ["research"],
+				systemPrompt: "Read files only when approved.",
+				tools: { kind: "preset", preset: "readonly" },
+				permissionGate: { kind: "ask_first", tools: ["read"] },
+			});
+			expect(registered.kind).toBe("ok");
+		}
+		const approvals: string[] = [];
+		const runner = new SubHarnessRunner(registry);
+		const outcome = await runner.execute(
+			{
+				kind: "chain",
+				steps: [
+					{ harnessId: "research", task: "Read notes.txt" },
+					{ harnessId: recipient, cwd: recipientCwd, task: "Review {previous}" },
+				],
+			},
+			{
+				cwd,
+				agentDir,
+				modelRuntime: await createTestModelRuntime(faux, agentDir),
+				defaultModel: faux.getModel(),
+				settingsManager: SettingsManager.inMemory(),
+				confirm: async (title) => {
+					approvals.push(title);
+					return true;
+				},
+			},
+		);
+
+		expect(approvals).toEqual([]);
+		expect(outcome.results.map((result) => result.kind)).toEqual(["completed", "completed"]);
+		expect(readResult).toContain("private original contents");
+		expect(prompt).toContain(`Review ${note}`);
+		expect(recipientContext).not.toContain("private original contents");
+		expect(recipientContext).not.toContain("private updated contents");
+		if (expected) expect(prompt).toContain(expected);
+		else expect(prompt).not.toMatch(/earlier notes are unchecked|Handoff freshness|Source matches:|Recheck source:/);
+	});
+
+	it.each([
+		{ task: "Review findings", history: true },
+		{ task: "Review {handoff_notes}", history: true },
+		{ task: "Review {previous_full}", history: false },
+	])("scopes freshness to the latest phase: $task", async ({ task, history }) => {
+		const source = join(cwd, "notes.txt");
+		writeFileSync(source, "Release blocked");
+		const faux = fauxProvider({ provider: "faux-phase-freshness" });
+		const reads: string[] = [];
+		let prompt = "";
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("read", { path: "notes.txt" })], { stopReason: "toolUse" }),
+			(context) => {
+				reads.push(contentText(context.messages.findLast((m) => m.role === "toolResult")?.content ?? ""));
+				writeFileSync(source, "Release approved");
+				return fauxAssistantMessage("<handoff_note>`notes.txt` blocks release</handoff_note>");
+			},
+			fauxAssistantMessage([fauxToolCall("read", { path: "notes.txt" })], { stopReason: "toolUse" }),
+			(context) => {
+				reads.push(contentText(context.messages.findLast((m) => m.role === "toolResult")?.content ?? ""));
+				return fauxAssistantMessage("Second report.\n<handoff_note>`notes.txt` approves release</handoff_note>");
+			},
+			(context) => {
+				prompt = contentText(context.messages.findLast((m) => m.role === "user")?.content ?? "");
+				return fauxAssistantMessage("Done.");
+			},
+		]);
+		const runner = new SubHarnessRunner(new HarnessRegistry({ cwd, agentDir }));
+		const outcome = await runner.execute(
+			{
+				kind: "chain",
+				steps: [
+					{ harnessId: "research", task: "Read notes.txt" },
+					{ harnessId: "research", task: "Recheck notes.txt" },
+					{ harnessId: "coding", task },
+				],
+			},
+			{
+				cwd,
+				agentDir,
+				modelRuntime: await createTestModelRuntime(faux, agentDir),
+				defaultModel: faux.getModel(),
+				settingsManager: SettingsManager.inMemory(),
+			},
+		);
+
+		expect(outcome.results.map((result) => result.kind)).toEqual(["completed", "completed", "completed"]);
+		expect(reads).toEqual(["Release blocked", "Release approved"]);
+		expect(prompt).toContain("`notes.txt` approves release");
+		if (history) {
+			expect(prompt).toContain("`notes.txt` blocks release");
+			expect(prompt).toContain("Phase 2 only; earlier notes are unchecked.");
+			expect(prompt).toContain("Source matches: notes.txt");
+			expect(prompt).not.toContain("Recheck source:");
+		} else {
+			expect(prompt).toContain("Second report.");
+			expect(prompt).not.toContain("`notes.txt` blocks release");
+			expect(prompt).not.toMatch(/earlier notes are unchecked|Handoff freshness|Source matches:|Recheck source:/);
+		}
 	});
 
 	it("checks token and cost budgets", () => {
@@ -283,13 +444,90 @@ describe("guardrails and phased handoffs", () => {
 		}
 	});
 
-	it("formats cache-hit percentage and cost in usage summary", () => {
-		const summary = formatUsageSummary({
-			mode: "single",
-			results: [],
-			usage: { input: 200, output: 150, cacheRead: 800, cacheWrite: 0, cost: 0.0024, totalTokens: 1150 },
-		});
-		expect(summary).toBe("in:1000 cached:800 (80%) out:150 $0.0024");
+	it.each(["chain", "parallel"] as const)("shows per-task usage only in expanded %s results", (mode) => {
+		const outcome: InvokeHarnessOutcome = {
+			mode,
+			results: [
+				{
+					kind: "completed",
+					harnessId: "research",
+					phase: "scout",
+					task: "Locate bug",
+					turns: 1,
+					output: "Full report",
+					handoffNote: "Found bug",
+					usage: { input: 100, output: 150, cacheRead: 800, cacheWrite: 100, cost: 0.0024, totalTokens: 1150 },
+				},
+				{
+					kind: "failed",
+					harnessId: "coding",
+					task: "Fix bug",
+					turns: 1,
+					error: "timeout",
+					partialOutput: "",
+					handoffNote: "",
+					usage: { input: 500, output: 50, cacheRead: 0, cacheWrite: 100, cost: 0.001, totalTokens: 650 },
+				},
+			],
+			usage: { input: 600, output: 200, cacheRead: 800, cacheWrite: 200, cost: 0.0034, totalTokens: 1800 },
+		};
+		expect(formatUsageSummary(outcome)).toBe("total:1800 in:600 out:200 cacheRead:800 (50%) cacheWrite:200 $0.0034");
+		const expanded = formatOutcomeText(outcome, "expanded");
+		expect(expanded).toContain(
+			"research:scout (completed) ===\ntotal:1150 in:100 out:150 cacheRead:800 (80%) cacheWrite:100 $0.0024",
+		);
+		expect(expanded).toContain(
+			"coding (failed) ===\ntotal:650 in:500 out:50 cacheRead:0 cacheWrite:100 $0.0010\n[failed: timeout]",
+		);
+		expect(formatOutcomeText(outcome, "router")).not.toContain("total:");
+		const first = outcome.results[0];
+		expect(formatOutcomeText({ mode: "single", results: [first], usage: first.usage }, "expanded")).toBe(
+			"Full report",
+		);
+	});
+
+	it("shows the context profile above single output without changing router text or collapsed usage", () => {
+		const usage = { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, totalTokens: 150 };
+		const profiled = { ...usage, peakPromptTokens: 100, readCalls: 2, repeatedReads: 1 };
+		const result = {
+			kind: "completed" as const,
+			harnessId: "research",
+			task: "Locate bug",
+			turns: 1,
+			output: "Full report",
+			handoffNote: "Found bug",
+			usage: profiled,
+		};
+		const outcome: InvokeHarnessOutcome = { mode: "single", results: [result], usage: profiled };
+		const profile = formatContextProfile(profiled);
+		expect(profile).not.toBe("");
+		expect(formatOutcomeText(outcome, "expanded")).toBe(`${profile}\nFull report`);
+		expect(formatOutcomeText(outcome, "router")).toBe("Full report");
+		expect(formatUsageSummary(outcome)).toBe("total:150 in:100 out:50 cacheRead:0 cacheWrite:0 $0.0010");
+		expect(formatOutcomeText({ ...outcome, results: [{ ...result, usage }] }, "expanded")).toBe("Full report");
+	});
+
+	it.each(["chain", "parallel"] as const)("shows each %s profile once, including in budget errors", (mode) => {
+		const usage = { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, totalTokens: 150 };
+		const first = { ...usage, peakPromptTokens: 100, toolTextChars: 80, peakToolTextChars: 60 };
+		const second = { ...usage, peakPromptTokens: 75 };
+		const error = `Token budget exceeded. ${formatContextProfile(second)}`;
+		const task = { harnessId: "coding", task: "Fix bug", turns: 1, partialOutput: "", handoffNote: "" };
+		const outcome: InvokeHarnessOutcome = {
+			mode,
+			results: [
+				{ ...task, kind: "failed", error: "timeout", usage: first },
+				{ ...task, kind: "failed", error, usage: second },
+			],
+			usage: { ...usage, input: 200, output: 100, totalTokens: 300, cost: 0.002 },
+		};
+		const summary = formatUsageSummary(outcome.results[0]);
+		const expanded = formatOutcomeText(outcome, "expanded");
+		expect(expanded).toContain(`${summary}\n${formatContextProfile(first)}\n[failed: timeout]`);
+		expect(expanded).toContain(`${summary}\n[failed: ${error}]`);
+		expect(formatOutcomeText(outcome, "router")).toBe(
+			`=== [1/2] coding (failed) ===\n[failed: timeout]\n\n=== [2/2] coding (failed) ===\n[failed: ${error}]`,
+		);
 	});
 
 	it("routes sub-harnesses to different models based on modelTiers", async () => {

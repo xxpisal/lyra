@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
@@ -13,9 +14,22 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { appendAuditEntry } from "./audit.ts";
+import { unfinishedWorkDisclosure } from "./behavior-spec.ts";
 import { type ProviderHealthTracker, resolveFailoverModel } from "./failover.ts";
-import { checkTokenBudget, createSubHarnessGuardrailsExtension } from "./guardrails.ts";
-import { extractHandoffNote, formatPhaseHandoffHistory, HANDOFF_NOTE_INSTRUCTION } from "./handoff.ts";
+import {
+	checkTokenBudget,
+	createSubHarnessGuardrailsExtension,
+	DEFAULT_ASK_FIRST_TOOLS,
+	evaluatePermissionGate,
+} from "./guardrails.ts";
+import {
+	extractHandoffNote,
+	formatPhaseHandoffHistory,
+	HANDOFF_NOTE_INSTRUCTION,
+	resolvePhaseTask,
+} from "./handoff.ts";
+import { citedSources, describeHandoffSources, type HandoffSources, observeHandoffRead } from "./handoff-sources.ts";
+import { reuseReadContext } from "./read-context.ts";
 import type { HarnessRegistry } from "./registry.ts";
 import { resolveToolLoadout } from "./schema.ts";
 import type {
@@ -46,6 +60,82 @@ export function addUsage(target: SubHarnessUsage, delta: SubHarnessUsage): void 
 	target.cacheWrite += delta.cacheWrite;
 	target.cost += delta.cost;
 	target.totalTokens += delta.totalTokens;
+	if (delta.peakPromptTokens !== undefined) {
+		target.peakPromptTokens = Math.max(target.peakPromptTokens ?? 0, delta.peakPromptTokens);
+	}
+	if (delta.peakToolTextChars !== undefined) {
+		target.peakToolTextChars = Math.max(target.peakToolTextChars ?? 0, delta.peakToolTextChars);
+	}
+	if (delta.toolTextChars !== undefined) target.toolTextChars = (target.toolTextChars ?? 0) + delta.toolTextChars;
+	if (delta.readCalls !== undefined) target.readCalls = (target.readCalls ?? 0) + delta.readCalls;
+	if (delta.repeatedReads !== undefined) target.repeatedReads = (target.repeatedReads ?? 0) + delta.repeatedReads;
+}
+
+/** Format numeric context counters for budget diagnostics and expanded results. */
+export function formatContextProfile(usage: SubHarnessUsage): string {
+	const { peakPromptTokens, toolTextChars, peakToolTextChars, readCalls, repeatedReads } = usage;
+	if (!peakPromptTokens && !toolTextChars && !peakToolTextChars && !readCalls && !repeatedReads) return "";
+	return (
+		`peak prompt tokens=${peakPromptTokens ?? 0}, reads=${readCalls ?? 0}, repeats=${repeatedReads ?? 0}, ` +
+		`tool text chars=${toolTextChars ?? 0}, peak tool text chars=${peakToolTextChars ?? 0}`
+	);
+}
+
+type ReadHistory = Map<string, Map<number | undefined, Set<number | undefined>>>;
+
+function isRepeatedRead(args: Record<string, unknown>, history: ReadHistory): boolean {
+	// Model-supplied tool arguments are untrusted. Keep omitted ranges distinct from explicit defaults.
+	const { path, offset, limit } = args;
+	if (typeof path !== "string") return false;
+	if (offset !== undefined && typeof offset !== "number") return false;
+	if (limit !== undefined && typeof limit !== "number") return false;
+
+	let offsets = history.get(path);
+	if (!offsets) {
+		offsets = new Map();
+		history.set(path, offsets);
+	}
+	let limits = offsets.get(offset);
+	if (!limits) {
+		limits = new Set();
+		offsets.set(offset, limits);
+	}
+	if (limits.has(limit)) return true;
+	limits.add(limit);
+	return false;
+}
+
+function recordToolUsage(
+	event: Extract<AgentSessionEvent, { type: "turn_end" }>,
+	usage: SubHarnessUsage,
+	history: ReadHistory,
+	sources: HandoffSources | undefined,
+): void {
+	if (!event.toolResults.length) return;
+	const reads = new Map<string, Record<string, unknown>>();
+	if (event.message.role === "assistant") {
+		for (const part of event.message.content) {
+			if (part.type === "toolCall" && part.name === "read") reads.set(part.id, part.arguments);
+		}
+	}
+	let readCalls = 0;
+	let repeatedReads = 0;
+	for (const result of event.toolResults) {
+		let chars = 0;
+		for (const part of result.content) {
+			if (part.type === "text") chars += part.text.length;
+		}
+		usage.toolTextChars = (usage.toolTextChars ?? 0) + chars;
+		usage.peakToolTextChars = Math.max(usage.peakToolTextChars ?? 0, chars);
+		if (result.toolName !== "read") continue;
+		const args = reads.get(result.toolCallId);
+		if (sources && args) observeHandoffRead(sources, args, result);
+		if (result.isError) continue;
+		readCalls++;
+		if (args && isRepeatedRead(args, history)) repeatedReads++;
+	}
+	usage.readCalls = (usage.readCalls ?? 0) + readCalls;
+	usage.repeatedReads = (usage.repeatedReads ?? 0) + repeatedReads;
 }
 
 export interface RunSubHarnessOptions {
@@ -233,7 +323,16 @@ export class SubHarnessSessionPool {
 	}
 }
 
-const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
+const THINKING_LEVELS = [
+	"off",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+] as const satisfies readonly ThinkingLevel[];
+const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(THINKING_LEVELS);
 
 function resolveThinkingLevel(
 	spec: SubHarnessSpec,
@@ -250,11 +349,58 @@ function resolveThinkingLevel(
 	return spec.thinkingLevel ?? defaultThinkingLevel;
 }
 
+/** Raise inherited reasoning one step for costly changes. Explicit specialist and task choices stay fixed. */
+export function adaptThinkingLevel(
+	task: string,
+	level: ThinkingLevel | undefined,
+): { level: ThinkingLevel | undefined; task: string } {
+	const pinned = /^Thinking:\s*(off|minimal|low|medium|high|xhigh|max)\b/i.exec(task);
+	if (pinned) return { level: pinned[1].toLowerCase() as ThinkingLevel, task };
+	const costly = /\b(schema|migration|api|auth|security|secret|credential|encrypt|persistent)\b/i.test(task);
+	if (!costly || !level) return { level, task };
+	const next = THINKING_LEVELS[THINKING_LEVELS.indexOf(level) + 1];
+	// `max` is a model-specific ceiling, not a Lyra escalation step.
+	if (!next || next === "max") return { level, task };
+	return {
+		level: next,
+		task: `${task}\n\nReasoning raised ${level} -> ${next}: schema, API, security, or persistent-data risk.`,
+	};
+}
+
 /** Run a single specialized sub-harness in an isolated in-process Pi AgentSession. */
 export async function runSubHarness(
 	spec: SubHarnessSpec,
 	task: string,
 	options: RunSubHarnessOptions = {},
+): Promise<SubHarnessRunResult> {
+	return runWithFailover(spec, task, options);
+}
+
+const MAX_CITATION_NOTE_CHARS = 4096;
+
+function canCheckHandoffSources(spec: SubHarnessSpec, tools: readonly string[], cwd: string): boolean {
+	if (spec.source.kind === "ephemeral" || !tools.includes("read")) return false;
+	const gate = spec.permissionGate;
+	if (!gate) return true;
+	if (gate.kind === "ask_first") return !(gate.tools ?? DEFAULT_ASK_FIRST_TOOLS).some((tool) => tool === "read");
+	return evaluatePermissionGate(gate, "read", {}, cwd) === undefined;
+}
+
+interface PhaseSources {
+	cwd: string;
+	sources: HandoffSources;
+}
+
+interface PhaseHandoff {
+	previous?: PhaseSources & { phaseNumber: number };
+	completed?: PhaseSources;
+}
+
+async function runWithFailover(
+	spec: SubHarnessSpec,
+	task: string,
+	options: RunSubHarnessOptions,
+	handoff?: PhaseHandoff,
 ): Promise<SubHarnessRunResult> {
 	const initialModel = resolveSpecModel(
 		spec.model,
@@ -288,13 +434,14 @@ export async function runSubHarness(
 		}
 	}
 
-	const firstAttempt = await runSubHarnessAttempt(spec, task, options, activeModel);
+	const firstAttempt = await runSubHarnessAttempt(spec, task, options, activeModel, handoff);
 	if (
 		firstAttempt.kind === "failed" &&
 		activeModel &&
 		options.providerHealth &&
 		available &&
-		!options.signal?.aborted
+		!options.signal?.aborted &&
+		!checkTokenBudget(firstAttempt.usage, spec.tokenBudget)
 	) {
 		const failure = options.providerHealth.recordError(activeModel.provider, firstAttempt.error);
 		if (failure.kind !== "none") {
@@ -306,9 +453,8 @@ export async function runSubHarness(
 				preferredTier: spec.tier,
 			});
 			if (fallback) {
-				const retryAttempt = await runSubHarnessAttempt(spec, task, options, fallback);
-				addUsage(retryAttempt.usage, firstAttempt.usage);
-				return retryAttempt;
+				// Carry the execution budget forward without mutating the first attempt's done event.
+				return runSubHarnessAttempt(spec, task, options, fallback, handoff, { ...firstAttempt.usage });
 			}
 		}
 	}
@@ -320,9 +466,9 @@ async function runSubHarnessAttempt(
 	task: string,
 	options: RunSubHarnessOptions,
 	model: Model<Api> | undefined,
+	handoff: PhaseHandoff | undefined,
+	usage = createEmptyUsage(),
 ): Promise<SubHarnessRunResult> {
-	const usage = createEmptyUsage();
-
 	if (options.signal?.aborted) {
 		const aborted: SubHarnessRunResult = {
 			kind: "aborted",
@@ -345,8 +491,15 @@ async function runSubHarnessAttempt(
 		spec.contextPolicy,
 		Boolean(options.providerHealth),
 	);
-	const thinkingLevel = resolveThinkingLevel(spec, options.defaultThinkingLevel);
+	const inherited = resolveThinkingLevel(spec, options.defaultThinkingLevel);
+	const adapted = spec.thinkingLevel ? { level: inherited, task } : adaptThinkingLevel(task, inherited);
+	const thinkingLevel = adapted.level;
+	task = adapted.task;
 	const resolvedTools = resolveToolLoadout(spec.tools);
+	const capture: PhaseSources | undefined =
+		handoff && canCheckHandoffSources(spec, resolvedTools, cwd)
+			? { cwd: resolve(cwd), sources: new Map() }
+			: undefined;
 	const modelKey = model ? `${model.provider}/${model.id}` : "";
 	const usePool = Boolean(options.sessionKey && options.sessionPool);
 
@@ -392,6 +545,18 @@ async function runSubHarnessAttempt(
 			},
 		];
 
+		if (resolvedTools.includes("read")) {
+			extensionFactories.push({
+				name: `read-context:${spec.id}`,
+				factory(pi) {
+					pi.on("context", (event) => {
+						const messages = reuseReadContext(event.messages);
+						if (messages !== event.messages) return { messages };
+					});
+				},
+			});
+		}
+
 		const effectiveSystemPrompt = `${spec.systemPrompt}${HANDOFF_NOTE_INSTRUCTION}`;
 		const resourceLoader = new DefaultResourceLoader({
 			cwd,
@@ -429,6 +594,7 @@ async function runSubHarnessAttempt(
 		}
 	}
 
+	const readHistory: ReadHistory = new Map();
 	let turns = 0;
 	let partialOutput = "";
 	let maxTurnsExceeded = false;
@@ -471,6 +637,7 @@ async function runSubHarnessAttempt(
 				break;
 			case "turn_end": {
 				turns += 1;
+				recordToolUsage(event, usage, readHistory, capture?.sources);
 				if (event.message.role === "assistant") {
 					const msgUsage = event.message.usage;
 					usage.input += msgUsage.input;
@@ -479,6 +646,8 @@ async function runSubHarnessAttempt(
 					usage.cacheWrite += msgUsage.cacheWrite;
 					usage.cost += msgUsage.cost.total;
 					usage.totalTokens += msgUsage.totalTokens;
+					const promptTokens = msgUsage.input + msgUsage.cacheRead + msgUsage.cacheWrite;
+					if (promptTokens > (usage.peakPromptTokens ?? 0)) usage.peakPromptTokens = promptTokens;
 					modelName = `${event.message.provider}/${event.message.model}`;
 					if (event.message.stopReason === "error") {
 						lastErrorMessage = event.message.errorMessage ?? "Model returned an error response";
@@ -508,7 +677,14 @@ async function runSubHarnessAttempt(
 
 	let result: SubHarnessRunResult;
 	try {
-		await session.prompt(task);
+		const previous = handoff?.previous;
+		let prompt = task;
+		if (previous && previous.cwd === capture?.cwd) {
+			const status = await describeHandoffSources(previous.cwd, previous.sources);
+			if (status) prompt += `\n\nPhase ${previous.phaseNumber} only; earlier notes are unchecked.\n${status}`;
+		}
+		if (options.signal?.aborted) throw options.signal.reason;
+		await session.prompt(prompt);
 		const finalText = session.getLastAssistantText() ?? partialOutput;
 		const handoffNote = extractHandoffNote(finalText);
 		const phaseField = options.phase ? { phase: options.phase } : {};
@@ -526,12 +702,16 @@ async function runSubHarnessAttempt(
 				model: modelName,
 			};
 		} else if (budgetError !== undefined) {
+			const profile = formatContextProfile(usage);
 			result = {
 				kind: "failed",
 				harnessId: spec.id,
 				...phaseField,
 				task,
-				error: `Sub-harness "${spec.id}": ${budgetError}`,
+				error:
+					`Sub-harness "${spec.id}": ${budgetError}; cumulative usage: input=${usage.input}, output=${usage.output}, ` +
+					`cache reads=${usage.cacheRead}, cache writes=${usage.cacheWrite}, cost=$${usage.cost}; ` +
+					`current attempt turns=${turns}${profile ? `; ${profile}` : ""}. ${unfinishedWorkDisclosure()}`,
 				partialOutput: finalText,
 				handoffNote,
 				turns,
@@ -618,6 +798,15 @@ async function runSubHarnessAttempt(
 		}
 	}
 
+	if (
+		result.kind === "completed" &&
+		handoff &&
+		capture?.sources.size &&
+		result.handoffNote.length <= MAX_CITATION_NOTE_CHARS
+	) {
+		const sources = citedSources(capture.sources, result.handoffNote);
+		if (sources.size) handoff.completed = { cwd: capture.cwd, sources };
+	}
 	options.onEvent?.({ kind: "done", result });
 	return result;
 }
@@ -652,7 +841,11 @@ export class SubHarnessRunner {
 		}
 	}
 
-	private async runTask(task: SubHarnessTask, options: RunSubHarnessOptions): Promise<SubHarnessRunResult> {
+	private async runTask(
+		task: SubHarnessTask,
+		options: RunSubHarnessOptions,
+		handoff?: PhaseHandoff,
+	): Promise<SubHarnessRunResult> {
 		const spec = this.registry.get(task.harnessId);
 		if (!spec) {
 			const failed: SubHarnessRunResult = {
@@ -669,13 +862,18 @@ export class SubHarnessRunner {
 			options.onEvent?.({ kind: "done", result: failed });
 			return failed;
 		}
-		return runSubHarness(spec, task.task, {
-			...options,
-			cwd: task.cwd ?? options.cwd,
-			phase: task.phase ?? options.phase,
-			sessionKey: task.sessionKey ?? options.sessionKey,
-			sessionPool: options.sessionPool ?? this.sessionPool,
-		});
+		return runWithFailover(
+			spec,
+			task.task,
+			{
+				...options,
+				cwd: task.cwd ?? options.cwd,
+				phase: task.phase ?? options.phase,
+				sessionKey: task.sessionKey ?? options.sessionKey,
+				sessionPool: options.sessionPool ?? this.sessionPool,
+			},
+			handoff,
+		);
 	}
 
 	private async runParallel(
@@ -711,26 +909,18 @@ export class SubHarnessRunner {
 		const totalUsage = createEmptyUsage();
 		let previousHandoff = "";
 		let previousFullOutput = "";
+		let previousSources: PhaseHandoff["previous"];
 
 		for (let i = 0; i < steps.length; i++) {
 			const step = steps[i];
 			const allNotes = formatPhaseHandoffHistory(handoffHistory);
-			let resolvedTask = step.task
-				.replaceAll("{previous}", previousHandoff)
-				.replaceAll("{previous_full}", previousFullOutput)
-				.replaceAll("{handoff_notes}", allNotes);
-
-			// If this is a subsequent phase and the caller did not embed an explicit placeholder,
-			// automatically prepend the concise handoff note from earlier phases into the clean context.
-			if (
-				i > 0 &&
-				allNotes &&
-				!step.task.includes("{previous}") &&
-				!step.task.includes("{previous_full}") &&
-				!step.task.includes("{handoff_notes}")
-			) {
-				resolvedTask = `Prior phase handoff notes:\n${allNotes}\n\nCurrent phase task:\n${resolvedTask}`;
-			}
+			const { task, includesPreviousNote } = resolvePhaseTask(
+				step.task,
+				previousHandoff,
+				previousFullOutput,
+				allNotes,
+			);
+			const handoff: PhaseHandoff = { previous: includesPreviousNote ? previousSources : undefined };
 
 			const maxAttempts = 1 + Math.max(0, Math.floor(step.maxRetries ?? 0));
 			let attempt = 0;
@@ -739,7 +929,7 @@ export class SubHarnessRunner {
 
 			while (attempt < maxAttempts) {
 				attempt += 1;
-				res = await this.runTask({ ...step, task: resolvedTask }, options);
+				res = await this.runTask({ ...step, task }, options, handoff);
 				addUsage(phaseUsage, res.usage);
 				addUsage(totalUsage, res.usage);
 				if (res.kind === "completed" || res.kind === "aborted") {
@@ -757,6 +947,7 @@ export class SubHarnessRunner {
 			if (finalPhaseResult.kind !== "completed") {
 				break;
 			}
+			previousSources = handoff.completed ? { ...handoff.completed, phaseNumber: i + 1 } : undefined;
 			previousHandoff = finalPhaseResult.handoffNote;
 			previousFullOutput = finalPhaseResult.output;
 			handoffHistory.push({

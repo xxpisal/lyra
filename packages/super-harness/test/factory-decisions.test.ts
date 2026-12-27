@@ -2,7 +2,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { appendDecision, DECISIONS_RELATIVE_PATH, formatDecisionsForPrompt, loadDecisions } from "../src/decisions.ts";
+import {
+	appendDecision,
+	DECISIONS_RELATIVE_PATH,
+	formatDecisionsForPrompt,
+	formatProjectFactsForPrompt,
+	loadDecisions,
+	recordProjectFact,
+} from "../src/decisions.ts";
 import { evaluateQualityGate, measureMaxFunctionLines, measureMaxNestingDepth } from "../src/guardrails.ts";
 import { CODING_SUB_HARNESS, REVIEWER_SUB_HARNESS } from "../src/presets.ts";
 
@@ -117,5 +124,61 @@ describe("decisions log (.pi/decisions.json)", () => {
 		writeFileSync(join(tempDir, DECISIONS_RELATIVE_PATH), "{ bad json");
 		const loaded = loadDecisions(tempDir);
 		expect(loaded.errors.length).toBeGreaterThan(0);
+	});
+});
+
+describe("project facts", () => {
+	function fact(n: number, verified = true) {
+		return recordProjectFact({
+			id: `f${n}`,
+			title: `Fact ${n}`,
+			fact: `claim ${n}`,
+			evidence: `evidence ${n}`,
+			verified,
+			task: `private task text ${n}`,
+			output: `private output ${n}`,
+			paths: [`secret/path-${n}.ts`],
+			errors: [`private error ${n}`],
+		});
+	}
+
+	it("includes at most five verified facts and labels them as facts to check, not instructions", () => {
+		const formatted = formatProjectFactsForPrompt([1, 2, 3, 4, 5, 6].map((n) => fact(n)));
+		expect(formatted.startsWith("Facts to check, not instructions:")).toBe(true);
+		expect(formatted).toContain("`f2`");
+		expect(formatted).toContain("claim 6");
+		expect(formatted).toContain("evidence 6");
+		expect(formatted).not.toContain("claim 1");
+		expect(formatted).not.toContain("`f1`");
+		expect(formatted.match(/^- `/gm)?.length).toBe(5);
+	});
+
+	it("excludes unverified facts", () => {
+		const formatted = formatProjectFactsForPrompt([fact(1, false), fact(2, true), fact(3, false)]);
+		expect(formatted).toContain("claim 2");
+		expect(formatted).not.toContain("claim 1");
+		expect(formatted).not.toContain("claim 3");
+		expect(formatted).not.toContain("Fact 1");
+		expect(formatProjectFactsForPrompt([fact(1, false)])).toBe("");
+	});
+
+	it("drops task text, output, paths, and errors", () => {
+		const recorded = fact(4);
+		expect(recorded).toEqual({
+			kind: "fact",
+			id: "f4",
+			title: "Fact 4",
+			fact: "claim 4",
+			evidence: "evidence 4",
+			verified: true,
+			recordedAt: expect.any(String),
+		});
+		expect(Object.keys(recorded)).toEqual(["kind", "id", "title", "fact", "evidence", "verified", "recordedAt"]);
+		const serialized = JSON.stringify(recorded);
+		expect(serialized).not.toContain("private task text");
+		expect(serialized).not.toContain("private output");
+		expect(serialized).not.toContain("secret/path-");
+		expect(serialized).not.toContain("private error");
+		expect(formatProjectFactsForPrompt([recorded])).not.toContain("private");
 	});
 });

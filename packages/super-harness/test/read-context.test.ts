@@ -1,0 +1,138 @@
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { fauxAssistantMessage, fauxToolCall, type ToolCall, type ToolResultMessage } from "@earendil-works/pi-ai";
+import { describe, expect, it } from "vitest";
+import { reuseReadContext } from "../src/read-context.ts";
+
+const text = "a".repeat(1024);
+const marker = "[Same displayed text as the previous successful read of this path and range.]";
+
+function call(id: string, args: ToolCall["arguments"] = { path: "notes" }) {
+	return fauxToolCall("read", args, { id });
+}
+
+function result(id: string, body = text): ToolResultMessage {
+	return {
+		role: "toolResult",
+		toolCallId: id,
+		toolName: "read",
+		content: [{ type: "text", text: body, textSignature: "signature" }],
+		isError: false,
+		timestamp: 42,
+		durationMs: 3,
+	};
+}
+
+function read(id: string, body = text, args?: ToolCall["arguments"]): AgentMessage[] {
+	return [fauxAssistantMessage(call(id, args), { stopReason: "toolUse" }), result(id, body)];
+}
+
+describe("reuseReadContext", () => {
+	it("copies only the repeated result and its text block, with a stable prefix on replay", () => {
+		const input = [...read("1"), ...read("2")];
+		const original = structuredClone(input);
+		const output = reuseReadContext(input);
+		expect(output).not.toBe(input);
+		for (let i = 0; i < 3; i++) expect(output[i]).toBe(input[i]);
+		expect(output[3]).toEqual(result("2", marker));
+		expect(reuseReadContext(input)).toEqual(output);
+		expect(reuseReadContext(output)).toBe(output);
+		const third = read("3");
+		expect(reuseReadContext([...input, ...third])).toEqual([...output, third[0], result("3", marker)]);
+		expect(input).toEqual(original);
+	});
+
+	it("uses only the latest matching text, including changes to whitespace and short reads", () => {
+		for (const changed of [`${text} `, "b".repeat(1024), "short"]) {
+			const input = [...read("1"), ...read("2", changed), ...read("3")];
+			expect(reuseReadContext(input)).toBe(input);
+		}
+	});
+
+	it("matches raw paths and ranges, distinguishing omitted arguments from explicit values", () => {
+		const input = [
+			...read("1"),
+			...read("2", text, { path: "./notes" }),
+			...read("3", text, { path: "notes", offset: 1 }),
+			...read("4", text, { path: "notes", limit: 1 }),
+			...read("5", text, { path: "notes", offset: 1, limit: 1 }),
+		];
+		expect(reuseReadContext(input)).toBe(input);
+		const repeat = read("6", text, { limit: 1, offset: 1, path: "notes" });
+		expect(reuseReadContext([...input, ...repeat]).at(-1)).toEqual(result("6", marker));
+	});
+
+	it("pairs parallel results by ID rather than position", () => {
+		const input = [
+			fauxAssistantMessage([call("1"), call("2", { path: "other" })]),
+			result("2", "other"),
+			result("1"),
+			...read("3"),
+		];
+		expect(reuseReadContext(input).at(-1)).toEqual(result("3", marker));
+	});
+
+	it("does not reuse an origin removed by compaction or separated by a turn or mutation", () => {
+		const full = [...read("1"), ...read("2")];
+		expect(reuseReadContext(full).at(-1)).toEqual(result("2", marker));
+		const compacted = full.slice(1);
+		expect(reuseReadContext(compacted)).toBe(compacted);
+		const edit = fauxToolCall("edit", { path: "notes" }, { id: "edit" });
+		const barriers: AgentMessage[][] = [
+			[{ role: "user", content: "again", timestamp: 1 }],
+			[{ role: "compactionSummary", summary: "summary", tokensBefore: 1, timestamp: 1 }],
+			[fauxAssistantMessage(edit), { ...result("edit"), toolName: "edit" }],
+			[fauxAssistantMessage([call("r"), edit]), result("r"), { ...result("edit"), toolName: "edit" }],
+		];
+		for (const barrier of barriers) {
+			const input = [...read("1"), ...barrier, ...read("2")];
+			expect(reuseReadContext(input)).toBe(input);
+		}
+	});
+
+	it("rejects incomplete, ambiguous and unsuccessful batches as a whole", () => {
+		const assistant = fauxAssistantMessage(call("r"));
+		const barriers: AgentMessage[][] = [
+			[assistant],
+			[assistant, result("wrong")],
+			[assistant, result("r"), result("r")],
+			[assistant, { ...result("r"), toolName: "edit" }],
+			[fauxAssistantMessage([call("r"), call("r")]), result("r"), result("r")],
+			[fauxAssistantMessage([call("r"), call("s")]), result("r"), result("s")],
+			[
+				fauxAssistantMessage([call("r"), call("s", { path: "other" })]),
+				result("r"),
+				{ ...result("s"), isError: true },
+			],
+			[{ ...assistant, stopReason: "aborted" }, result("r")],
+			[{ ...assistant, stopReason: "error" }, result("r")],
+			[assistant, { ...result("r"), details: { truncation: true } }],
+			[
+				assistant,
+				{
+					...result("r"),
+					content: [...result("r").content, { type: "image", data: "AA==", mimeType: "image/png" }],
+				},
+			],
+		];
+		for (const barrier of barriers) {
+			const input = [...read("1"), ...barrier, ...read("2")];
+			expect(reuseReadContext(input)).toBe(input);
+		}
+	});
+
+	it("keeps short, blank, partial, screened and image placeholder text in full", () => {
+		for (const body of [
+			text.slice(1),
+			" ".repeat(1024),
+			`${text}\n[cut: 5 more characters. Ask for a smaller part.]`,
+			`${text}\n[Showing lines 1-2 of 10. Use offset=3 to continue.]`,
+			`${text}\n[8 more lines in file. Use offset=3 to continue.]`,
+			`[PROMPT INJECTION FIREWALL: detected ...]\n${text}`,
+			`Read image file ${text} [image/png]`,
+			`${text}\n(tool image omitted: model does not support images)`,
+		]) {
+			const input = [...read("1", body), ...read("2", body)];
+			expect(reuseReadContext(input)).toBe(input);
+		}
+	});
+});

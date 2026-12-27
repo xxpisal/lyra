@@ -1,25 +1,58 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { unfinishedWorkDisclosure } from "../src/behavior-spec.ts";
+import { ProviderHealthTracker } from "../src/failover.ts";
+import { GENERAL_SUB_HARNESS, RESEARCH_SUB_HARNESS } from "../src/presets.ts";
 import { HarnessRegistry } from "../src/registry.ts";
-import { runSubHarness, SubHarnessRunner } from "../src/runner.ts";
+import {
+	adaptThinkingLevel,
+	addUsage,
+	createEmptyUsage,
+	formatContextProfile,
+	runSubHarness,
+	SubHarnessRunner,
+	SubHarnessSessionPool,
+} from "../src/runner.ts";
 import type { SubHarnessEvent } from "../src/types.ts";
 
-async function createTestModelRuntime(faux: ReturnType<typeof fauxProvider>, agentDir: string): Promise<ModelRuntime> {
+async function createTestModelRuntime(
+	faux: ReturnType<typeof fauxProvider>,
+	agentDir: string,
+	promptTokens?: number[],
+): Promise<ModelRuntime> {
 	const runtime = await ModelRuntime.create({
 		authPath: join(agentDir, "auth.json"),
 		modelsPath: null,
 		allowModelNetwork: false,
 	});
+	registerTestProvider(runtime, faux, promptTokens);
+	return runtime;
+}
+
+function registerTestProvider(
+	runtime: ModelRuntime,
+	faux: ReturnType<typeof fauxProvider>,
+	promptTokens?: number[],
+): void {
 	const defaultModel = faux.getModel();
 	runtime.registerProvider(defaultModel.provider, {
 		baseUrl: defaultModel.baseUrl,
 		apiKey: "faux-key",
 		api: faux.api,
-		streamSimple: (model, context, options) => faux.provider.streamSimple(model, context, options),
+		streamSimple: (model, context, options) => {
+			const stream = faux.provider.streamSimple(model, context, options);
+			if (promptTokens) {
+				void stream.result().then(({ usage }) => {
+					promptTokens.push(usage.input + usage.cacheRead + usage.cacheWrite);
+				});
+			}
+			return stream;
+		},
 		models: faux.models.map((m) => ({
 			id: m.id,
 			name: m.name,
@@ -30,7 +63,12 @@ async function createTestModelRuntime(faux: ReturnType<typeof fauxProvider>, age
 			maxTokens: m.maxTokens,
 		})),
 	});
-	return runtime;
+}
+
+function toolTexts(messages: AgentMessage[]): string[] {
+	return messages
+		.filter((message) => message.role === "toolResult")
+		.map((message) => message.content.map((part) => (part.type === "text" ? part.text : "")).join(""));
 }
 
 describe("SubHarnessRunner", () => {
@@ -84,6 +122,232 @@ describe("SubHarnessRunner", () => {
 		expect(events.some((e) => e.kind === "done")).toBe(true);
 		// `general` has tools: none, so no tool definitions should be sent to the model.
 		expect(faux.state.callCount).toBe(1);
+	});
+
+	it("sums context totals and keeps independent peaks across profiled and unprofiled runs", () => {
+		const usage = createEmptyUsage();
+		expect(formatContextProfile(usage)).toBe("");
+		addUsage(usage, {
+			...createEmptyUsage(),
+			peakPromptTokens: 120,
+			toolTextChars: 80,
+			peakToolTextChars: 40,
+			readCalls: 3,
+			repeatedReads: 1,
+		});
+		addUsage(usage, {
+			...createEmptyUsage(),
+			peakPromptTokens: 90,
+			toolTextChars: 150,
+			peakToolTextChars: 60,
+			readCalls: 4,
+			repeatedReads: 2,
+		});
+		addUsage(usage, createEmptyUsage());
+		expect(usage).toMatchObject({
+			peakPromptTokens: 120,
+			toolTextChars: 230,
+			peakToolTextChars: 60,
+			readCalls: 7,
+			repeatedReads: 3,
+		});
+		expect(formatContextProfile(usage)).toBe(
+			"peak prompt tokens=120, reads=7, repeats=3, tool text chars=230, peak tool text chars=60",
+		);
+	});
+
+	it("profiles delivered tool text without changing read evidence or retaining private data", async () => {
+		const path = "private-notes.txt";
+		const first = "private first line";
+		const second = "private second line";
+		writeFileSync(join(cwd, path), `${first}\n${second}`);
+		const range = { path, offset: 1, limit: 1 };
+		const ranges = [range, { ...range, offset: 2 }, range, { ...range, limit: 2 }, { ...range, offset: 9 }];
+		const faux = fauxProvider({ provider: "faux-runner-profile" });
+		const delivered: string[] = [];
+		const prompts: number[] = [];
+		faux.setResponses([
+			fauxAssistantMessage(
+				ranges.map((args) => fauxToolCall("read", args)),
+				{ stopReason: "toolUse" },
+			),
+			(context) => {
+				delivered.push(...toolTexts(context.messages));
+				return fauxAssistantMessage("Evidence preserved.");
+			},
+		]);
+		const modelRuntime = await createTestModelRuntime(faux, agentDir, prompts);
+		const events: SubHarnessEvent[] = [];
+		const result = await runSubHarness({ ...RESEARCH_SUB_HARNESS, tier: undefined }, "private task", {
+			cwd,
+			agentDir,
+			modelRuntime,
+			defaultModel: faux.getModel(),
+			onEvent: (event) => events.push(event),
+		});
+
+		expect(result).toMatchObject({ kind: "completed", output: "Evidence preserved.", turns: 2 });
+		expect(events.filter((e) => e.kind === "tool_start").map((e) => e.args)).toEqual(ranges);
+		const ends = events.filter((e) => e.kind === "tool_end");
+		expect(ends).toHaveLength(ranges.length);
+		expect(ends.filter((e) => e.isError)).toHaveLength(1);
+		expect(delivered).toEqual([
+			expect.stringContaining(first),
+			second,
+			delivered[0],
+			`${first}\n${second}`,
+			expect.stringContaining("beyond end of file"),
+		]);
+		const { usage } = result;
+		expect(prompts[0]).toBeGreaterThan(0);
+		expect(usage).toMatchObject({
+			peakPromptTokens: usage.input + usage.cacheRead + usage.cacheWrite - prompts[0],
+			toolTextChars: delivered.reduce((sum, text) => sum + text.length, 0),
+			peakToolTextChars: Math.max(...delivered.map((text) => text.length)),
+			readCalls: 4,
+			repeatedReads: 1,
+		});
+		expect(Object.values(usage).every(Number.isFinite)).toBe(true);
+		expect(formatContextProfile(usage)).not.toContain("private");
+	});
+
+	it("shortens identical reads only in model context, not history or usage", async ({ onTestFinished }) => {
+		const path = "notes.txt";
+		const original = "evidence".repeat(500);
+		const changed = "revision".repeat(500);
+		const marker = "[Same displayed text as the previous successful read of this path and range.]";
+		writeFileSync(join(cwd, path), original);
+		const faux = fauxProvider({ provider: "faux-runner-read-context" });
+		const read = () => fauxAssistantMessage(fauxToolCall("read", { path }), { stopReason: "toolUse" });
+		const prompts: string[][] = [];
+		faux.setResponses([
+			read(),
+			(context) => {
+				prompts.push(toolTexts(context.messages));
+				return read();
+			},
+			(context) => {
+				prompts.push(toolTexts(context.messages));
+				writeFileSync(join(cwd, path), changed);
+				return read();
+			},
+			(context) => {
+				prompts.push(toolTexts(context.messages));
+				return fauxAssistantMessage("Done.");
+			},
+		]);
+		const sessionPool = new SubHarnessSessionPool();
+		onTestFinished(() => sessionPool.disposeAll());
+		const defaultModel = faux.getModel();
+		const events: SubHarnessEvent[] = [];
+		const result = await runSubHarness({ ...RESEARCH_SUB_HARNESS, tier: undefined }, "Read notes", {
+			cwd,
+			agentDir,
+			modelRuntime: await createTestModelRuntime(faux, agentDir),
+			defaultModel,
+			sessionPool,
+			sessionKey: "notes",
+			onEvent: (event) => events.push(event),
+		});
+
+		expect(result).toMatchObject({
+			kind: "completed",
+			turns: 4,
+			usage: { readCalls: 3, repeatedReads: 2, toolTextChars: 12000, peakToolTextChars: 4000 },
+		});
+		const ends = events.filter((event) => event.kind === "tool_end");
+		expect(ends).toHaveLength(3);
+		for (const end of ends) expect(end).toMatchObject({ toolName: "read", isError: false });
+		expect(prompts).toEqual([[original], [original, marker], [original, marker, changed]]);
+		const session = sessionPool.get(
+			RESEARCH_SUB_HARNESS.id,
+			"notes",
+			`${defaultModel.provider}/${defaultModel.id}`,
+			cwd,
+		);
+		expect.assert(session);
+		const raw = toolTexts(session.messages);
+		expect(raw).toEqual([original, original, changed]);
+		const chars = (texts: string[]) => texts.reduce((sum, text) => sum + text.length, 0);
+		expect(chars(raw) - chars(prompts[2])).toBe(3923);
+	});
+
+	it("keeps the larger primary prompt and read totals across failover but resets repeated-read history", async () => {
+		const text = "evidence".repeat(500);
+		writeFileSync(join(cwd, "notes.txt"), text);
+		const primary = fauxProvider({ provider: "faux-profile-primary" });
+		const fallback = fauxProvider({ provider: "faux-profile-fallback" });
+		const read = () => fauxAssistantMessage(fauxToolCall("read", { path: "notes.txt" }), { stopReason: "toolUse" });
+		primary.setResponses([
+			read(),
+			read(),
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "HTTP 429" }),
+		]);
+		fallback.setResponses([read(), fauxAssistantMessage("Recovered.")]);
+		const prompts: number[] = [];
+		const modelRuntime = await createTestModelRuntime(primary, agentDir, prompts);
+		registerTestProvider(modelRuntime, fallback, prompts);
+		const result = await runSubHarness({ ...RESEARCH_SUB_HARNESS, tier: undefined }, "Read notes", {
+			cwd,
+			agentDir,
+			modelRuntime,
+			defaultModel: primary.getModel(),
+			providerHealth: new ProviderHealthTracker(),
+		});
+		expect(prompts).toHaveLength(5);
+		expect(prompts[2]).toBeGreaterThan(prompts[4]);
+		expect(result.usage.peakPromptTokens).toBe(Math.max(...prompts));
+		expect(result).toMatchObject({
+			kind: "completed",
+			output: "Recovered.",
+			usage: { readCalls: 3, repeatedReads: 1, toolTextChars: 3 * text.length, peakToolTextChars: text.length },
+		});
+	});
+
+	it("counts the failed provider's tokens against the live fallback budget", async () => {
+		const primary = fauxProvider({ provider: "faux-primary" });
+		const fallback = fauxProvider({ provider: "faux-fallback" });
+		// Each response alone fits, but together their output alone exceeds the cap.
+		const text = "x".repeat(4000);
+		primary.setResponses([fauxAssistantMessage(text, { stopReason: "error", errorMessage: "HTTP 429" })]);
+		fallback.setResponses([fauxAssistantMessage(text)]);
+		const modelRuntime = await createTestModelRuntime(primary, agentDir);
+		registerTestProvider(modelRuntime, fallback);
+		const maxTotalTokens = 1800;
+		const result = await runSubHarness(
+			{ ...GENERAL_SUB_HARNESS, tier: undefined, tokenBudget: { maxTotalTokens } },
+			"Summarize",
+			{ cwd, agentDir, modelRuntime, defaultModel: primary.getModel(), providerHealth: new ProviderHealthTracker() },
+		);
+
+		expect(fallback.state.callCount).toBe(1);
+		expect(result.usage.output).toBe(2000);
+		expect(result.usage.peakPromptTokens).toBeGreaterThan(0);
+		expect(result).toMatchObject({
+			kind: "failed",
+			turns: 1,
+			error:
+				`Sub-harness "general": Token budget exceeded (${result.usage.totalTokens} > ${maxTotalTokens} tokens); ` +
+				`cumulative usage: input=${result.usage.input}, output=2000, cache reads=${result.usage.cacheRead}, ` +
+				`cache writes=${result.usage.cacheWrite}, cost=$${result.usage.cost}; current attempt turns=1; ` +
+				`${formatContextProfile(result.usage)}. ${unfinishedWorkDisclosure()}`,
+		});
+	});
+
+	it("does not mistake a local 429-token limit for a provider rate limit", async () => {
+		const faux = fauxProvider({ provider: "faux-local-budget" });
+		faux.setResponses([fauxAssistantMessage("x".repeat(2000))]);
+		const modelRuntime = await createTestModelRuntime(faux, agentDir);
+		const providerHealth = new ProviderHealthTracker();
+		const defaultModel = faux.getModel();
+		const result = await runSubHarness(
+			{ ...GENERAL_SUB_HARNESS, tier: undefined, tokenBudget: { maxTotalTokens: 429 } },
+			"Summarize",
+			{ cwd, agentDir, modelRuntime, defaultModel, providerHealth },
+		);
+
+		expect(result).toMatchObject({ kind: "failed", error: expect.stringContaining("Token budget exceeded") });
+		expect(providerHealth.isAvailable(defaultModel.provider)).toBe(true);
 	});
 
 	it("runs research sub-harness with read-only tools", async () => {
@@ -166,6 +430,41 @@ describe("SubHarnessRunner", () => {
 		if (outcome.results[1].kind === "completed") {
 			expect(outcome.results[1].output).toBe("RECEIVED:Consume STEP1_OUTPUT");
 		}
+	});
+
+	it("raises inherited reasoning one step only for high-cost work", () => {
+		expect(adaptThinkingLevel("Format the label", "low")).toEqual({ level: "low", task: "Format the label" });
+		const raised = adaptThinkingLevel("Add a schema migration", "medium");
+		expect(raised.level).toBe("high");
+		expect(raised.task).toContain("medium -> high");
+		expect(adaptThinkingLevel("Rotate a credential", "xhigh").level).toBe("xhigh");
+		expect(adaptThinkingLevel("Thinking: low\nChange the API", "high").level).toBe("low");
+	});
+
+	it("does not raise a specialist with an explicit thinking level", async () => {
+		const faux = fauxProvider({ provider: "faux-runner-thinking" });
+		let prompt = "";
+		faux.setResponses([
+			(context) => {
+				prompt = context.messages
+					.filter((message) => message.role === "user")
+					.map((message) =>
+						typeof message.content === "string"
+							? message.content
+							: message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+					)
+					.join("\n");
+				return fauxAssistantMessage("Done.");
+			},
+		]);
+		await runSubHarness({ ...GENERAL_SUB_HARNESS, thinkingLevel: "low" }, "Change the API", {
+			cwd,
+			agentDir,
+			modelRuntime: await createTestModelRuntime(faux, agentDir),
+			defaultModel: faux.getModel(),
+			defaultThinkingLevel: "medium",
+		});
+		expect(prompt).toBe("Change the API");
 	});
 
 	it("executes parallel mode and preserves task order", async () => {

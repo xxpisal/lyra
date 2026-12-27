@@ -1,0 +1,102 @@
+{
+  "decisions": [
+    {
+      "id": "1-compare-lyra-behavior-with-versioned-off",
+      "title": "Compare Lyra behavior with versioned offline checks",
+      "decision": "Evaluate fixed cases against production harness functions locally. Compare only compatible suite runs and base improvement suggestions on failed checks. Keep recommendations advisory and store only case outcomes and metadata, not prompts or model outputs.",
+      "rationale": "A completed task is not evidence of correctness. Repeatable checks isolate harness regressions without incurring provider costs or executing untrusted project commands. These results do not score model coding ability.",
+      "expectedPain": "medium",
+      "files": [
+        "packages/super-harness/src/evaluation.ts",
+        "packages/super-harness/src/extension.ts"
+      ],
+      "recordedAt": "2026-12-26T17:51:58.096Z"
+    },
+    {
+      "id": "2-separate-opt-in-coding-trials-from-offli",
+      "title": "Separate opt-in coding trials from offline harness checks",
+      "decision": "Use /evaluate coding for a confirmed, single model request with a fixed JavaScript task, no project context and no tools. Execute the solution only inside Pi's bounded QuickJS worker, check results on the host, and compare saved outcomes only for the same coding suite and model. Keep /evaluate offline.",
+      "rationale": "A model can complete a request yet write incorrect code or ineffective tests. Fixed inputs and independent checks make failures inspectable without running generated code on the host, storing answers, or mixing model behavior with harness regression checks.",
+      "expectedPain": "medium",
+      "files": [
+        "packages/super-harness/src/coding-evaluation.ts",
+        "packages/super-harness/src/evaluation.ts",
+        "packages/super-harness/src/extension.ts"
+      ],
+      "recordedAt": "2026-12-26T18:02:28.552Z"
+    },
+    {
+      "id": "3-score-five-engineering-tasks-independent",
+      "title": "Score five engineering tasks independently in one coding trial",
+      "decision": "Use a versioned coding-v2 prompt with one confirmed request and independent scores for algorithms, debugging, refactoring, dependency design and test generation. Execute each submitted function in its own bounded worker. Check declarative design and test artifacts on the host. Do not compare v1 and v2 results.",
+      "rationale": "A single interval task cannot distinguish weak regression tests from weak implementation skills. Independent checks avoid masking one failure behind another, and one request preserves explicit spending consent. The tasks are bounded examples, not a general intelligence score.",
+      "expectedPain": "medium",
+      "files": [
+        "packages/super-harness/src/coding-evaluation.ts",
+        "packages/super-harness/src/evaluation.ts"
+      ],
+      "recordedAt": "2026-12-26T18:11:15.356Z"
+    },
+    {
+      "id": "4-derive-active-lessons-from-comparable-ev",
+      "title": "Derive active lessons from comparable evaluation streaks",
+      "decision": "Use the existing bounded project evaluation history as the only failure memory. Activate a lesson after the same check fails on at least two consecutive matching runs; a pass resets it. Expose details via /lessons [coding]. Only bounded built-in coding reminders for the active model may enter normal Lyra prompts, never stored text or the benchmark prompt.",
+      "rationale": "Single misses, unrelated models and stale failures should not become permanent instructions. Deriving reminders avoids a second database, keeps the benchmarks independent, and limits what project files can add to the prompt.",
+      "expectedPain": "medium",
+      "files": [
+        "packages/super-harness/src/evaluation.ts",
+        "packages/super-harness/src/extension.ts"
+      ],
+      "recordedAt": "2026-12-27T02:09:32.535Z"
+    },
+    {
+      "id": "5-verify-proposed-improvements-without-tra",
+      "title": "Verify proposed improvements without training on trial results",
+      "decision": "Use /improve verify [coding] for a read-only comparison against the most recent saved matching baseline. Offline verification runs current harness checks. Coding verification makes one confirmed, separately labeled guided request using the same fixed tasks plus built-in reminders. Do not save trial outcomes in baseline history or change the standard benchmark. Report targeted recoveries, remaining failures and regressions separately.",
+      "rationale": "Prior scores alone cannot show what a proposed fix changes. Mixing guided results into normal benchmarks could clear lessons based on a different prompt. A single comparison is evidence about one run, not proof of causality; no automatic changes or approvals follow.",
+      "expectedPain": "medium",
+      "files": [
+        "packages/super-harness/src/evaluation.ts",
+        "packages/super-harness/src/extension.ts"
+      ],
+      "recordedAt": "2026-12-27T02:19:06.452Z"
+    },
+    {
+      "id": "6-profile-context-without-changing-the-evi",
+      "title": "Profile context without changing the evidence a specialist sees",
+      "decision": "Track peak per-turn prompt tokens, text volume in tool results and repeated successful read requests within each attempt. Return only numeric counters with usage. Show them in expanded invocation results and budget failures. Sum counts and take maxima across attempts.",
+      "rationale": "Cumulative usage alone cannot separate repeated context from one large prompt. Matching read arguments does not prove a file stayed unchanged or a second read was unnecessary, so profiling must not skip reads, alter tool results, or relax budgets.",
+      "expectedPain": "low",
+      "files": [
+        "packages/super-harness/src/runner.ts",
+        "packages/super-harness/src/types.ts",
+        "packages/super-harness/src/extension.ts"
+      ],
+      "recordedAt": "2026-12-27T02:31:49.493Z"
+    },
+    {
+      "id": "7-reuse-exact-read-text-only-inside-a-spec",
+      "title": "Reuse exact read text only inside a specialist request",
+      "decision": "Always execute and screen reads. When a current specialist request contains an earlier complete successful read of the same path and range with identical large displayed text, keep the earlier result and replace only the later prompt copy with a short reference. Reconstruct matches per request; retain original session evidence and usage profiling.",
+      "rationale": "Repeated arguments do not prove unchanged content. Request-local matching avoids stale file caches and dangling references after compaction. Conservative exclusions and tests against the actual provider request protect evidence quality.",
+      "expectedPain": "medium",
+      "files": [
+        "packages/super-harness/src/read-context.ts",
+        "packages/super-harness/src/runner.ts"
+      ],
+      "recordedAt": "2026-12-27T02:42:05.691Z"
+    },
+    {
+      "id": "8-check-cited-read-evidence-at-chain-hando",
+      "title": "Check cited read evidence at chain handoff time",
+      "decision": "For consecutive same-workspace phases, compare a bounded set of backtick-cited workspace files against successful full read results from the preceding completed attempt. Pass only the source status to the next phase, not file bodies. Recheck on retries, never carry status forward as proof of a finding, and never interpret placeholders inside specialist output.",
+      "rationale": "A handoff summarizes observations but a file may have changed since investigation. A narrow, chain-local check distinguishes matching sources from material to revisit, without a persistent cache or a bypass of independent verification and tool permissions.",
+      "expectedPain": "medium",
+      "files": [
+        "packages/super-harness/src/runner.ts",
+        "packages/super-harness/src/handoff.ts"
+      ],
+      "recordedAt": "2026-12-27T02:46:32.205Z"
+    }
+  ]
+}

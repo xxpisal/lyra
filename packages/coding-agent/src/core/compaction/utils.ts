@@ -4,7 +4,7 @@
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { contentText, type Message } from "@earendil-works/pi-ai";
-import { sliceHead } from "../tools/truncate.ts";
+import { sliceHead, sliceTail } from "../tools/truncate.ts";
 
 // ============================================================================
 // File Operation Tracking
@@ -91,17 +91,22 @@ export function formatFileOperations(readFiles: string[], modifiedFiles: string[
 // Message Serialization
 // ============================================================================
 
-/** Maximum characters for a tool result in serialized summaries. */
-const TOOL_RESULT_MAX_CHARS = 2000;
+/** UTF-16 code units of tool output to retain, excluding the marker. */
+const TOOL_RESULT_MAX_UNITS = 2000;
 
-/**
- * Truncate text to a maximum character length for summarization.
- * Keeps the beginning and appends a truncation marker.
- */
-function truncateForSummary(text: string, maxChars: number): string {
-	if (text.length <= maxChars) return text;
-	const truncatedChars = text.length - maxChars;
-	return `${sliceHead(text, maxChars)}\n\n[... ${truncatedChars} more characters truncated]`;
+function truncateForSummary(text: string, mode: "head" | "head-tail"): string {
+	if (text.length <= TOOL_RESULT_MAX_UNITS) return text;
+	if (mode === "head") {
+		const head = sliceHead(text, TOOL_RESULT_MAX_UNITS);
+		return `${head}\n\n[... ${text.length - head.length} more characters truncated]`;
+	}
+
+	// Command outcomes and error diagnostics often appear only at the end.
+	const headUnits = Math.floor(TOOL_RESULT_MAX_UNITS / 2);
+	const head = sliceHead(text, headUnits);
+	const tail = sliceTail(text, TOOL_RESULT_MAX_UNITS - headUnits);
+	const omitted = text.length - head.length - tail.length;
+	return `${head}\n\n[... ${omitted} UTF-16 code ${omitted === 1 ? "unit" : "units"} omitted ...]\n\n${tail}`;
 }
 
 /**
@@ -146,8 +151,11 @@ export function serializeConversation(messages: Message[]): string {
 			}
 		} else if (msg.role === "toolResult") {
 			const content = contentText(msg.content, "");
-			if (content) {
-				parts.push(`[Tool result]: ${truncateForSummary(content, TOOL_RESULT_MAX_CHARS)}`);
+			if (msg.isError || msg.toolName === "bash" || msg.toolName === "powershell") {
+				const label = `[Tool ${msg.isError ? "error" : "result"} (${msg.toolName})]`;
+				parts.push(content ? `${label}: ${truncateForSummary(content, "head-tail")}` : label);
+			} else if (content) {
+				parts.push(`[Tool result]: ${truncateForSummary(content, "head")}`);
 			}
 		}
 	}

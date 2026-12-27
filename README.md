@@ -15,7 +15,7 @@
 *Precision over noise. Verified code over blind generation.*
 *One constellation router commanding nine specialized minds — built on [Pi](https://pi.dev).*
 
-[![Version](https://img.shields.io/badge/lyra-v1.0.5-ff4d94?style=flat-square&labelColor=11131b)](https://github.com/xxpisal/lyra/releases)
+[![Version](https://img.shields.io/badge/lyra-v1.0.6-ff4d94?style=flat-square&labelColor=11131b)](https://github.com/xxpisal/lyra/releases)
 [![Built on Pi](https://img.shields.io/badge/engine-Pi%20Runtime-a63a72?style=flat-square&labelColor=11131b)](https://pi.dev)
 [![Harnesses](https://img.shields.io/badge/constellation-9%20harnesses-6ee7b7?style=flat-square&labelColor=11131b)](#02--the-constellation-built-in-sub-harnesses)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19.0-7aa2f7?style=flat-square&labelColor=11131b)](https://nodejs.org)
@@ -84,7 +84,7 @@ Verify your summoning:
 
 ```bash
 lyra --version
-# lyra 1.0.5
+# lyra 1.0.6
 ```
 
 ### First Run & Sign-In
@@ -111,7 +111,7 @@ You can also run Lyra directly as a Pi extension:
                              │
                              ▼
 ┌─────────────────────────────────────────────────────────────┐
-│             LYRA — Super Harness Router (v1.0.5)            │
+│             LYRA — Super Harness Router (v1.0.6)            │
 │  1. In context?          -> Answer directly (0 tools)       │
 │  2. Quick 1-2 file edit? -> Direct gated read/edit/write    │
 │  3. Broad / bash work?   -> Dispatch to specialist harness  │
@@ -177,6 +177,66 @@ Lyra commands **9 built-in specialists** and can synthesize new ephemeral or per
 | `/budget [usd \| off]` | View or set a hard session USD spend cap (`LYRA_MAX_COST_USD`) |
 | `/providers [reset]` | View authenticated provider health (`ok` / `cooldown` / `exhausted`) and failover order |
 | `/login` / `/logout` | Manage provider OAuth & API credentials |
+
+### Context profiling
+
+Expand an `invoke_harness` result to see each specialist's largest single prompt (including cached tokens), successful `read` calls, repeated reads, and total and peak tool-result text lengths. Budget errors include the same counters. Text lengths count UTF-16 units, not tokens, and exclude images.
+
+A repeat means a successful read used the same path, offset and limit as an earlier successful read in that attempt. It does not mean the content was unchanged. Retry and fallback attempts start fresh read histories; totals add across attempts and peaks keep the largest observation. The profile contains only numbers. It never suppresses a read or changes tool output.
+
+### Reusing repeated reads
+
+Specialists still execute every `read`. In the outgoing model request, Lyra can replace a duplicate text result of at least 1,024 characters with a short reference. The earlier full result must still be present, and the path, offset, limit and displayed text must match exactly. Changed content stays in full. Lyra keeps original tool results in the session and counts their full text in the profile, so `repeats` is not a savings estimate.
+
+Reuse is limited to consecutive read-only batches. A new user message, another tool, an incomplete batch, an error, a truncation notice or a firewall warning breaks the chain. Lyra rebuilds matches for each request, so removing the original during compaction makes the next surviving result appear in full.
+
+### Source checks between specialists
+
+In a chain, cite a file in the handoff note with a relative path such as `src/auth.ts:42`. When the next specialist receives that note, Lyra checks up to four eligible files against the preceding phase's complete reads. The check compares the whole file, not the line number. Both phases must have read access without extra approval and use the same working directory.
+
+- `Source matches` means the file matched the read text at handoff time. It does not verify the conclusion.
+- `Recheck source` means the file changed or Lyra could not safely confirm a match.
+- No status means unchecked. This includes older notes, partial reads, oversized files, and chains that request only `{previous_full}`.
+
+Only the source status is added to the next prompt, not another copy of the file. The check uses an in-memory record of up to 16 recent files (16 KiB each) per attempt. No source cache is saved. Handoff text stays literal: placeholders inside a specialist's answer are not expanded again.
+
+### Offline harness evaluation
+
+Run `/evaluate` before a change, then run it again with the updated Lyra loaded. It checks read-only permissions, package installation policy, the input firewall, Markdown rules, token limits and handoff extraction. It compares against the previous run of the same suite and lists regressions and recoveries.
+
+- `/insights` shows how often each check failed across comparable runs.
+- `/improve` ranks current failures by frequency and suggests what to inspect. It does not edit code.
+
+These commands do not call a model, run project scripts or score generated code. Only `/evaluate` writes history: `.pi/evaluations.json` holds the latest 30 runs with suite IDs, timestamps and failed check IDs. To keep history local in other projects, ignore that file and `.pi/evaluations.json.lock` in Git.
+
+### Coding evaluation (opt-in)
+
+`/evaluate coding` asks for confirmation before sending five fixed challenges to the selected model **in one request**. This can incur a charge. Lyra checks the estimated cost against the remaining session budget, but the actual charge can differ. The request includes no tools, conversation or project files.
+
+| Challenge | What Lyra checks |
+|---|---|
+| Algorithm | Compute the length of overlapping intervals and supply accurate regression tests. |
+| Debugging | Fix a transaction balance that counts retries twice or skips transaction ID zero. |
+| Refactoring | Simplify nested shipping rules without changing fees at boundary values. |
+| Architecture | Propose a checkout dependency graph with correct wiring, no cycles and no indirect dependencies from the core to the payment SDK. |
+| Test generation | Write cache tests that detect four faulty implementations of expiry and overwrites. |
+
+Each submitted JavaScript function runs in a separate QuickJS worker with time and memory limits. Lyra grades results, import edges and test cases independently. Reports show per-task scores and a total across 34 checks. An omitted section loses its own checks. These are focused examples, not an overall skill rating. The five-task `coding-v2` suite starts a new baseline; it never compares scores against single-task `coding-v1` runs.
+
+`/insights coding` and `/improve coding` read saved results for the same suite, provider and model without another request. Coding runs share the 30-run history above and also record provider and model IDs. They do not store generated code or tests.
+
+### Failure memory
+
+`/lessons` lists offline checks that failed on at least two consecutive runs of the current suite. `/lessons coding` does the same for the selected provider, model and coding suite. Each entry includes the streak and a suggested fix. A pass clears that check's streak. Both commands read the project's existing 30-run history without making model calls or writing files.
+
+For example, if `debugging.retry` fails twice in a row, Lyra can remind the model to check duplicate and reordered inputs. Normal conversations receive up to three built-in reminders, one per affected task. A completely failed task may be a missing answer, so it cannot trigger an automatic reminder. No stored text goes into these reminders, and they never change the benchmark prompt.
+
+### Verify an improvement
+
+- **Offline:** Run `/evaluate`, inspect failures with `/improve`, then make the fix and reload Lyra. Run `/improve verify` **before** saving another evaluation. It compares the loaded harness against the most recent saved baseline for that suite. It does not apply fixes.
+- **Coding:** When `/lessons coding` shows recurring failures that qualify for automatic reminders, run `/improve verify coding`. Lyra previews the reminders and asks before one potentially billable request. The trial sends the same five tasks with those reminders as separate system instructions. It compares against the latest unguided result for that suite, provider and model.
+
+Both trials report which targeted checks recovered, which still fail and whether any previously passing check regressed. New failures take priority over a higher total score. Trials do not write evaluation history or clear lessons. One run cannot establish that the change caused the result. Use `/evaluate` or `/evaluate coding` to save a fresh standard baseline.
 
 ### Example Invocations
 
