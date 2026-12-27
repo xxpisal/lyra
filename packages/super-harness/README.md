@@ -7,7 +7,7 @@ The core Super Harness package powering **Lyra** (`lyra` v1.0.6) — a top-level
 - **Dynamic Routing & Synthesis**: Built-in sub-harnesses (`coding`, `research`, `verify`, `reviewer`, `statechart`, `browser`, `security`, `triage`, `general`) plus on-demand creation (`create_harness`), persistence (`promote_harness`), and redundancy auditing (`audit_harnesses`).
 - **Execution Modes**: Single, bounded parallel fan-out, phased-handoff chains (`{previous}`, `{handoff_notes}`, per-phase retries), and multi-surface + cross-surface pattern swarms with deterministic triage judging (`run_swarm`).
 - **Two-Sided Guardrails**: Outgoing `permissionGate` + deterministic anti-slop `qualityGate` on `tool_call`; incoming prompt-injection `inputFirewall` (`flag`, `redact`, `block`) and result truncation on `tool_result`.
-- **Context & Decisions**: Repo-local `.pi/feature-map.json` and `.pi/decisions.json`, live token/cost budgets, compaction, prompt-cache warming, and `fast`/`balanced`/`deep` model tiering.
+- **Context & Decisions**: Repo-local `.pi/feature-map.json` and `.pi/decisions.json`, live token/cost budgets (`LYRA_MAX_COST_USD`, `LYRA_MAX_TOKENS`), compaction, prompt-cache warming, and `fast`/`balanced`/`deep` model tiering. Headless `lyra factory "<task>"` waits for the workflow and exits non-zero unless verification passes.
 - **Extensible Auth**: Generic OAuth 2.0 + PKCE provider loader (`~/.pi/agent/oauth-providers.json`).
 
 ## Quick Start
@@ -25,6 +25,21 @@ Or run directly as a Pi extension:
 ```
 
 See the [root README](../../README.md) for installation, commands, and configuration.
+
+## Headless factory and session caps
+
+```bash
+lyra factory "add rate limiting to the login endpoint"
+```
+
+`/factory` stops after 2 fix rounds by default (`LYRA_FACTORY_MAX_FIX_ROUNDS`). Headless runs exit `0` only when verification passes. Use `LYRA_MAX_COST_USD` / `/budget` for spend and `LYRA_MAX_TOKENS` / `/budget tokens <n>` when a custom model reports `$0` cost.
+
+Single-model medium effort:
+
+```bash
+export LYRA_DISABLE_FAST_FALLBACK=1
+export LYRA_PIN_THINKING=medium
+```
 
 ## Project memory and session controls
 
@@ -67,4 +82,5 @@ cd packages/super-harness && node ../../node_modules/vitest/dist/cli.js --run
 ## Credits
 
 - **Developer:** Pisal HENG ([@xxpisal](https://github.com/xxpisal))
+- **Contributor:** Abell
 - **Built on:** [Pi](https://pi.dev) (`@earendil-works/pi-coding-agent`) by Mario Zechner / Earendil Works

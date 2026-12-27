@@ -25,6 +25,18 @@ import {
 } from "./evaluation.ts";
 import { checkCodingHistory, EvaluationStoreError, loadEvaluations, saveEvaluation } from "./evaluation-store.ts";
 import {
+	buildFactoryPrompt,
+	type FactoryRun,
+	factoryHeadlessExitCode,
+	markFactoryStopped,
+	readFactoryMaxFixRounds,
+	recordFactoryHarnessResult,
+	runDetectedVerification,
+	shouldBlockFactoryFix,
+	startFactoryRun,
+	unverifiedFactorySummary,
+} from "./factory.ts";
+import {
 	formatProviderHealthSummary,
 	loadConfiguredFallbackModels,
 	ProviderHealthTracker,
@@ -568,6 +580,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		let usingFallback = false;
 		const envBudget = Number(process.env.LYRA_MAX_COST_USD);
 		let sessionMaxCostUsd: number | undefined = Number.isFinite(envBudget) && envBudget > 0 ? envBudget : undefined;
+		const envTokens = Number(process.env.LYRA_MAX_TOKENS);
+		let sessionMaxTokens: number | undefined = Number.isFinite(envTokens) && envTokens > 0 ? envTokens : undefined;
+		let factoryRun: FactoryRun | undefined;
+		let warnedZeroCostBudget = false;
 		let pinnedHarnessId: string | undefined;
 		let activeHarnessLabel: string | undefined;
 		let isWorking = false;
@@ -685,11 +701,54 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			ctx.ui.setTitle(`lyra v${LYRA_VERSION}`);
 		};
 
+		const isHeadless = (ctx: ExtensionContext): boolean => ctx.mode === "print" || ctx.mode === "json";
+
+		const modelCostIsZero = (ctx: ExtensionContext): boolean => {
+			const cost = ctx.model?.cost;
+			return Boolean(cost && cost.input <= 0 && cost.output <= 0);
+		};
+
+		const warnZeroCostBudget = (ctx: ExtensionContext): void => {
+			if (warnedZeroCostBudget || sessionMaxCostUsd === undefined || !modelCostIsZero(ctx)) return;
+			warnedZeroCostBudget = true;
+			ctx.ui.notify(
+				`USD budget cap is active, but ${ctx.model?.provider}/${ctx.model?.id} has $0 cost metadata. Use LYRA_MAX_TOKENS or /budget tokens <n> for a hard stop.`,
+				"warning",
+			);
+		};
+
+		const sessionLimitMessage = (): string | undefined => {
+			if (sessionMaxTokens !== undefined && sessionUsage.totalTokens >= sessionMaxTokens) {
+				return `Session token cap reached (${sessionUsage.totalTokens} >= ${sessionMaxTokens}). Run /budget tokens <n> to raise or /budget off to clear.`;
+			}
+			if (sessionMaxCostUsd !== undefined && sessionUsage.cost >= sessionMaxCostUsd) {
+				return `Session budget cap reached ($${sessionUsage.cost.toFixed(3)} >= $${sessionMaxCostUsd.toFixed(2)}). Run /budget <usd> to raise or /budget off to clear.`;
+			}
+			return undefined;
+		};
+
+		const waitForHeadlessTurn = async (ctx: ExtensionContext & { waitForIdle(): Promise<void> }): Promise<void> => {
+			if (!isHeadless(ctx)) return;
+			for (let i = 0; i < 200 && ctx.isIdle(); i++) {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			await ctx.waitForIdle();
+		};
+
+		const dispatchUserTurn = async (
+			ctx: ExtensionContext & { waitForIdle(): Promise<void> },
+			message: string,
+		): Promise<void> => {
+			pi.sendUserMessage(message);
+			await waitForHeadlessTurn(ctx);
+		};
+
 		pi.on("session_start", (_event, ctx) => {
 			const activeRegistry = ensureRegistryForCwd(ctx.cwd);
 			restoreSessionHarnesses(activeRegistry, ctx);
 			applyWindowTitle(ctx);
 			refreshGitDirtyCount(ctx.cwd);
+			warnZeroCostBudget(ctx);
 			if (ctx.mode === "tui") {
 				// Re-apply after Pi's post-startup title initialization sets `π - <cwd>`.
 				const titleTimer = setTimeout(() => applyWindowTitle(ctx), 150);
@@ -841,6 +900,22 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				sessionUsage.cacheWrite += u.cacheWrite;
 				sessionUsage.cost += u.cost.total;
 				sessionUsage.totalTokens += u.totalTokens;
+
+				const limitMessage = sessionLimitMessage();
+				if (limitMessage) {
+					appendAuditEntry(ctx.cwd, { kind: "budget_exceeded", harnessId: "lyra", detail: limitMessage });
+					if (factoryRun) {
+						markFactoryStopped(
+							factoryRun,
+							sessionMaxTokens !== undefined && sessionUsage.totalTokens >= sessionMaxTokens
+								? "tokens"
+								: "budget",
+							unverifiedFactorySummary(limitMessage),
+						);
+					}
+					ctx.ui.notify(limitMessage, "warning");
+					ctx.abort();
+				}
 
 				if (event.message.stopReason === "error" && ctx.model) {
 					const errMsg = event.message.errorMessage ?? "";
@@ -1050,16 +1125,44 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				"Invoke one or more specialized sub-harnesses in isolated sessions. Supports single (`harnessId` + `task`), parallel (`tasks`), or sequential chain (`chain` with `{previous}`).",
 			parameters: InvokeHarnessParams,
 			async execute(_toolCallId, params, signal, onUpdate, ctx) {
-				if (sessionMaxCostUsd !== undefined && sessionUsage.cost >= sessionMaxCostUsd) {
-					const msg = `Session budget cap reached ($${sessionUsage.cost.toFixed(3)} >= $${sessionMaxCostUsd.toFixed(2)}). Run /budget <usd> to raise or /budget off to clear.`;
-					appendAuditEntry(ctx.cwd, { kind: "budget_exceeded", harnessId: "lyra", detail: msg });
+				warnZeroCostBudget(ctx);
+				const limitMessage = sessionLimitMessage();
+				if (limitMessage) {
+					appendAuditEntry(ctx.cwd, { kind: "budget_exceeded", harnessId: "lyra", detail: limitMessage });
+					if (factoryRun) {
+						markFactoryStopped(
+							factoryRun,
+							sessionMaxTokens !== undefined && sessionUsage.totalTokens >= sessionMaxTokens
+								? "tokens"
+								: "budget",
+							unverifiedFactorySummary(limitMessage),
+						);
+					}
 					return {
-						content: [{ type: "text", text: msg }],
-						details: { kind: "error", error: msg },
+						content: [{ type: "text", text: limitMessage }],
+						details: { kind: "error", error: limitMessage },
 					};
 				}
 
 				const parsed = parseInvokeRequest(params);
+				if (factoryRun && parsed.kind !== "error") {
+					const harnessIds =
+						parsed.request.kind === "single"
+							? [parsed.request.task.harnessId]
+							: parsed.request.kind === "parallel"
+								? parsed.request.tasks.map((task) => task.harnessId)
+								: parsed.request.steps.map((task) => task.harnessId);
+					if (harnessIds.includes("coding") && shouldBlockFactoryFix(factoryRun)) {
+						const msg = unverifiedFactorySummary(
+							`factory fix-round cap reached (${factoryRun.fixRounds}/${factoryRun.maxFixRounds}).`,
+						);
+						markFactoryStopped(factoryRun, "fix-cap", msg);
+						return {
+							content: [{ type: "text", text: msg }],
+							details: { kind: "error", error: msg },
+						};
+					}
+				}
 				if (parsed.kind === "error") {
 					return {
 						content: [{ type: "text", text: parsed.message }],
@@ -1101,6 +1204,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						modelRuntime: options.modelRuntime,
 						modelRegistry: ctx.modelRegistry,
 						defaultModel: ctx.model,
+						defaultThinkingLevel: pi.getThinkingLevel(),
 						modelTiers: options.modelTiers,
 						providerHealth,
 						fallbackModels,
@@ -1145,6 +1249,17 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						},
 					});
 					addUsage(sessionUsage, outcome.usage);
+					if (factoryRun) {
+						for (const result of outcome.results) {
+							const text =
+								result.kind === "completed"
+									? result.output
+									: result.kind === "failed"
+										? result.error
+										: result.partialOutput;
+							recordFactoryHarnessResult(factoryRun, result.harnessId, text);
+						}
+					}
 				} finally {
 					stepIndex = undefined;
 					stepTotal = undefined;
@@ -1270,6 +1385,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 							modelRuntime: options.modelRuntime,
 							modelRegistry: ctx.modelRegistry,
 							defaultModel: ctx.model,
+							defaultThinkingLevel: pi.getThinkingLevel(),
 							modelTiers: options.modelTiers,
 							settingsManager: options.settingsManager,
 							confirm: ctx.hasUI ? (title, message) => ctx.ui.confirm(title, message) : undefined,
@@ -1433,26 +1549,52 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.registerCommand("budget", {
-			description: "View or set a hard session USD spend cap (/budget [amount | off])",
+			description: "View or set a hard session USD or token cap (/budget [amount | tokens <n> | off])",
 			handler: async (args, ctx) => {
 				const raw = args.trim().toLowerCase();
 				if (!raw) {
 					const capText = sessionMaxCostUsd !== undefined ? `$${sessionMaxCostUsd.toFixed(2)}` : "unlimited";
-					ctx.ui.notify(`Session spend: $${sessionUsage.cost.toFixed(3)} / ${capText}`, "info");
+					const tokenText =
+						sessionMaxTokens !== undefined
+							? `${sessionUsage.totalTokens} / ${sessionMaxTokens} tokens`
+							: `${sessionUsage.totalTokens} tokens`;
+					ctx.ui.notify(`Session spend: $${sessionUsage.cost.toFixed(3)} / ${capText}; ${tokenText}`, "info");
+					warnZeroCostBudget(ctx);
 					return;
 				}
 				if (raw === "off" || raw === "none" || raw === "clear") {
 					sessionMaxCostUsd = undefined;
+					sessionMaxTokens = undefined;
 					ctx.ui.notify("Cleared session spend cap (unlimited).", "info");
+					return;
+				}
+				if (raw.startsWith("tokens")) {
+					const tokenRaw = raw.slice("tokens".length).trim();
+					if (tokenRaw === "off" || tokenRaw === "none" || tokenRaw === "clear") {
+						sessionMaxTokens = undefined;
+						ctx.ui.notify("Cleared session token cap (unlimited).", "info");
+						return;
+					}
+					const parsedTokens = Number(tokenRaw);
+					if (!Number.isInteger(parsedTokens) || parsedTokens <= 0) {
+						ctx.ui.notify(
+							"Usage: /budget tokens <n> (e.g. /budget tokens 50000) or /budget tokens off",
+							"warning",
+						);
+						return;
+					}
+					sessionMaxTokens = parsedTokens;
+					ctx.ui.notify(`Set session token cap to ${parsedTokens}.`, "info");
 					return;
 				}
 				const parsed = Number(raw.replace(/^\$/, ""));
 				if (!Number.isFinite(parsed) || parsed <= 0) {
-					ctx.ui.notify("Usage: /budget <usd> (e.g. /budget 1.50) or /budget off", "warning");
+					ctx.ui.notify("Usage: /budget <usd> (e.g. /budget 1.50), /budget tokens <n>, or /budget off", "warning");
 					return;
 				}
 				sessionMaxCostUsd = parsed;
 				ctx.ui.notify(`Set session spend cap to $${parsed.toFixed(2)}.`, "info");
+				warnZeroCostBudget(ctx);
 			},
 		});
 
@@ -1531,7 +1673,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.ui.notify("Usage: /phased <task description>", "warning");
 					return;
 				}
-				pi.sendUserMessage(
+				await dispatchUserTurn(
+					ctx,
 					[
 						"Execute the following task using `invoke_harness` in `chain` mode with 3 phases and `maxRetries: 1` per phase:",
 						'1. `phase: "scout"` using `research` — inspect relevant files and identify the exact plan.',
@@ -1568,7 +1711,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.ui.notify("Usage: /high-trust <task description>", "warning");
 					return;
 				}
-				pi.sendUserMessage(
+				await dispatchUserTurn(
+					ctx,
 					[
 						"Execute this task using Lyra's **high-trust self-verifying loop**:",
 						"1. Check `get_feature_map` if `.pi/feature-map.json` exists.",
@@ -1593,7 +1737,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.ui.notify("Usage: /swarm <investigation or monitoring goal>", "warning");
 					return;
 				}
-				pi.sendUserMessage(
+				await dispatchUserTurn(
+					ctx,
 					[
 						"Execute a **Composio-style agent swarm** using `run_swarm`:",
 						"1. Fan out **surface-area agents** (`surfaceTasks`, e.g. `security` or `research`, one per distinct surface/subsystem).",
@@ -1794,18 +1939,39 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.ui.notify("Usage: /factory <task description>", "warning");
 					return;
 				}
-				pi.sendUserMessage(
-					[
-						"Execute this task using Lyra's **Software Factory backpressure loop**:",
-						"1. `scout` (`research`): inspect existing code, prior art, and hard-to-reverse decisions (schemas, public APIs, module boundaries). Record any high-pain architectural decision with `record_decision`.",
-						"2. `implement` (`coding`): build cleanly as codebase owner — reuse existing utilities, merge duplicates, avoid deep nesting or workarounds.",
-						"3. **Backpressure** (in parallel): run `verify` (build, lint, typecheck, tests) AND `reviewer` (agentic code review for abstraction health, duplication, and reader clarity).",
-						"4. If `verify` fails or `reviewer` returns `request_changes`, loop back to `coding` to fix and re-run backpressure until both pass.",
-						"5. Present a concise, high-signal summary (outcomes, files touched, verification evidence).",
-						"",
-						`Task: ${task}`,
-					].join("\n"),
-				);
+				const run = startFactoryRun(readFactoryMaxFixRounds());
+				factoryRun = run;
+				warnZeroCostBudget(ctx);
+				try {
+					await dispatchUserTurn(ctx, buildFactoryPrompt(task, run.maxFixRounds));
+					const projectVerify = isHeadless(ctx) ? await runDetectedVerification(ctx.cwd) : undefined;
+					if (projectVerify?.ran) {
+						run.lastVerify = projectVerify.ok ? "pass" : "fail";
+					}
+					const exitCode = factoryHeadlessExitCode(run, projectVerify);
+					if (exitCode !== 0) {
+						const detail =
+							run.summary ||
+							(run.stopped
+								? "the run stopped at a budget, token, or fix-round limit."
+								: projectVerify?.ran && !projectVerify.ok
+									? projectVerify.detail
+									: "verification did not pass.");
+						run.summary = run.summary || unverifiedFactorySummary(detail);
+						ctx.ui.notify(run.summary, "warning");
+					}
+					if (isHeadless(ctx)) process.exitCode = exitCode;
+				} catch (error) {
+					markFactoryStopped(
+						run,
+						"error",
+						unverifiedFactorySummary(error instanceof Error ? error.message : String(error)),
+					);
+					ctx.ui.notify(run.summary, "error");
+					if (isHeadless(ctx)) process.exitCode = 1;
+				} finally {
+					factoryRun = undefined;
+				}
 			},
 		});
 
@@ -1817,7 +1983,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.ui.notify("Usage: /prototype <experiment or prototype description>", "warning");
 					return;
 				}
-				pi.sendUserMessage(
+				await dispatchUserTurn(
+					ctx,
 					[
 						"Run in **fast prototype mode** (low expected pain — optimize for quick learning, skip heavy upfront specs):",
 						"1. Dispatch directly to `coding` with a concise, focused prompt (keep experimental code isolated or behind a flag).",
@@ -1853,7 +2020,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.ui.notify("Usage: /pstack <feature, flow, or bug to model>", "warning");
 					return;
 				}
-				pi.sendUserMessage(
+				await dispatchUserTurn(
+					ctx,
 					[
 						"Model this flow using Lyra's **pstack statechart workflow**:",
 						"1. Invoke `statechart` sub-harness to inspect the relevant code/flow and map states, events, guards, error/retry transitions, and invariants.",

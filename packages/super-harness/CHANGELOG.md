@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Headless `lyra factory "<task>"` and print-mode `/factory` wait for the workflow, then exit `0` only when verification passes.
+- Factory fix-loop cap (`LYRA_FACTORY_MAX_FIX_ROUNDS`, default 2) with an unverified summary when checks still fail.
+- Session token cap (`LYRA_MAX_TOKENS`, `/budget tokens <n>`) that still stops `$0`-cost custom models.
+- Single-model pin: `LYRA_DISABLE_FAST_FALLBACK=1` and `LYRA_PIN_THINKING=medium`.
+
 ## [1.0.6] - 2026-12-27
 
 ### Added

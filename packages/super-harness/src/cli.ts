@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { main } from "@earendil-works/pi-coding-agent";
 import { createSuperHarnessExtension } from "./extension.ts";
+import { rewriteFactoryCliArgs } from "./factory.ts";
 import { LYRA_VERSION } from "./header.ts";
 import { runLyraUpdate } from "./update.ts";
 
 const TOOL_OVERRIDE_FLAGS = new Set(["--tools", "-t", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"]);
-const rawArgs = process.argv.slice(2);
+let rawArgs = process.argv.slice(2);
 
 if (rawArgs.includes("--version") || rawArgs.includes("-v")) {
 	console.log(`lyra ${LYRA_VERSION}`);
@@ -20,6 +21,15 @@ if (rawArgs[0] === "update" || rawArgs[0] === "upgrade") {
 		process.exit(1);
 	}
 	process.exit(0);
+}
+
+const rewrittenFactoryArgs = rewriteFactoryCliArgs(rawArgs);
+if (rawArgs.includes("factory") && !rewrittenFactoryArgs.includes("factory")) {
+	if (!rewrittenFactoryArgs.some((arg) => arg.startsWith("/factory "))) {
+		console.error("Usage: lyra factory <task>");
+		process.exit(1);
+	}
+	rawArgs = rewrittenFactoryArgs;
 }
 
 const hasExplicitToolFlag = rawArgs.some((arg) => {
