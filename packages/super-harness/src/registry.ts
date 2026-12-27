@@ -195,19 +195,7 @@ export class HarnessRegistry {
 
 	/** Format a compact catalog of registered sub-harnesses for the Super Harness system prompt. */
 	formatCatalogForPrompt(): string {
-		const lines: string[] = [];
-		for (const spec of this.list()) {
-			const domains = spec.domains.length > 0 ? ` | domains: ${spec.domains.join(", ")}` : "";
-			const tier = spec.tier ? ` | tier: ${spec.tier}` : "";
-			const gate = spec.permissionGate ? ` | gate: ${formatPermissionGate(spec.permissionGate)}` : "";
-			const budget =
-				spec.tokenBudget?.maxTotalTokens !== undefined ? ` | budget: ${spec.tokenBudget.maxTotalTokens} tok` : "";
-			const model = spec.model ? ` | model: ${spec.model}` : "";
-			lines.push(
-				`- \`${spec.id}\` (${spec.name}, ${spec.source.kind}) — ${spec.description} [tools: ${formatToolLoadout(spec.tools)}${tier}${gate}${budget}${domains}${model}]`,
-			);
-		}
-		return lines.join("\n");
+		return formatCatalogForPrompt(this.list());
 	}
 
 	private loadFromDirectory(dir: string, scope: HarnessPersistScope): void {
@@ -268,4 +256,21 @@ export class HarnessRegistry {
 		}
 		return candidate;
 	}
+}
+
+/** Format sub-harnesses in the supplied order for the router prompt. */
+export function formatCatalogForPrompt(specs: readonly SubHarnessSpec[]): string {
+	const lines: string[] = [];
+	for (const spec of specs) {
+		const domains = spec.domains.length > 0 ? ` | domains: ${spec.domains.join(", ")}` : "";
+		const tier = spec.tier ? ` | tier: ${spec.tier}` : "";
+		const gate = spec.permissionGate ? ` | gate: ${formatPermissionGate(spec.permissionGate)}` : "";
+		const budget =
+			spec.tokenBudget?.maxTotalTokens !== undefined ? ` | budget: ${spec.tokenBudget.maxTotalTokens} tok` : "";
+		const model = spec.model ? ` | model: ${spec.model}` : "";
+		lines.push(
+			`- \`${spec.id}\` (${spec.name}, ${spec.source.kind}) — ${spec.description} [tools: ${formatToolLoadout(spec.tools)}${tier}${gate}${budget}${domains}${model}]`,
+		);
+	}
+	return lines.join("\n");
 }

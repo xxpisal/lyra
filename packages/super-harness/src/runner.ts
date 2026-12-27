@@ -29,9 +29,10 @@ import {
 	resolvePhaseTask,
 } from "./handoff.ts";
 import { citedSources, describeHandoffSources, type HandoffSources, observeHandoffRead } from "./handoff-sources.ts";
+import type { Performance } from "./performance.ts";
 import { reuseReadContext } from "./read-context.ts";
 import type { HarnessRegistry } from "./registry.ts";
-import { resolveToolLoadout } from "./schema.ts";
+import { BUILTIN_READONLY_TOOLS, resolveToolLoadout } from "./schema.ts";
 import type {
 	ContextPolicySpec,
 	HarnessModelTier,
@@ -153,6 +154,8 @@ export interface RunSubHarnessOptions {
 	modelTiers?: ModelTierMap;
 	/** Optional shared provider health tracker for automatic failover on 429/quota errors. */
 	providerHealth?: ProviderHealthTracker;
+	/** Session telemetry and optional fast-tier routing. */
+	performance?: Pick<Performance, "record" | "select">;
 	/** Optional explicit fallback model IDs (`provider/id` or `id`) tried in order on failover. */
 	fallbackModels?: readonly string[];
 	/** Default thinking level inherited from the parent when the sub-harness does not specify one. */
@@ -214,18 +217,19 @@ function pickFastTierFallbackModel(
 }
 
 function resolveSpecModel(
-	specModel: string | undefined,
-	specTier: HarnessModelTier | undefined,
-	modelTiers: ModelTierMap | undefined,
-	modelRuntime: ModelRuntime | undefined,
-	modelRegistry: ModelRegistry | undefined,
-	defaultModel: Model<Api> | undefined,
+	spec: SubHarnessSpec,
+	task: string,
+	available: readonly Model<Api>[] | undefined,
+	options: RunSubHarnessOptions,
 ): Model<Api> | undefined {
-	const available = modelRuntime ? modelRuntime.getAvailableSnapshot() : modelRegistry?.getAvailable();
-	const requested = specModel ?? resolveTierModelId(specTier, modelTiers);
+	const { defaultModel } = options;
+	const requested = spec.model ?? resolveTierModelId(spec.tier, options.modelTiers);
 	if (!requested) {
-		if (specTier === "fast" && available) {
-			return pickFastTierFallbackModel(available, defaultModel);
+		if (spec.tier === "fast" && available) {
+			const baseline = pickFastTierFallbackModel(available, defaultModel);
+			return baseline && !options.sessionKey && options.performance
+				? options.performance.select(spec, task, available, baseline)
+				: baseline;
 		}
 		return defaultModel;
 	}
@@ -391,6 +395,15 @@ interface PhaseSources {
 	sources: HandoffSources;
 }
 
+const readOnlyTools = new Set<string>(BUILTIN_READONLY_TOOLS);
+// Guardrail callbacks outlive the first prompt when a session is pooled.
+const policyBlocks = new WeakSet<AgentSession>();
+
+interface Recovery {
+	blocked?: boolean;
+	priorUsage?: SubHarnessUsage;
+}
+
 interface PhaseHandoff {
 	previous?: PhaseSources & { phaseNumber: number };
 	completed?: PhaseSources;
@@ -401,18 +414,13 @@ async function runWithFailover(
 	task: string,
 	options: RunSubHarnessOptions,
 	handoff?: PhaseHandoff,
+	recovery: Recovery = {},
 ): Promise<SubHarnessRunResult> {
-	const initialModel = resolveSpecModel(
-		spec.model,
-		spec.tier,
-		options.modelTiers,
-		options.modelRuntime,
-		options.modelRegistry,
-		options.defaultModel,
-	);
 	const available = options.modelRuntime
 		? options.modelRuntime.getAvailableSnapshot()
 		: options.modelRegistry?.getAvailable();
+
+	const initialModel = resolveSpecModel(spec, task, available, options);
 
 	// If the chosen provider is already known to be in cooldown or exhausted, start directly on a healthy fallback.
 	let activeModel = initialModel;
@@ -434,14 +442,14 @@ async function runWithFailover(
 		}
 	}
 
-	const firstAttempt = await runSubHarnessAttempt(spec, task, options, activeModel, handoff);
+	const firstAttempt = await runSubHarnessAttempt(spec, task, options, activeModel, recovery, handoff);
 	if (
 		firstAttempt.kind === "failed" &&
 		activeModel &&
 		options.providerHealth &&
 		available &&
 		!options.signal?.aborted &&
-		!checkTokenBudget(firstAttempt.usage, spec.tokenBudget)
+		!recovery.blocked
 	) {
 		const failure = options.providerHealth.recordError(activeModel.provider, firstAttempt.error);
 		if (failure.kind !== "none") {
@@ -454,7 +462,7 @@ async function runWithFailover(
 			});
 			if (fallback) {
 				// Carry the execution budget forward without mutating the first attempt's done event.
-				return runSubHarnessAttempt(spec, task, options, fallback, handoff, { ...firstAttempt.usage });
+				return runSubHarnessAttempt(spec, task, options, fallback, recovery, handoff, { ...firstAttempt.usage });
 			}
 		}
 	}
@@ -466,8 +474,9 @@ async function runSubHarnessAttempt(
 	task: string,
 	options: RunSubHarnessOptions,
 	model: Model<Api> | undefined,
+	recovery: Recovery,
 	handoff: PhaseHandoff | undefined,
-	usage = createEmptyUsage(),
+	usage = recovery.priorUsage ? { ...recovery.priorUsage } : createEmptyUsage(),
 ): Promise<SubHarnessRunResult> {
 	if (options.signal?.aborted) {
 		const aborted: SubHarnessRunResult = {
@@ -521,10 +530,13 @@ async function runSubHarnessAttempt(
 					maxToolResultChars: spec.contextPolicy?.maxToolResultChars,
 					confirm: options.confirm,
 					onBlocked: (toolName, reason) => {
+						if (session) policyBlocks.add(session);
+
 						appendAuditEntry(cwd, { kind: "tool_blocked", harnessId: spec.id, toolName, detail: reason });
 						options.onEvent?.({ kind: "tool_blocked", harnessId: spec.id, toolName, reason });
 					},
 					onInjectionFlagged: (toolName, mode, matches) => {
+						if (session && mode === "block") policyBlocks.add(session);
 						appendAuditEntry(cwd, {
 							kind: "injection_flagged",
 							harnessId: spec.id,
@@ -597,6 +609,7 @@ async function runSubHarnessAttempt(
 	const readHistory: ReadHistory = new Map();
 	let turns = 0;
 	let partialOutput = "";
+	let cancelled = false;
 	let maxTurnsExceeded = false;
 	let budgetError: string | undefined;
 	let lastErrorMessage: string | undefined;
@@ -620,6 +633,7 @@ async function runSubHarnessAttempt(
 				}
 				break;
 			case "tool_execution_start":
+				if (!readOnlyTools.has(event.toolName)) recovery.blocked = true;
 				options.onEvent?.({
 					kind: "tool_start",
 					harnessId: spec.id,
@@ -649,6 +663,7 @@ async function runSubHarnessAttempt(
 					const promptTokens = msgUsage.input + msgUsage.cacheRead + msgUsage.cacheWrite;
 					if (promptTokens > (usage.peakPromptTokens ?? 0)) usage.peakPromptTokens = promptTokens;
 					modelName = `${event.message.provider}/${event.message.model}`;
+					if (event.message.stopReason === "aborted") cancelled = true;
 					if (event.message.stopReason === "error") {
 						lastErrorMessage = event.message.errorMessage ?? "Model returned an error response";
 					}
@@ -689,7 +704,7 @@ async function runSubHarnessAttempt(
 		const handoffNote = extractHandoffNote(finalText);
 		const phaseField = options.phase ? { phase: options.phase } : {};
 
-		if (options.signal?.aborted) {
+		if (options.signal?.aborted || (cancelled && budgetError === undefined && !maxTurnsExceeded)) {
 			result = {
 				kind: "aborted",
 				harnessId: spec.id,
@@ -762,7 +777,7 @@ async function runSubHarnessAttempt(
 		const handoffNote = extractHandoffNote(finalText);
 		const phaseField = options.phase ? { phase: options.phase } : {};
 
-		if (options.signal?.aborted) {
+		if (options.signal?.aborted || (cancelled && budgetError === undefined && !maxTurnsExceeded)) {
 			result = {
 				kind: "aborted",
 				harnessId: spec.id,
@@ -789,6 +804,9 @@ async function runSubHarnessAttempt(
 			};
 		}
 	} finally {
+		if (policyBlocks.delete(session) || cancelled || budgetError !== undefined || maxTurnsExceeded) {
+			recovery.blocked = true;
+		}
 		unsubscribe();
 		options.signal?.removeEventListener("abort", onAbort);
 		if (!usePool) {
@@ -845,9 +863,12 @@ export class SubHarnessRunner {
 		task: SubHarnessTask,
 		options: RunSubHarnessOptions,
 		handoff?: PhaseHandoff,
+		recovery: Recovery = {},
 	): Promise<SubHarnessRunResult> {
+		const started = Date.now();
 		const spec = this.registry.get(task.harnessId);
 		if (!spec) {
+			recovery.blocked = true;
 			const failed: SubHarnessRunResult = {
 				kind: "failed",
 				harnessId: task.harnessId,
@@ -860,9 +881,10 @@ export class SubHarnessRunner {
 				usage: createEmptyUsage(),
 			};
 			options.onEvent?.({ kind: "done", result: failed });
+			options.performance?.record(failed, Date.now() - started);
 			return failed;
 		}
-		return runWithFailover(
+		const result = await runWithFailover(
 			spec,
 			task.task,
 			{
@@ -873,7 +895,10 @@ export class SubHarnessRunner {
 				sessionPool: options.sessionPool ?? this.sessionPool,
 			},
 			handoff,
+			recovery,
 		);
+		options.performance?.record(result, Date.now() - started);
+		return result;
 	}
 
 	private async runParallel(
@@ -925,23 +950,22 @@ export class SubHarnessRunner {
 			const maxAttempts = 1 + Math.max(0, Math.floor(step.maxRetries ?? 0));
 			let attempt = 0;
 			let res: SubHarnessRunResult | undefined;
-			const phaseUsage = createEmptyUsage();
+			const recovery: Recovery = {};
 
 			while (attempt < maxAttempts) {
 				attempt += 1;
-				res = await this.runTask({ ...step, task }, options, handoff);
-				addUsage(phaseUsage, res.usage);
-				addUsage(totalUsage, res.usage);
-				if (res.kind === "completed" || res.kind === "aborted") {
+				res = await this.runTask({ ...step, task }, options, handoff, recovery);
+				recovery.priorUsage = res.usage;
+				if (res.kind !== "failed" || recovery.blocked || options.signal?.aborted) {
 					break;
 				}
 			}
 
 			if (!res) break;
+			addUsage(totalUsage, res.usage);
 			const finalPhaseResult: SubHarnessRunResult = {
 				...res,
 				attempts: attempt,
-				usage: phaseUsage,
 			};
 			results.push(finalPhaseResult);
 			if (finalPhaseResult.kind !== "completed") {

@@ -97,6 +97,30 @@
         "packages/super-harness/src/handoff.ts"
       ],
       "recordedAt": "2026-12-27T02:46:32.205Z"
+    },
+    {
+      "id": "9-compare-pi-and-lyra-in-paired-virtual-en",
+      "title": "Compare Pi and Lyra in paired virtual engineering trials",
+      "decision": "Use a separately confirmed, versioned ten-task suite. Run each arm in a fresh virtual workspace with the same model, tools and shared per-arm limits, including Lyra delegation. Grade independently and retain only bounded outcomes and metrics in separate project history.",
+      "rationale": "Prompt-only comparisons miss delegation costs; host execution risks project data. Keep standard evaluation and lessons independent of comparative trials.",
+      "expectedPain": "medium",
+      "files": [
+        "packages/super-harness/src/benchmark/runner.ts",
+        "packages/super-harness/src/benchmark/history.ts"
+      ],
+      "recordedAt": "2026-12-27T07:57:07.421Z"
+    },
+    {
+      "id": "10-separate-operational-telemetry-user-memo",
+      "title": "Separate operational telemetry, user memory and installed comparisons",
+      "decision": "Keep routing and model adaptation opt-in and scoped to the current session. Use user-confirmed, bounded project notes and keep operational outcomes distinct from correctness grades. Offer an installed CLI comparison separately from virtual trials. Use explicit isolated working copies for parallel changes; do not auto-merge.",
+      "rationale": "Completion and spend do not prove correctness. Separating permissions and evidence prevents stored project content, benchmarks or transient failures from silently changing policy or overwriting a working tree.",
+      "expectedPain": "medium",
+      "files": [
+        "packages/super-harness/src/extension.ts",
+        "packages/super-harness/src/runner.ts"
+      ],
+      "recordedAt": "2026-12-27T08:57:47.712Z"
     }
   ]
 }

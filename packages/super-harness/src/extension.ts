@@ -11,6 +11,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { appendAuditEntry } from "./audit.ts";
 import { formatBehaviorSpecForPrompt } from "./behavior-spec.ts";
+import { registerBenchmark } from "./benchmark/command.ts";
 import { CheckpointManager } from "./checkpoint.ts";
 import { CODING_PROMPT, CODING_SUITE, CODING_TASKS, gradeCodingAnswer } from "./coding-evaluation.ts";
 import { appendDecision, formatDecisionsForPrompt, loadDecisions } from "./decisions.ts";
@@ -32,9 +33,11 @@ import {
 import { formatFeatureMapForPrompt, loadFeatureMap } from "./feature-map.ts";
 import { evaluatePermissionGate, evaluateQualityGate } from "./guardrails.ts";
 import { LYRA_VERSION, renderLyraFooterLines, renderLyraHeaderLines } from "./header.ts";
+import { registerMemory } from "./memory.ts";
 import { loadOAuthProvidersFile, registerGenericOAuthProviders } from "./oauth-provider.ts";
-import { CODING_SUB_HARNESS } from "./presets.ts";
-import { HarnessRegistry, type HarnessRegistryOptions } from "./registry.ts";
+import { registerPerformance } from "./performance.ts";
+import { BUILTIN_SUB_HARNESSES, CODING_SUB_HARNESS } from "./presets.ts";
+import { formatCatalogForPrompt, HarnessRegistry, type HarnessRegistryOptions } from "./registry.ts";
 import { addUsage, createEmptyUsage, formatContextProfile, SubHarnessRunner } from "./runner.ts";
 import { formatToolLoadout } from "./schema.ts";
 import { redactSecrets } from "./secrets.ts";
@@ -64,6 +67,7 @@ import {
 	detectProjectVerification,
 	formatDetectedVerifyForPrompt,
 } from "./verify-detect.ts";
+import { isolateParallel, registerWorkspaces } from "./workspaces.ts";
 
 export const SUPER_HARNESS_SPEC_ENTRY = "super-harness:spec";
 export const SUPER_HARNESS_DELETED_ENTRY = "super-harness:deleted";
@@ -384,7 +388,7 @@ function stripBasePiBranding(basePrompt: string): string {
 
 function buildLyraSystemPrompt(
 	basePrompt: string | undefined,
-	registry: HarnessRegistry,
+	specs: readonly SubHarnessSpec[],
 	pinnedHarnessId: string | undefined,
 	features: readonly FeatureMapEntry[],
 	decisions: readonly DecisionEntry[],
@@ -423,7 +427,7 @@ function buildLyraSystemPrompt(
 	}
 
 	lines.push("### Registered Sub-Harnesses");
-	lines.push(registry.formatCatalogForPrompt());
+	lines.push(formatCatalogForPrompt(specs));
 
 	if (features.length > 0) {
 		lines.push("");
@@ -577,6 +581,9 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		let idleTick = 0;
 		let gitDirtyCount = 0;
 		const sessionUsage = createEmptyUsage();
+		const recall = registerMemory(pi);
+		const performance = registerPerformance(pi);
+		const workspaces = registerWorkspaces(pi);
 		let codingEvaluation: AbortController | undefined;
 		let requestUiRender: (() => void) | undefined;
 
@@ -891,7 +898,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			const detectedVerify = getDetectedVerify(ctx.cwd);
 			let systemPrompt = buildLyraSystemPrompt(
 				event.systemPrompt,
-				registry,
+				registry.list(),
 				pinnedHarnessId,
 				featureMap.features,
 				decisions.decisions,
@@ -907,6 +914,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					// Corrupt evaluation history must not block normal turns.
 				}
 			}
+			const memory = recall(ctx.cwd, event.prompt);
+			if (memory) systemPrompt += `\n\n${memory}`;
+			const guidance = pinnedHarnessId ? "" : performance.guidance(event.prompt);
+			if (guidance) systemPrompt += `\n\n${guidance}`;
 			return { systemPrompt };
 		});
 
@@ -1055,7 +1066,16 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				}
 
 				let outcome: InvokeHarnessOutcome;
-				if (requestMayMutateFiles(parsed.request)) {
+				if (workspaces() && parsed.request.kind === "parallel") {
+					const { tasks } = parsed.request;
+					if (tasks.length > 8 || tasks.some((task) => task.cwd !== undefined || task.sessionKey !== undefined)) {
+						throw new Error("Isolated batches allow up to eight tasks without cwd or sessionKey overrides.");
+					}
+					const paths = await isolateParallel(ctx.cwd, tasks.length);
+					workspaces.remember(paths, ctx);
+					signal?.throwIfAborted();
+					parsed.request.tasks = tasks.map((task, index) => ({ ...task, cwd: paths[index] }));
+				} else if (requestMayMutateFiles(parsed.request)) {
 					const label =
 						parsed.request.kind === "single"
 							? parsed.request.task.harnessId
@@ -1073,6 +1093,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				stepIndex = totalSteps > 1 ? 1 : undefined;
 				try {
 					outcome = await runner.execute(parsed.request, {
+						performance,
 						cwd: ctx.cwd,
 						agentDir: options.agentDir,
 						modelRuntime: options.modelRuntime,
@@ -1243,6 +1264,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						{
 							cwd: ctx.cwd,
 							agentDir: options.agentDir,
+							performance,
 							modelRuntime: options.modelRuntime,
 							modelRegistry: ctx.modelRegistry,
 							defaultModel: ctx.model,
@@ -1583,6 +1605,31 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			},
 		});
 
+		let benchmarkBusy = false;
+		const evaluationBusy = () => benchmarkBusy || codingEvaluation !== undefined;
+		const remainingBudget = () => Math.max(0, (sessionMaxCostUsd ?? Infinity) - sessionUsage.cost);
+
+		registerBenchmark(pi, {
+			routerPrompt: (base: string) =>
+				buildLyraSystemPrompt(
+					base,
+					BUILTIN_SUB_HARNESSES.toSorted((a, b) => a.id.localeCompare(b.id)),
+					undefined,
+					[],
+					[],
+					[],
+				),
+			busy: evaluationBusy,
+			setBusy: (value) => {
+				benchmarkBusy = value;
+			},
+			remaining: remainingBudget,
+			charge: (usage) => {
+				addUsage(sessionUsage, { ...usage, cost: usage.cost.total });
+				requestUiRender?.();
+			},
+		});
+
 		const evaluateCoding = async (
 			ctx: ExtensionContext,
 			model: NonNullable<ExtensionContext["model"]>,
@@ -1592,14 +1639,17 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				ctx.ui.notify("Coding evaluation requires interactive confirmation.", "warning");
 				return;
 			}
-			if (codingEvaluation) {
-				ctx.ui.notify("A coding evaluation is already in progress.", "warning");
+			if (evaluationBusy()) {
+				ctx.ui.notify(
+					benchmarkBusy ? "A benchmark is already in progress." : "A coding evaluation is already in progress.",
+					"warning",
+				);
 				return;
 			}
 			const maxTokens = 4096;
 			const withinBudget = () => {
 				if (sessionMaxCostUsd === undefined) return true;
-				const remaining = sessionMaxCostUsd - sessionUsage.cost;
+				const remaining = remainingBudget();
 				if (remaining <= 0) {
 					ctx.ui.notify("Session budget cap reached. Check /budget before evaluating.", "warning");
 					return false;

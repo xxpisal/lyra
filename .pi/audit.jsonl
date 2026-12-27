@@ -8,3 +8,8 @@
 {"timestamp":"2026-12-27T02:21:54.697Z","kind":"injection_flagged","harnessId":"reviewer","detail":"flag: ignore-instructions","toolName":"bash"}
 {"timestamp":"2026-12-27T02:31:06.160Z","kind":"tool_blocked","harnessId":"coding","detail":"Permission gate (workspace boundary) blocked write outside workspace: \"/tmp/pi-offline-pYtT7jpk\".","toolName":"write"}
 {"timestamp":"2026-12-27T02:59:34.451Z","kind":"secret_redacted","harnessId":"verify","detail":"env-secret","toolName":"bash"}
+{"timestamp":"2026-12-27T08:16:32.461Z","kind":"tool_blocked","harnessId":"coding","detail":"Permission gate (workspace boundary) blocked write outside workspace: \"/tmp/lyra-grader-edit.py\".","toolName":"write"}
+{"timestamp":"2026-12-27T08:20:06.952Z","kind":"tool_blocked","harnessId":"coding","detail":"Permission gate (workspace boundary) blocked write outside workspace: \"/tmp/lyra-bench-update.py\".","toolName":"write"}
+{"timestamp":"2026-12-27T08:59:38.908Z","kind":"tool_blocked","harnessId":"coding","detail":"Permission gate (workspace boundary) blocked write outside workspace: \"/tmp/lyra-recovery-edit.py\".","toolName":"write"}
+{"timestamp":"2026-12-27T09:02:55.006Z","kind":"tool_blocked","harnessId":"coding","detail":"Permission gate (workspace boundary) blocked write outside workspace: \"/tmp/lyra-recovery-edit.py\".","toolName":"write"}
+{"timestamp":"2026-12-27T09:03:39.881Z","kind":"tool_blocked","harnessId":"coding","detail":"Quality gate (maxNestingDepth) blocked deeply nested code in \"packages/super-harness/src/runner.ts\" (depth 11 > max 6). Flatten control flow with early returns or extract focused helpers.","toolName":"edit"}

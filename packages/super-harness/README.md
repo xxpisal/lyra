@@ -26,6 +26,37 @@ Or run directly as a Pi extension:
 
 See the [root README](../../README.md) for installation, commands, and configuration.
 
+## Project memory and session controls
+
+- `/memory add <fact>` saves a non-sensitive project fact, not an instruction. Use `/memory list`, `/memory forget <id>`, or `/memory clear`. Changes require confirmation. Lyra stores up to 32 facts (240 characters each) outside the checkout, keyed by working directory, and sends up to three topic matches to the model on ordinary turns.
+- `/performance` summarizes the last 128 sub-harness runs (outcomes, latency, tokens, cost, context and repeated reads) alongside the latest virtual benchmark. Completion does not imply correctness.
+- `/performance adaptive on|off` toggles routing advice for this session (default off). For routine, unpinned fast-tier tasks, Lyra may choose a compatible same-provider model after at least five comparable runs per model. The alternative must have completed every sampled run, averaged over 20% less time and cost no more.
+- `/workspaces on|off` toggles separate Git checkouts for parallel workers this session (default off). Each starts at the same detached `HEAD`, without ignored files or initialized submodules. Setup requires a clean checkout, including no untracked files, and a temporary directory outside the repo. Failure stops dispatch rather than using the source checkout. These are not security sandboxes. Use `/workspaces list` before leaving the session; merge changes and remove retained directories manually.
+
+**Recovery:** Rate limits, overload or exhausted quota can trigger a fallback model. `/providers` shows provider health and fallback order. Chain phases may retry failures up to `maxRetries` (default zero). Usage carries forward. To avoid repeating side effects, Lyra skips both failover and retries once a tool outside the read-only set starts. Policy blocks, cancellation and budget or turn limits also stop recovery. `/undo` restores the latest available Git checkpoint and can delete newly created untracked files.
+
+## Benchmarks
+
+**Both comparisons make paid provider calls after interactive confirmation.** Each runs 10 fixed tasks per side with the selected provider, model and thinking level. `/benchmark cancel` stops further work, not charges already incurred.
+
+### Virtual replay
+
+`/benchmark compare` compares a Pi-style baseline with a restricted Lyra replay (router prompt, guardrails and built-in specialists), **not stock installations**. The provider receives benchmark prompts and virtual tool results, not your project files or session history.
+
+Check `/budget` first. Each side gets 12 requests, 50,000 tokens and 120 seconds per task, including delegates (240 requests total). Usage counts toward session spending. The budget is checked before each request; the last response can exceed the budget or token threshold.
+
+`/benchmark`, `/benchmark report` and `/benchmark history` are offline. `.pi/benchmarks.json` keeps up to 30 complete replays with outcomes, regressions, usage, cost and timing, not prompts, files or transcripts. Reports compare matching runs; suggestions do not apply changes.
+
+### Installed CLIs
+
+`/benchmark installed` runs the actual `pi` and `lyra` CLIs in 20 fresh containers (120 seconds each). Supply the following before starting Lyra:
+
+- **Runtime:** `docker` on `PATH` and a trusted local Linux Docker daemon on the default socket. The driver uses an empty Docker config, not your configured context or proxy settings.
+- **Image:** Set `LYRA_BENCH_IMAGE` to a local image ID (`sha256:` plus 64 lowercase hex digits), not a tag. No pulls. Include `node`, `pi` and `lyra` on `PATH`, no credentials or `VOLUME` declarations. Both CLIs must work as UID/GID `10001:10001` with a read-only root and fresh, non-executable temporary mounts at `/workspace`, `/tmp` and `HOME` (`/home/trial`). Configure provider routing outside `HOME`; no host credentials are passed.
+- **Network and spending:** Set `LYRA_BENCH_NETWORK` to a dedicated, named internal Docker network. Expose only a trusted provider proxy that accepts credential-free requests from the CLIs and **enforces external spending limits**. Docker's internal flag alone does not block peers or host services. The driver checks the flag, not proxy isolation or billing controls.
+
+Installed mode refuses a finite session budget. Replay request and token limits do not apply; usage and cost are unknown and excluded from session accounting. Only the original fixture files are graded. Passes, regressions and container time (excluding grading) are displayed but not saved to replay history.
+
 ## Build & Test
 
 ```bash
