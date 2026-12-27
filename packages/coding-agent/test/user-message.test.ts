@@ -9,19 +9,20 @@ const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 const BG_RESET = "\x1b[49m";
 
 describe("UserMessageComponent", () => {
-	test("keeps user message height stable while moving closing OSC markers off line end", () => {
+	test("renders a full-width shaded prompt band with a chevron and clock", () => {
 		initTheme("dark");
 
-		const component = new UserMessageComponent("hello");
-		const lines = component.render(20);
+		const component = new UserMessageComponent("hello", undefined, 1, [], undefined, "2026-12-27T17:52:00.000Z");
+		const lines = component.render(40);
+		const plain = stripAnsi(lines.join("\n"));
 
-		expect(lines).toHaveLength(3);
+		expect(lines.length).toBeGreaterThanOrEqual(1);
 		expect(lines[0]).toContain(OSC133_ZONE_START);
-		expect(lines[0].endsWith(BG_RESET)).toBe(true);
-		expect(lines[0]).not.toContain(OSC133_ZONE_END);
-		expect(lines[1]).toContain("hello");
-		expect(lines[2].startsWith(OSC133_ZONE_END + OSC133_ZONE_FINAL)).toBe(true);
-		expect(lines[2].endsWith(BG_RESET)).toBe(true);
+		expect(lines[0]).toContain(BG_RESET);
+		expect(plain).toContain("›");
+		expect(plain).toContain("hello");
+		expect(plain).toMatch(/\d{2}:\d{2} (AM|PM)/);
+		expect(lines[lines.length - 1]).toContain(OSC133_ZONE_END + OSC133_ZONE_FINAL);
 	});
 
 	// #9549: container output is reused across frames, so markers must not be added to it in place.
@@ -34,7 +35,7 @@ describe("UserMessageComponent", () => {
 
 		expect(second).toBe(first);
 		expect(second[0]!.split(OSC133_ZONE_START)).toHaveLength(2);
-		expect(second[2]!.split(OSC133_ZONE_END)).toHaveLength(2);
+		expect(second[second.length - 1]!.split(OSC133_ZONE_END)).toHaveLength(2);
 	});
 
 	test("chains Markdown transformers with user message context", () => {

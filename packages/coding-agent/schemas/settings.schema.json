@@ -214,7 +214,7 @@
     },
     "hideThinkingBlock": {
       "type": "boolean",
-      "default": false
+      "default": true
     },
     "externalEditor": {
       "type": "string",

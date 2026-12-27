@@ -114,7 +114,8 @@ const TOKEN_FAMILIES: Record<ThemeToken, FamilyName> = {
 	error: "red",
 	toolDiffRemoved: "red",
 	warning: "yellow",
-	mdHeading: "yellow",
+	mdHeading: "green",
+	mdHeadingSub: "blue",
 	syntaxFunction: "yellow",
 	syntaxString: "orange",
 
@@ -307,7 +308,7 @@ const RULES: Rule[] = [
 	},
 	{ token: "toolOutput", on: ["background", ...TOOL_PANELS], level: "readable" },
 	...each(
-		["mdHeading", "mdLink", "mdLinkUrl", "mdCode", "mdQuote", "mdCodeBlockBorder", "mdListBullet"],
+		["mdHeading", "mdHeadingSub", "mdLink", "mdLinkUrl", "mdCode", "mdQuote", "mdCodeBlockBorder", "mdListBullet"],
 		["background", ...MESSAGE_PANELS],
 		"readable",
 	),

@@ -114,7 +114,7 @@ describe("ProviderHealthTracker & failover", () => {
 		expect(summary).toContain("prov-b: ok");
 	});
 
-	it("renders fallback indicator in B3 footer when usingFallback is true", () => {
+	it("keeps the shortcut footer free of model chrome when usingFallback is true", () => {
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,
@@ -127,7 +127,8 @@ describe("ProviderHealthTracker & failover", () => {
 			modelId: "gpt-5.4",
 			usingFallback: true,
 		}).replace(/\x1b\[[0-9;]*m/g, "");
-		expect(line).toContain("[gpt-5.4 ↻]");
+		expect(line).toContain("cancel");
+		expect(line).not.toContain("gpt-5.4");
 	});
 });
 

@@ -759,12 +759,15 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					requestUiRender = () => tui.requestRender();
 					return {
 						render(width: number): string[] {
+							const context = ctx.getContextUsage();
 							return renderLyraHeaderLines(theme, width, {
 								harnessCount: registry.list().length,
 								pinnedHarnessId,
 								activeHarnessLabel,
 								usage: sessionUsage,
 								cwd: ctx.cwd,
+								contextTokens: context?.tokens ?? null,
+								contextWindow: context?.contextWindow ?? ctx.model?.contextWindow,
 							});
 						},
 						invalidate() {},

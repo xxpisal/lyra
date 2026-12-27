@@ -1066,6 +1066,7 @@ export function getLanguageFromPath(filePath: string): string | undefined {
 export function getMarkdownTheme(): MarkdownTheme {
 	return {
 		heading: (text: string) => theme.fg("mdHeading", text),
+		headingSub: (text: string) => theme.fg("mdHeadingSub", text),
 		link: (text: string) => theme.fg("mdLink", text),
 		linkUrl: (text: string) => theme.fg("mdLinkUrl", text),
 		code: (text: string) => theme.fg("mdCode", text),

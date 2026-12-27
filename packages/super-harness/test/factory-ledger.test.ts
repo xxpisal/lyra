@@ -12,7 +12,13 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSuperHarnessExtension } from "../src/extension.ts";
-import { appendFactoryLedger, monthlyFactoryCapMessage, readFactoryLedger, sumFactoryMonth } from "../src/ledger.ts";
+import {
+	appendFactoryLedger,
+	formatFactoryMonthReadout,
+	monthlyFactoryCapMessage,
+	readFactoryLedger,
+	sumFactoryMonth,
+} from "../src/ledger.ts";
 import { HarnessRegistry } from "../src/registry.ts";
 
 describe("factory monthly ledger", () => {
@@ -94,6 +100,24 @@ describe("factory monthly ledger", () => {
 		);
 		vi.stubEnv("LYRA_MONTHLY_MAX_TOKENS", "50");
 		expect(monthlyFactoryCapMessage()).toMatch(/Monthly token cap reached/);
+	});
+
+	it("formats calendar-month spend for the status strip", () => {
+		appendFactoryLedger(
+			{
+				timestamp: new Date().toISOString(),
+				task: "chrome",
+				branch: "main",
+				inputTokens: 100,
+				outputTokens: 50,
+				costUsd: 12.4,
+				durationMs: 10,
+				status: "pass",
+			},
+			ledgerPath,
+		);
+		vi.stubEnv("LYRA_MONTHLY_BUDGET_USD", "50");
+		expect(formatFactoryMonthReadout(new Date(), ledgerPath)).toBe("$12.40/$50");
 	});
 
 	it("rolls monthly totals over on a new calendar month", () => {

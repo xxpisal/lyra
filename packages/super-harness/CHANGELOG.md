@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Interactive header is a one-line status strip with cwd, context tokens, and calendar-month factory ledger spend. The footer is a quiet shortcut bar.
+
 ### Added
 
 - Headless `lyra factory "<task>"` and print-mode `/factory` wait for the workflow, then exit `0` only when verification passes.

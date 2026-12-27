@@ -203,6 +203,10 @@
           "$ref": "#/$defs/ColorValue",
           "description": "Markdown heading text"
         },
+        "mdHeadingSub": {
+          "$ref": "#/$defs/ColorValue",
+          "description": "Markdown subheading text (falls back to mdHeading when omitted)"
+        },
         "mdLink": {
           "$ref": "#/$defs/ColorValue",
           "description": "Markdown link text"

@@ -78,6 +78,30 @@ export function sumFactoryMonth(entries: readonly FactoryLedgerEntry[], now = ne
 	return { costUsd, tokens };
 }
 
+function formatCompactCount(count: number): string {
+	if (count < 1000) return String(count);
+	if (count < 10000) return `${(count / 1000).toFixed(1)}K`;
+	if (count < 1_000_000) return `${Math.round(count / 1000)}K`;
+	return `${(count / 1_000_000).toFixed(1)}M`;
+}
+
+/** Compact calendar-month spend for the TUI status strip. Empty ledger and no caps return undefined. */
+export function formatFactoryMonthReadout(now = new Date(), path = factoryLedgerPath()): string | undefined {
+	const totals = sumFactoryMonth(readFactoryLedger(path), now);
+	const budget = Number(process.env.LYRA_MONTHLY_BUDGET_USD);
+	const maxTokens = Number(process.env.LYRA_MONTHLY_MAX_TOKENS);
+	const hasBudget = Number.isFinite(budget) && budget > 0;
+	const hasTokenCap = Number.isFinite(maxTokens) && maxTokens > 0;
+	if (totals.costUsd <= 0 && totals.tokens <= 0 && !hasBudget && !hasTokenCap) return undefined;
+
+	const parts: string[] = [];
+	if (hasTokenCap) parts.push(`${formatCompactCount(totals.tokens)} / ${formatCompactCount(maxTokens)}`);
+	if (hasBudget)
+		parts.push(`$${totals.costUsd.toFixed(2)}/$${budget % 1 === 0 ? budget.toFixed(0) : budget.toFixed(2)}`);
+	else if (totals.costUsd > 0) parts.push(`$${totals.costUsd.toFixed(2)}`);
+	return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
 export function monthlyFactoryCapMessage(now = new Date(), path = factoryLedgerPath()): string | undefined {
 	const totals = sumFactoryMonth(readFactoryLedger(path), now);
 	const budget = Number(process.env.LYRA_MONTHLY_BUDGET_USD);
