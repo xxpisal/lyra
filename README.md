@@ -252,11 +252,13 @@ Headless factory:
 
 ```bash
 lyra factory "add rate limiting to the login endpoint"
+lyra factory --issue 12
+lyra factory --issue 12 --dry-run
 # or:
 lyra --mode json -p "/factory add rate limiting to the login endpoint"
 ```
 
-Headless runs exit `0` only when verification passes. A failed check, error, budget stop, token cap, or exhausted fix-round cap exits non-zero.
+Headless runs exit `0` only when verification passes. After the agent loop, Lyra runs the detected project checks in the shell and trusts those exit codes (`--no-verify-gate` skips that step). A failed check, error, budget stop, token cap, monthly cap (`LYRA_MONTHLY_BUDGET_USD`, `LYRA_MONTHLY_MAX_TOKENS`), or exhausted fix-round cap exits non-zero.
 
 ### Router Tools
 

@@ -1,8 +1,11 @@
 #!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import { main } from "@earendil-works/pi-coding-agent";
 import { createSuperHarnessExtension } from "./extension.ts";
-import { rewriteFactoryCliArgs } from "./factory.ts";
+import { isVerifyGateDisabled, rewriteFactoryCliArgs } from "./factory.ts";
+import { parseFactoryIssueArgs, runFactoryIssuePr } from "./factory-pr.ts";
 import { LYRA_VERSION } from "./header.ts";
+import { monthlyFactoryCapMessage } from "./ledger.ts";
 import { runLyraUpdate } from "./update.ts";
 
 const TOOL_OVERRIDE_FLAGS = new Set(["--tools", "-t", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"]);
@@ -21,6 +24,47 @@ if (rawArgs[0] === "update" || rawArgs[0] === "upgrade") {
 		process.exit(1);
 	}
 	process.exit(0);
+}
+
+if (rawArgs.includes("factory") && rawArgs.some((arg) => arg === "--issue" || arg.startsWith("--issue="))) {
+	const issueRequest = parseFactoryIssueArgs(rawArgs);
+	if (!issueRequest) {
+		console.error("Usage: lyra factory --issue <number> [--dry-run] [--no-verify-gate]");
+		process.exit(1);
+	}
+	if (issueRequest.noVerifyGate) process.env.LYRA_NO_VERIFY_GATE = "1";
+	const cap = monthlyFactoryCapMessage();
+	if (cap) {
+		console.error(cap);
+		process.exit(1);
+	}
+	const code = runFactoryIssuePr({
+		issue: issueRequest.issue,
+		dryRun: issueRequest.dryRun,
+		cwd: process.cwd(),
+		runFactory: (task) => {
+			const childArgs = [
+				...process.execArgv,
+				process.argv[1],
+				...issueRequest.passthrough,
+				...(isVerifyGateDisabled() ? ["--no-verify-gate"] : []),
+				"factory",
+				task,
+			];
+			const child = spawnSync(process.execPath, childArgs, {
+				cwd: process.cwd(),
+				stdio: "inherit",
+				env: { ...process.env, LYRA_FACTORY_ISSUE: String(issueRequest.issue) },
+			});
+			return child.status ?? 1;
+		},
+	});
+	process.exit(code);
+}
+
+if (rawArgs.includes("--no-verify-gate")) {
+	process.env.LYRA_NO_VERIFY_GATE = "1";
+	rawArgs = rawArgs.filter((arg) => arg !== "--no-verify-gate");
 }
 
 const rewrittenFactoryArgs = rewriteFactoryCliArgs(rawArgs);
