@@ -17,6 +17,13 @@ export interface ContainerConfig {
 	thinking: string;
 }
 
+export type ContainerResult =
+	| { kind: "ok"; files: Record<string, string> }
+	| { kind: "invalid"; reason: "invalid file" | "oversized file" };
+
+/** Raised when a failed or cancelled trial container could not be confirmed removed. */
+export class ContainerCleanupError extends Error {}
+
 const fileLimit = 4096;
 
 /** Return untrusted text only. Neither fixture code nor CLI output is evaluated by the driver. */
@@ -25,7 +32,7 @@ export async function runContainer(
 	arm: Arm,
 	task: BenchmarkTask,
 	signal: AbortSignal,
-): Promise<Record<string, string>> {
+): Promise<ContainerResult> {
 	signal.throwIfAborted();
 	if (!/^sha256:[a-f0-9]{64}$/.test(image) || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(network)) {
 		throw new Error("Expected a local sha256 image ID and a named internal Docker network");
@@ -56,11 +63,32 @@ export async function runContainer(
 			return readFiles(output, names);
 		} catch (error) {
 			// Killing the attached Docker client does not necessarily stop the container.
-			await docker(directory, ["rm", "--force", name], AbortSignal.timeout(5000)).catch(() => {});
+			await ensureRemoved(directory, name);
 			throw error;
 		}
 	} finally {
 		await rm(directory, { recursive: true, force: true });
+	}
+}
+
+async function ensureRemoved(directory: string, name: string): Promise<void> {
+	try {
+		await docker(directory, ["rm", "--force", name], AbortSignal.timeout(5000));
+		return;
+	} catch {
+		try {
+			const remaining = await docker(
+				directory,
+				["ps", "-a", "--filter", `name=^/${name}$`, "--format", "{{.ID}}"],
+				AbortSignal.timeout(5000),
+			);
+			if (!remaining.trim()) return;
+		} catch {
+			// Fall through to surface unverified cleanup.
+		}
+		throw new ContainerCleanupError(
+			`Failed to verify removal of container ${name}; it may still be running. Run: docker rm --force ${name}`,
+		);
 	}
 }
 
@@ -112,26 +140,45 @@ const cli = spawnSync(arm, ['--mode', 'text', '-p', '--no-session', '--provider'
   '--model', model, '--thinking', thinking, prompt], { stdio: 'ignore', timeout: 120000, killSignal: 'SIGKILL' });
 if (cli.status !== 0) process.exit(1);
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+let invalid = '';
 for (const name of Object.keys(files)) {
-  const fd = fs.openSync(name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-  const stat = fs.fstatSync(fd);
-  if (!stat.isFile() || stat.size > ${fileLimit * 4}) process.exit(1);
-  const data = Buffer.alloc(stat.size);
-  if (fs.readSync(fd, data) !== data.length) process.exit(1);
-  fs.closeSync(fd);
-  files[name] = new TextDecoder('utf-8', { fatal: true }).decode(data);
-  if (files[name].length > ${fileLimit}) process.exit(1);
+  let fd;
+  try {
+    fd = fs.openSync(name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > ${fileLimit * 4}) { invalid = 'oversized file'; break; }
+    const data = Buffer.alloc(stat.size);
+    if (fs.readSync(fd, data) !== data.length) { invalid = 'invalid file'; break; }
+    files[name] = new TextDecoder('utf-8', { fatal: true }).decode(data);
+    if (files[name].length > ${fileLimit}) { invalid = 'oversized file'; break; }
+  } catch {
+    invalid = 'invalid file';
+    break;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
 }
-process.stdout.write(JSON.stringify(files));`;
+process.stdout.write(JSON.stringify(invalid ? { kind: 'invalid', reason: invalid } : { kind: 'ok', files }));`;
 
-function readFiles(output: string, names: string[]): Record<string, string> {
+function readFiles(output: string, names: string[]): ContainerResult {
 	const invalid = new Error("Invalid benchmark container output");
-	let files: unknown;
+	let parsed: unknown;
 	try {
-		files = JSON.parse(output);
+		parsed = JSON.parse(output);
 	} catch {
 		throw invalid;
 	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.keys(parsed).length !== 2) {
+		throw invalid;
+	}
+	const kind: unknown = Object.getOwnPropertyDescriptor(parsed, "kind")?.value;
+	if (kind === "invalid") {
+		const reason: unknown = Object.getOwnPropertyDescriptor(parsed, "reason")?.value;
+		if (reason !== "invalid file" && reason !== "oversized file") throw invalid;
+		return { kind: "invalid", reason };
+	}
+	if (kind !== "ok") throw invalid;
+	const files: unknown = Object.getOwnPropertyDescriptor(parsed, "files")?.value;
 	if (!files || typeof files !== "object" || Array.isArray(files) || Object.keys(files).length !== names.length)
 		throw invalid;
 	const result: [string, string][] = [];
@@ -140,7 +187,7 @@ function readFiles(output: string, names: string[]): Record<string, string> {
 		if (typeof text !== "string" || text.length > fileLimit) throw invalid;
 		result.push([name, text]);
 	}
-	return Object.fromEntries(result);
+	return { kind: "ok", files: Object.fromEntries(result) };
 }
 
 function docker(directory: string, args: string[], signal: AbortSignal, input?: string): Promise<string> {

@@ -859,13 +859,19 @@ export class SubHarnessRunner {
 		}
 	}
 
-	private async runTask(
+	private async runTask(task: SubHarnessTask, options: RunSubHarnessOptions): Promise<SubHarnessRunResult> {
+		const started = Date.now();
+		const result = await this.executeTask(task, options);
+		options.performance?.record(result, Date.now() - started);
+		return result;
+	}
+
+	private async executeTask(
 		task: SubHarnessTask,
 		options: RunSubHarnessOptions,
 		handoff?: PhaseHandoff,
 		recovery: Recovery = {},
 	): Promise<SubHarnessRunResult> {
-		const started = Date.now();
 		const spec = this.registry.get(task.harnessId);
 		if (!spec) {
 			recovery.blocked = true;
@@ -881,10 +887,9 @@ export class SubHarnessRunner {
 				usage: createEmptyUsage(),
 			};
 			options.onEvent?.({ kind: "done", result: failed });
-			options.performance?.record(failed, Date.now() - started);
 			return failed;
 		}
-		const result = await runWithFailover(
+		return runWithFailover(
 			spec,
 			task.task,
 			{
@@ -897,8 +902,6 @@ export class SubHarnessRunner {
 			handoff,
 			recovery,
 		);
-		options.performance?.record(result, Date.now() - started);
-		return result;
 	}
 
 	private async runParallel(
@@ -947,6 +950,7 @@ export class SubHarnessRunner {
 			);
 			const handoff: PhaseHandoff = { previous: includesPreviousNote ? previousSources : undefined };
 
+			const phaseStarted = Date.now();
 			const maxAttempts = 1 + Math.max(0, Math.floor(step.maxRetries ?? 0));
 			let attempt = 0;
 			let res: SubHarnessRunResult | undefined;
@@ -954,7 +958,7 @@ export class SubHarnessRunner {
 
 			while (attempt < maxAttempts) {
 				attempt += 1;
-				res = await this.runTask({ ...step, task }, options, handoff, recovery);
+				res = await this.executeTask({ ...step, task }, options, handoff, recovery);
 				recovery.priorUsage = res.usage;
 				if (res.kind !== "failed" || recovery.blocked || options.signal?.aborted) {
 					break;
@@ -967,6 +971,7 @@ export class SubHarnessRunner {
 				...res,
 				attempts: attempt,
 			};
+			options.performance?.record(finalPhaseResult, Date.now() - phaseStarted);
 			results.push(finalPhaseResult);
 			if (finalPhaseResult.kind !== "completed") {
 				break;

@@ -31,7 +31,7 @@ export async function compareInstalled(
 		[
 			`${tasks.length} paired tasks, ${tasks.length * 2} Docker runs using ${label}.`,
 			`Confirm ${image} has both installed CLIs and no embedded credentials. No host credentials are passed.`,
-			`Confirm ${network} is internal and provides a credential-free provider proxy with EXTERNAL billing limits.`,
+			`Confirm ${network} is a dedicated internal Docker network exposing only a credential-free provider proxy with EXTERNAL billing limits (no unrelated peers or host services).`,
 			"Usage and cost unknown. No session accounting or replay history. /benchmark cancel stops further runs, not existing charges.",
 		].join("\n"),
 		{ signal },
@@ -49,21 +49,25 @@ export async function compareInstalled(
 		for (const arm of order) {
 			signal.throwIfAborted();
 			const start = performance.now();
-			const files = await runContainer(config, arm, task, signal);
+			const outcome = await runContainer(config, arm, task, signal);
 			const elapsed = performance.now() - start;
 			signal.throwIfAborted();
+			const total = totals[arm];
+			total.elapsed += elapsed;
+			if (outcome.kind === "invalid") {
+				pair[arm] = `failed (${outcome.reason}), ${Math.round(elapsed)} ms`;
+				continue;
+			}
 			const workspace = createWorkspace(task);
 			const write = workspace.tools.find((tool) => tool.name === "write")!;
 			// Fixture tools use no agent services; never expose the live session to grading.
 			const toolContext = {} as Parameters<typeof write.execute>[4];
-			for (const [path, content] of Object.entries(files)) {
+			for (const [path, content] of Object.entries(outcome.files)) {
 				await write.execute("installed", { path, content }, signal, undefined, toolContext);
 			}
 			const { passed, regression } = await workspace.grade(signal);
-			const total = totals[arm];
 			if (passed) total.passed++;
 			if (regression) total.regressions++;
-			total.elapsed += elapsed;
 			pair[arm] = `${passed ? "passed" : "failed"}${regression ? " (regression)" : ""}, ${Math.round(elapsed)} ms`;
 		}
 		rows.push(`${task.id} | ${pair.pi} | ${pair.lyra}`);

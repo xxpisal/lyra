@@ -2,11 +2,14 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { registerBenchmark } from "../src/benchmark/command.ts";
-import { runContainer } from "../src/benchmark/container.ts";
+import { ContainerCleanupError, runContainer } from "../src/benchmark/container.ts";
 import { loadHistory, saveRun } from "../src/benchmark/history.ts";
 import { tasks } from "../src/benchmark/tasks.ts";
 
-vi.mock("../src/benchmark/container.ts", () => ({ runContainer: vi.fn() }));
+vi.mock("../src/benchmark/container.ts", async (importOriginal) => ({
+	...(await importOriginal<Record<string, unknown>>()),
+	runContainer: vi.fn(),
+}));
 vi.mock("../src/benchmark/history.ts", () => ({ loadHistory: vi.fn(), saveRun: vi.fn() }));
 
 const image = `sha256:${"a".repeat(64)}`;
@@ -38,7 +41,7 @@ describe("/benchmark installed", () => {
 	beforeEach(() => {
 		vi.stubEnv("LYRA_BENCH_IMAGE", image);
 		vi.stubEnv("LYRA_BENCH_NETWORK", network);
-		container.mockReset().mockImplementation(async (_, __, task) => task.files);
+		container.mockReset().mockImplementation(async (_, __, task) => ({ kind: "ok", files: task.files }));
 	});
 
 	it("requires interactive approval, an uncapped session and a pinned image on a named network", async () => {
@@ -59,7 +62,9 @@ describe("/benchmark installed", () => {
 		await run();
 		expect(ui.confirm).toHaveBeenCalledWith(
 			expect.stringContaining("installed"),
-			expect.stringContaining("EXTERNAL billing limits"),
+			expect.stringMatching(
+				/dedicated internal Docker network.*EXTERNAL billing limits.*no unrelated peers or host services/,
+			),
 			expect.anything(),
 		);
 		expect(container).not.toHaveBeenCalled();
@@ -68,7 +73,7 @@ describe("/benchmark installed", () => {
 
 	it("alternates ten pairs with only the selected settings and grades fresh workspaces outside replay history", async () => {
 		const { run, hooks, ui } = fixture();
-		container.mockResolvedValueOnce({ "coverage.js": "function covered() { return -1; }" });
+		container.mockResolvedValueOnce({ kind: "ok", files: { "coverage.js": "function covered() { return -1; }" } });
 		await run();
 		expect(container).toHaveBeenCalledTimes(20);
 		for (const [i, [config, arm, task]] of container.mock.calls.entries()) {
@@ -91,7 +96,7 @@ describe("/benchmark installed", () => {
 		container.mockImplementationOnce(async (_, __, task, signal) => {
 			started.resolve(signal);
 			await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
-			return task.files;
+			return { kind: "ok", files: task.files };
 		});
 		const pending = run();
 		const signal = await started.promise;
@@ -102,6 +107,38 @@ describe("/benchmark installed", () => {
 		await pending;
 		expect(signal.aborted).toBe(true);
 		expect(container).toHaveBeenCalledTimes(1);
+		expect(hooks.busy()).toBe(false);
+	});
+
+	it("fails only the affected trial on invalid trial output without aborting the comparison", async () => {
+		const { run, ui } = fixture();
+		container.mockResolvedValueOnce({ kind: "invalid", reason: "invalid file" });
+		await run();
+		expect(container).toHaveBeenCalledTimes(20);
+		expect(ui.notify).toHaveBeenCalledWith(
+			expect.stringMatching(/bug-fix-coverage \| failed \(invalid file\), \d+ ms \| failed, \d+ ms/),
+			"info",
+		);
+	});
+
+	it("surfaces cleanup failures even during cancellation", async () => {
+		const { run, hooks, ui } = fixture();
+		const started = Promise.withResolvers<void>();
+		container.mockImplementationOnce(async (_, __, ___, signal) => {
+			started.resolve();
+			await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+			throw new ContainerCleanupError("Failed to verify removal of container benchmark-123");
+		});
+		const pending = run();
+		await started.promise;
+		await run("cancel");
+		await pending;
+		expect(ui.notify).toHaveBeenCalledWith(
+			expect.stringContaining(
+				"Benchmark cancelled, but cleanup failed: Failed to verify removal of container benchmark-123",
+			),
+			"error",
+		);
 		expect(hooks.busy()).toBe(false);
 	});
 

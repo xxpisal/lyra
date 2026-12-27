@@ -914,10 +914,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					// Corrupt evaluation history must not block normal turns.
 				}
 			}
-			const memory = recall(ctx.cwd, event.prompt);
-			if (memory) systemPrompt += `\n\n${memory}`;
-			const guidance = pinnedHarnessId ? "" : performance.guidance(event.prompt);
-			if (guidance) systemPrompt += `\n\n${guidance}`;
+			if (event.messageType === "user") {
+				const memory = recall(ctx.cwd, event.prompt);
+				if (memory) systemPrompt += `\n\n${memory}`;
+				const guidance = pinnedHarnessId ? "" : performance.guidance(event.prompt);
+				if (guidance) systemPrompt += `\n\n${guidance}`;
+			}
 			return { systemPrompt };
 		});
 

@@ -1,6 +1,7 @@
 // Keep offline benchmark reports separate from the confirmed, paid comparison.
 import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { ContainerCleanupError } from "./container.ts";
 import { loadHistory, saveRun } from "./history.ts";
 import { compareInstalled } from "./installed.ts";
 import { formatHistory, formatReport } from "./report.ts";
@@ -118,9 +119,14 @@ export function registerBenchmark(pi: ExtensionAPI, hooks: BenchmarkHooks): void
 			ctx.ui.notify(`${scope}\n${formatReport(run, [...history, run])}`, "info");
 		} catch (error) {
 			const failure = error instanceof Error ? error.message : "Benchmark failed.";
-			const reason = signal.aborted ? "Benchmark cancelled." : failure;
+			const cleanup = error instanceof ContainerCleanupError;
+			const reason = signal.aborted
+				? cleanup
+					? `Benchmark cancelled, but cleanup failed: ${failure}`
+					: "Benchmark cancelled."
+				: failure;
 			const billing = mode === "installed" ? "Installed CLI cost unknown." : `Reported cost: $${cost.toFixed(6)}.`;
-			ctx.ui.notify(`${reason} ${billing}`, signal.aborted ? "warning" : "error");
+			ctx.ui.notify(`${reason} ${billing}`, signal.aborted && !cleanup ? "warning" : "error");
 		} finally {
 			active = undefined;
 			hooks.setBusy(false);

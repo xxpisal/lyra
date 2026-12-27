@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ContainerConfig, runContainer } from "../src/benchmark/container.ts";
+import { ContainerCleanupError, type ContainerConfig, runContainer } from "../src/benchmark/container.ts";
 
 const config: ContainerConfig = {
 	image: `sha256:${"a".repeat(64)}`,
@@ -45,7 +45,7 @@ afterEach(async () => {
 	await rm(root, { recursive: true, force: true });
 });
 
-async function fakeDocker(run: string, inspect = `proxy-only true ${networkId}`) {
+async function fakeDocker(run: string, inspect = `proxy-only true ${networkId}`, extra = "") {
 	await writeFile(
 		join(root, "docker"),
 		`#!${process.execPath}
@@ -54,6 +54,7 @@ const args = process.argv.slice(2);
 if (process.env.PROVIDER_TOKEN || !process.env.DOCKER_CONFIG) process.exit(2);
 fs.appendFileSync(__dirname + '/calls', JSON.stringify(args) + '\\n');
 if (args[0] === 'network') console.log(${JSON.stringify(inspect)});
+${extra}
 if (args[0] === 'run') {
 ${run}
 }`,
@@ -77,7 +78,10 @@ const child = require('node:child_process').spawnSync(process.execPath, args.sli
 });
 process.exit(child.status ?? 1);`);
 		for (const arm of ["pi", "lyra"] as const) {
-			await expect(runContainer(config, arm, task, controller.signal)).resolves.toEqual({ "a.js": "changed" });
+			await expect(runContainer(config, arm, task, controller.signal)).resolves.toEqual({
+				kind: "ok",
+				files: { "a.js": "changed" },
+			});
 		}
 		const [inspect, first, , second] = await calls();
 		expect(inspect).toEqual(["network", "inspect", "--format", "{{.Name}} {{.Internal}} {{.Id}}", config.network]);
@@ -153,6 +157,32 @@ process.exit(child.status ?? 1);`);
 		await expect(runContainer(config, "pi", task, controller.signal)).rejects.toThrow();
 	});
 
+	it("reports deleted or oversized fixture files as invalid trial output instead of throwing", async () => {
+		const bootstrapRunner = `
+const cwd = fs.mkdtempSync(__dirname + '/trial-');
+const child = require('node:child_process').spawnSync(process.execPath, args.slice(args.indexOf('-e')), {
+  cwd, input: fs.readFileSync(0), stdio: ['pipe', 'inherit', 'inherit']
+});
+process.exit(child.status ?? 1);`;
+		await fakeDocker(bootstrapRunner);
+		await writeFile(join(root, "pi"), `#!${process.execPath}\nrequire('node:fs').unlinkSync('a.js');`, {
+			mode: 0o700,
+		});
+		await expect(runContainer(config, "pi", task, controller.signal)).resolves.toEqual({
+			kind: "invalid",
+			reason: "invalid file",
+		});
+		await writeFile(
+			join(root, "lyra"),
+			`#!${process.execPath}\nrequire('node:fs').writeFileSync('a.js', 'x'.repeat(4097));`,
+			{ mode: 0o700 },
+		);
+		await expect(runContainer(config, "lyra", task, controller.signal)).resolves.toEqual({
+			kind: "invalid",
+			reason: "oversized file",
+		});
+	});
+
 	it.each(["cancel", "timeout"])(
 		"kills the attached client and removes only its own container on %s",
 		async (reason) => {
@@ -167,4 +197,25 @@ process.exit(child.status ?? 1);`);
 			expect(cleanup).toEqual(["rm", "--force", run[run.indexOf("--name") + 1]]);
 		},
 	);
+
+	it("surfaces ContainerCleanupError when forced removal fails and container presence cannot be cleared", async () => {
+		await fakeDocker(
+			"setInterval(() => {}, 1000)",
+			`proxy-only true ${networkId}`,
+			`if (args[0] === 'rm') process.exit(1);\nif (args[0] === 'ps') console.log('still-running-id');`,
+		);
+		const result = runContainer(config, "lyra", task, controller.signal);
+		await vi.waitFor(async () => expect(await calls()).toHaveLength(2));
+		controller.abort(new Error("cancel"));
+		await expect(result).rejects.toBeInstanceOf(ContainerCleanupError);
+	});
+
+	it("rethrows the original error when rm fails because the container is already gone", async () => {
+		await fakeDocker(
+			"process.exit(1)",
+			`proxy-only true ${networkId}`,
+			`if (args[0] === 'rm') process.exit(1);\nif (args[0] === 'ps') console.log('');`,
+		);
+		await expect(runContainer(config, "pi", task, controller.signal)).rejects.toThrow("Docker run failed");
+	});
 });

@@ -5,7 +5,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderHealthTracker } from "../src/failover.ts";
-import type { Performance } from "../src/performance.ts";
+import { type Performance, registerPerformance } from "../src/performance.ts";
 import { HarnessRegistry } from "../src/registry.ts";
 import { SubHarnessRunner } from "../src/runner.ts";
 import type { SubHarnessEvent } from "../src/types.ts";
@@ -151,9 +151,58 @@ describe("SubHarnessRunner recovery", () => {
 		expect(outcome.usage).toMatchObject({ totalTokens: firstAttempt + recovered, readCalls: 1 });
 		expect(outcome.results[0].usage).toEqual(outcome.usage);
 		expect(options.performance.record.mock.calls).toMatchObject([
-			[{ kind: "failed", usage: { totalTokens: firstAttempt } }, expect.any(Number)],
-			[{ kind: "completed", usage: outcome.usage }, expect.any(Number)],
+			[{ kind: "completed", attempts: 2, usage: outcome.usage }, expect.any(Number)],
 		]);
+	});
+
+	it("records a retried routine phase once without admitting it to adaptive routing evidence", async () => {
+		const { primary, fallback, options } = await setup();
+		const registerCommand = vi.fn();
+		const performance = registerPerformance({
+			registerCommand,
+			on: vi.fn(),
+		} as unknown as Parameters<typeof registerPerformance>[0]);
+		const command = registerCommand.mock.calls[0][1];
+		const notify = vi.fn();
+		await command.handler("adaptive on", {
+			cwd,
+			getContextUsage: () => undefined,
+			ui: { notify },
+		});
+		const routineStep = { harnessId: step.harnessId, task: "Find notes", maxRetries: 1 };
+		const fastModel = fallback.getModel();
+		for (let i = 0; i < 5; i++) {
+			primary.setResponses([
+				fauxAssistantMessage("fail", { stopReason: "error", errorMessage: "Incomplete reply" }),
+				fauxAssistantMessage("ok"),
+			]);
+			const outcome = await runner.execute(
+				{ kind: "chain", steps: [routineStep] },
+				{ ...options, performance, defaultModel: primary.getModel() },
+			);
+			expect(outcome.results).toMatchObject([{ kind: "completed", attempts: 2 }]);
+		}
+		notify.mockClear();
+		await command.handler("", { cwd, getContextUsage: () => undefined, ui: { notify } });
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("5/5 completed"), "info");
+		expect(
+			performance.select(
+				{
+					...step,
+					id: step.harnessId,
+					name: "Recovery",
+					description: "",
+					domains: [],
+					systemPrompt: "",
+					tier: "fast",
+					tools: { kind: "allowlist", tools: ["read"] },
+					source: { kind: "ephemeral", createdBy: "test", createdAt: "2026-01-01T00:00:00.000Z" },
+				},
+				"Find notes",
+				[primary.getModel(), fastModel],
+				primary.getModel(),
+			),
+		).toBe(primary.getModel());
 	});
 
 	it("enforces the cumulative token cap during a retry and stops before another attempt", async () => {
