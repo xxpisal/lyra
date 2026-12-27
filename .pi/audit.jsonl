@@ -1,0 +1,10 @@
+{"timestamp":"2026-12-26T17:55:09.375Z","kind":"injection_flagged","harnessId":"reviewer","detail":"flag: ignore-instructions","toolName":"bash"}
+{"timestamp":"2026-12-26T17:55:12.254Z","kind":"injection_flagged","harnessId":"reviewer","detail":"flag: ignore-instructions","toolName":"bash"}
+{"timestamp":"2026-12-26T17:55:47.159Z","kind":"injection_flagged","harnessId":"reviewer","detail":"flag: ignore-instructions","toolName":"read"}
+{"timestamp":"2026-12-26T18:00:30.993Z","kind":"injection_flagged","harnessId":"research","detail":"flag: ignore-instructions","toolName":"read"}
+{"timestamp":"2026-12-26T18:05:38.956Z","kind":"injection_flagged","harnessId":"reviewer","detail":"flag: ignore-instructions","toolName":"bash"}
+{"timestamp":"2026-12-26T18:05:42.036Z","kind":"injection_flagged","harnessId":"reviewer","detail":"flag: ignore-instructions","toolName":"bash"}
+{"timestamp":"2026-12-27T02:13:53.813Z","kind":"injection_flagged","harnessId":"reviewer","detail":"flag: ignore-instructions","toolName":"bash"}
+{"timestamp":"2026-12-27T02:21:54.697Z","kind":"injection_flagged","harnessId":"reviewer","detail":"flag: ignore-instructions","toolName":"bash"}
+{"timestamp":"2026-12-27T02:31:06.160Z","kind":"tool_blocked","harnessId":"coding","detail":"Permission gate (workspace boundary) blocked write outside workspace: \"/tmp/pi-offline-pYtT7jpk\".","toolName":"write"}
+{"timestamp":"2026-12-27T02:59:34.451Z","kind":"secret_redacted","harnessId":"verify","detail":"env-secret","toolName":"bash"}
