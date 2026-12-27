@@ -21,8 +21,8 @@ import {
 	shouldBlockFactoryFix,
 	startFactoryRun,
 } from "../src/factory.ts";
-import { HarnessRegistry } from "../src/registry.ts";
 import { GENERAL_SUB_HARNESS } from "../src/presets.ts";
+import { HarnessRegistry } from "../src/registry.ts";
 import { runSubHarness } from "../src/runner.ts";
 
 async function createTestModelRuntime(faux: ReturnType<typeof fauxProvider>, agentDir: string): Promise<ModelRuntime> {
@@ -204,10 +204,7 @@ describe("headless factory session", () => {
 			provider: "faux-factory-tokens",
 			models: [{ id: "free-local", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
 		});
-		faux.setResponses([
-			fauxAssistantMessage("x".repeat(400)),
-			fauxAssistantMessage("should not run"),
-		]);
+		faux.setResponses([fauxAssistantMessage("x".repeat(400)), fauxAssistantMessage("should not run")]);
 		const { session } = await createSession(faux);
 		const notify = vi.fn();
 		try {

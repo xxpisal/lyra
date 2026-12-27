@@ -11,18 +11,6 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { appendAuditEntry } from "./audit.ts";
 import { formatBehaviorSpecForPrompt } from "./behavior-spec.ts";
-import {
-	buildFactoryPrompt,
-	factoryHeadlessExitCode,
-	type FactoryRun,
-	markFactoryStopped,
-	readFactoryMaxFixRounds,
-	recordFactoryHarnessResult,
-	runDetectedVerification,
-	shouldBlockFactoryFix,
-	startFactoryRun,
-	unverifiedFactorySummary,
-} from "./factory.ts";
 import { registerBenchmark } from "./benchmark/command.ts";
 import { CheckpointManager } from "./checkpoint.ts";
 import { CODING_PROMPT, CODING_SUITE, CODING_TASKS, gradeCodingAnswer } from "./coding-evaluation.ts";
@@ -36,6 +24,18 @@ import {
 	planImprovement,
 } from "./evaluation.ts";
 import { checkCodingHistory, EvaluationStoreError, loadEvaluations, saveEvaluation } from "./evaluation-store.ts";
+import {
+	buildFactoryPrompt,
+	type FactoryRun,
+	factoryHeadlessExitCode,
+	markFactoryStopped,
+	readFactoryMaxFixRounds,
+	recordFactoryHarnessResult,
+	runDetectedVerification,
+	shouldBlockFactoryFix,
+	startFactoryRun,
+	unverifiedFactorySummary,
+} from "./factory.ts";
 import {
 	formatProviderHealthSummary,
 	loadConfiguredFallbackModels,
@@ -907,8 +907,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					if (factoryRun) {
 						markFactoryStopped(
 							factoryRun,
-							sessionMaxTokens !== undefined && sessionUsage.totalTokens >= sessionMaxTokens ? "tokens" : "budget",
-							unverifiedFactorySummary(factoryRun, limitMessage),
+							sessionMaxTokens !== undefined && sessionUsage.totalTokens >= sessionMaxTokens
+								? "tokens"
+								: "budget",
+							unverifiedFactorySummary(limitMessage),
 						);
 					}
 					ctx.ui.notify(limitMessage, "warning");
@@ -1130,8 +1132,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					if (factoryRun) {
 						markFactoryStopped(
 							factoryRun,
-							sessionMaxTokens !== undefined && sessionUsage.totalTokens >= sessionMaxTokens ? "tokens" : "budget",
-							unverifiedFactorySummary(factoryRun, limitMessage),
+							sessionMaxTokens !== undefined && sessionUsage.totalTokens >= sessionMaxTokens
+								? "tokens"
+								: "budget",
+							unverifiedFactorySummary(limitMessage),
 						);
 					}
 					return {
@@ -1150,7 +1154,6 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 								: parsed.request.steps.map((task) => task.harnessId);
 					if (harnessIds.includes("coding") && shouldBlockFactoryFix(factoryRun)) {
 						const msg = unverifiedFactorySummary(
-							factoryRun,
 							`factory fix-round cap reached (${factoryRun.fixRounds}/${factoryRun.maxFixRounds}).`,
 						);
 						markFactoryStopped(factoryRun, "fix-cap", msg);
@@ -1574,7 +1577,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					}
 					const parsedTokens = Number(tokenRaw);
 					if (!Number.isInteger(parsedTokens) || parsedTokens <= 0) {
-						ctx.ui.notify("Usage: /budget tokens <n> (e.g. /budget tokens 50000) or /budget tokens off", "warning");
+						ctx.ui.notify(
+							"Usage: /budget tokens <n> (e.g. /budget tokens 50000) or /budget tokens off",
+							"warning",
+						);
 						return;
 					}
 					sessionMaxTokens = parsedTokens;
@@ -1951,7 +1957,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 								: projectVerify?.ran && !projectVerify.ok
 									? projectVerify.detail
 									: "verification did not pass.");
-						run.summary = run.summary || unverifiedFactorySummary(run, detail);
+						run.summary = run.summary || unverifiedFactorySummary(detail);
 						ctx.ui.notify(run.summary, "warning");
 					}
 					if (isHeadless(ctx)) process.exitCode = exitCode;
@@ -1959,7 +1965,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					markFactoryStopped(
 						run,
 						"error",
-						unverifiedFactorySummary(run, error instanceof Error ? error.message : String(error)),
+						unverifiedFactorySummary(error instanceof Error ? error.message : String(error)),
 					);
 					ctx.ui.notify(run.summary, "error");
 					if (isHeadless(ctx)) process.exitCode = 1;

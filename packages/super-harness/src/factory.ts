@@ -88,7 +88,7 @@ export function recordFactoryHarnessResult(run: FactoryRun, harnessId: string, o
 	}
 }
 
-export function unverifiedFactorySummary(run: FactoryRun, detail: string): string {
+export function unverifiedFactorySummary(detail: string): string {
 	return `Unverified: ${detail} Partial output is not a completed or verified result.`;
 }
 
@@ -97,10 +97,7 @@ export function shouldBlockFactoryFix(run: FactoryRun): boolean {
 	if (run.fixRounds < run.maxFixRounds) return false;
 	const blocked = run.lastVerify === "fail" || run.lastReview === "request_changes" || run.lastVerify === undefined;
 	if (blocked && !run.summary) {
-		run.summary = unverifiedFactorySummary(
-			run,
-			`factory fix-round cap reached (${run.fixRounds}/${run.maxFixRounds}).`,
-		);
+		run.summary = unverifiedFactorySummary(`factory fix-round cap reached (${run.fixRounds}/${run.maxFixRounds}).`);
 		run.stopped = "fix-cap";
 	}
 	return blocked;
@@ -111,10 +108,7 @@ export function markFactoryStopped(run: FactoryRun, reason: NonNullable<FactoryR
 	run.summary = summary;
 }
 
-export function factoryHeadlessExitCode(
-	run: FactoryRun,
-	projectVerify?: { ran: boolean; ok: boolean },
-): number {
+export function factoryHeadlessExitCode(run: FactoryRun, projectVerify?: { ran: boolean; ok: boolean }): number {
 	if (run.stopped) return 1;
 	if (projectVerify?.ran) {
 		return projectVerify.ok && run.lastReview !== "request_changes" ? 0 : 1;
