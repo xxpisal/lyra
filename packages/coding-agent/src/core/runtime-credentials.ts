@@ -2,13 +2,19 @@ import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore 
 
 /** Async credential store overlay for non-persistent runtime API keys. */
 export class RuntimeCredentials implements CredentialStore {
-	private readonly store: CredentialStore;
+	private readonly base: CredentialStore;
+	private store: CredentialStore;
 	private readonly overrides = new Map<string, string>();
 	/** Modifications not yet written or failed, for example an OAuth refresh. */
 	private readonly pendingModifications = new Set<Promise<void>>();
 
 	constructor(store: CredentialStore) {
-		this.store = store;
+		this.base = this.store = store;
+	}
+
+	/** Always wrap the original store, not a previous session's selection. Runtime keys still win. */
+	setAccountStore(create?: (base: CredentialStore) => CredentialStore): void {
+		this.store = create?.(this.base) ?? this.base;
 	}
 
 	setRuntimeApiKey(providerId: string, apiKey: string): void {

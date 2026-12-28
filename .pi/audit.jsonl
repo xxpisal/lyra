@@ -28,3 +28,5 @@
 {"timestamp":"2026-12-28T08:20:27.505Z","kind":"injection_flagged","harnessId":"lyra-release-fix","detail":"flag: pipe-to-shell","toolName":"bash"}
 {"timestamp":"2026-12-28T08:24:59.004Z","kind":"tool_blocked","harnessId":"lyra-release-fix","detail":"Permission gate (workspace boundary) blocked write outside workspace: \"/tmp/lyra-ci.YOkKl6mC/verify.cjs\".","toolName":"write"}
 {"timestamp":"2026-12-28T08:26:09.826Z","kind":"tool_blocked","harnessId":"lyra-release-fix","detail":"Permission gate (block_destructive) blocked command matching \\brm\\s+-[^\\s]*r[^\\s]*f\\b.","toolName":"bash"}
+{"timestamp":"2026-12-28T09:32:08.902Z","kind":"tool_blocked","harnessId":"login-engineer","detail":"Permission gate (workspace boundary) blocked write outside workspace: \"/tmp/lyra-split.py\".","toolName":"write"}
+{"timestamp":"2026-12-28T09:37:05.620Z","kind":"tool_blocked","harnessId":"verify","detail":"Permission gate (block_destructive) blocked command matching \\brm\\s+-[^\\s]*r[^\\s]*f\\b.","toolName":"bash"}

@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
+import { type AuthEvent, type AuthPrompt, createModels, type OAuthCredential } from "@earendil-works/pi-ai";
 import {
 	type AssistantMessage,
 	type ImageContent,
@@ -416,6 +416,8 @@ function llamaCppPostLoginGuidance(
 				status: `${actionLabel}. Use /model to select a llama.cpp model.`,
 			};
 }
+
+type SaveOAuthAccount = (credential: OAuthCredential) => Promise<"default" | "additional">;
 
 type LoginProviderCompletionOption = {
 	id: string;
@@ -2205,6 +2207,7 @@ export class InteractiveMode {
 		this.setupAutocompleteProvider();
 
 		const extensionRunner = this.session.extensionRunner;
+		this.bindAccountLogin(extensionRunner);
 		this.setupExtensionShortcuts(extensionRunner);
 		this.showLoadedResources({ force: false, showDiagnosticsWhenQuiet: true });
 		this.showStartupNoticesIfNeeded();
@@ -6178,6 +6181,13 @@ export class InteractiveMode {
 		return result;
 	}
 
+	private bindAccountLogin(runner: ExtensionRunner): void {
+		const registry = runner.getModelRegistry();
+		if (!registry.accountMenu) return;
+		registry.loginOAuthAccount = (id, save) =>
+			this.showLoginDialog(id, registry.getProviderDisplayName(id), undefined, save);
+	}
+
 	private getLoginProviderOptions(authType?: "oauth" | "api_key"): AuthSelectorProvider[] {
 		const options: AuthSelectorProvider[] = [];
 		for (const provider of this.session.modelRuntime.getProviders()) {
@@ -6256,7 +6266,9 @@ export class InteractiveMode {
 	/** `onBack` reopens the selector the login was started from when the user cancels it. */
 	private async startProviderLogin(providerOption: AuthSelectorProvider, onBack?: () => void): Promise<void> {
 		if (providerOption.authType === "oauth") {
-			await this.showLoginDialog(providerOption.id, providerOption.name, onBack);
+			const menu = this.session.extensionRunner.getModelRegistry().accountMenu;
+			if (menu) await menu(providerOption.id);
+			else await this.showLoginDialog(providerOption.id, providerOption.name, onBack);
 		} else if (providerOption.method?.login) {
 			await this.showApiKeyLoginDialog(providerOption.id, providerOption.name, onBack);
 		} else {
@@ -6319,7 +6331,9 @@ export class InteractiveMode {
 					}
 					return;
 				}
-				this.showLoginProviderSelector(authType);
+				const menu = this.session.extensionRunner.getModelRegistry().accountMenu;
+				if (authType === "oauth" && menu) void menu();
+				else this.showLoginProviderSelector(authType);
 			};
 			const onCancel = () => {
 				done();
@@ -6729,10 +6743,14 @@ export class InteractiveMode {
 		providerId: string,
 		providerName: string,
 		method: "api_key" | "oauth",
-	): Promise<void> {
+		save?: SaveOAuthAccount,
+	): Promise<"default" | "additional"> {
 		this.programStatus.setBlocked("login", { kind: "auth", message: `Log in to ${providerName}` });
 		try {
-			await this.session.modelRuntime.login(
+			// Stage account logins in memory: the provider's normal slot may already hold a rotating credential.
+			const staged = save ? createModels() : undefined;
+			if (staged) staged.setProvider(this.session.modelRuntime.getProvider(providerId)!);
+			const credential = await (staged ?? this.session.modelRuntime).login(
 				providerId,
 				method,
 				{
@@ -6742,12 +6760,21 @@ export class InteractiveMode {
 				},
 				{ getDeviceId: () => this.settingsManager.getOrCreateDeviceId() },
 			);
+			if (!save) return "default";
+			dialog.signal.throwIfAborted();
+			if (credential.type !== "oauth") throw new Error("Expected account login");
+			return await save(credential);
 		} finally {
 			this.programStatus.setBlocked("login", undefined);
 		}
 	}
 
-	private async showLoginDialog(providerId: string, providerName: string, onBack?: () => void): Promise<void> {
+	private async showLoginDialog(
+		providerId: string,
+		providerName: string,
+		onBack?: () => void,
+		save?: SaveOAuthAccount,
+	): Promise<void> {
 		const previousModel = this.session.model;
 		// A provider's own sign-in wording (e.g. "Sign in with ChatGPT") replaces the generic "Login to <provider>".
 		const loginLabel = this.session.modelRuntime.getProvider(providerId)?.auth.oauth?.loginLabel;
@@ -6771,8 +6798,13 @@ export class InteractiveMode {
 		};
 
 		try {
-			await this.loginProvider(dialog, providerId, providerName, "oauth");
+			const destination = await this.loginProvider(dialog, providerId, providerName, "oauth", save);
 			restoreEditor();
+			if (destination === "additional") {
+				this.updateAvailableProviderCount();
+				this.showStatus(`Saved ${providerName} account. Use /accounts to manage accounts.`);
+				return;
+			}
 			await this.completeProviderAuthentication(providerId, providerName, "oauth", previousModel);
 			if (providerId === RADIUS_PROVIDER_ID) this.offerRadiusMcpServer(providerId, providerName);
 		} catch (error: unknown) {
@@ -6785,7 +6817,12 @@ export class InteractiveMode {
 			} else if (errorMsg === "Login cancelled") {
 				onBack?.();
 			} else {
-				this.showError(`Failed to login to ${providerName}: ${errorMsg}`);
+				if (save) {
+					if (!dialog.signal.aborted)
+						this.showError(
+							`Could not save ${providerName} account. Check the selected identity, name and storage.`,
+						);
+				} else this.showError(`Failed to login to ${providerName}: ${errorMsg}`);
 			}
 		}
 	}
@@ -6900,6 +6937,7 @@ export class InteractiveMode {
 			this.themeController.applyFromSettings();
 			this.setupAutocompleteProvider();
 			const runner = this.session.extensionRunner;
+			this.bindAccountLogin(runner);
 			this.setupExtensionShortcuts(runner);
 			this.showLoadedResources({
 				force: false,

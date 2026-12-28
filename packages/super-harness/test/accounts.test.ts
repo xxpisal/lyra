@@ -13,15 +13,60 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
+import { InMemoryCredentialStore, type OAuthAuth, type OAuthCredential } from "@earendil-works/pi-ai";
+import {
+	type ExtensionAPI,
+	type ExtensionCommandContext,
+	ModelRegistry,
+	ModelRuntime,
+} from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CodexAccounts } from "../src/accounts.ts";
-
-vi.mock("../src/codex-provider.ts", () => ({ pooledCodexProvider: vi.fn() }));
-vi.mock("@earendil-works/pi-coding-agent", () => ({ getAgentDir: vi.fn() }));
+import { CODEX, ProviderAccounts as CodexAccounts } from "../src/account-store.ts";
+import { registerAccounts } from "../src/accounts.ts";
 
 function token(accountId: string, expires = Date.now() + 3600000): OAuthCredential {
 	return { type: "oauth", accountId, access: `access-${accountId}`, refresh: `refresh-${accountId}`, expires };
+}
+
+async function runList(root: string, args: string, auth: "none" | "oauth" | "api_key" | "pool") {
+	const authPath = join(root, "auth.json");
+	const stored =
+		auth === "oauth"
+			? token("secret-default")
+			: auth === "api_key"
+				? { type: "api_key", key: "secret-label" }
+				: undefined;
+	writeFileSync(authPath, JSON.stringify({ "openai-codex": stored }));
+	const runtime = await ModelRuntime.create({ authPath, modelsPath: null });
+	const { command, ctx, onChange, notify } = await startSession(root, runtime);
+	await command.handler(args, { ...ctx, hasUI: false });
+	await runtime.dispose();
+	expect(onChange).not.toHaveBeenCalled();
+	expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(String), "info");
+	const [message] = notify.mock.calls[0];
+	expect(message).not.toMatch(/secret|access-|refresh-/);
+	return message;
+}
+
+async function startSession(root: string, runtime: ModelRuntime) {
+	const modelRegistry = new ModelRegistry(runtime);
+	const registerCommand = vi.fn<ExtensionAPI["registerCommand"]>();
+	const on = vi.fn();
+	const onChange = vi.fn();
+	registerAccounts({ registerCommand, on } as unknown as ExtensionAPI, root, onChange);
+	const [name, command] = registerCommand.mock.calls[0];
+	expect(name).toBe("accounts");
+	const notify = vi.fn<ExtensionCommandContext["ui"]["notify"]>();
+	const select = vi.fn<ExtensionCommandContext["ui"]["select"]>();
+	const confirm = vi.fn<ExtensionCommandContext["ui"]["confirm"]>();
+	const input = vi.fn<ExtensionCommandContext["ui"]["input"]>();
+	const ctx = {
+		hasUI: true,
+		ui: { notify, select, confirm, input },
+		modelRegistry,
+	} as unknown as ExtensionCommandContext;
+	await on.mock.calls[0][1]({}, ctx);
+	return { command, ctx, onChange, notify, select, confirm, input, modelRegistry };
 }
 
 describe("CodexAccounts", () => {
@@ -41,6 +86,208 @@ describe("CodexAccounts", () => {
 
 	afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+	describe.each(["", "list"])("/accounts %s", (args) => {
+		it("shows the normal Codex OAuth login without a managed account", async () => {
+			const message = await runList(root, args, "oauth");
+			expect(message).toContain("Codex OAuth (/login): signed in");
+			expect(message).toContain("* default rank 1 (/login)");
+		});
+
+		it.each(["none", "api_key"] as const)("shows an explicit empty state for %s", async (auth) => {
+			const message = await runList(root, args, auth);
+			expect(message).not.toContain("signed in");
+			expect(message).toContain("Codex OAuth (/login): not configured");
+			expect(message).toContain("No accounts");
+			expect(message).toContain("/accounts add");
+		});
+
+		it("does not count the pool's own auth as a normal login", async () => {
+			await pool.add(token("secret-one"), "work");
+			const message = await runList(root, args, "pool");
+			expect(message).toContain("Codex OAuth (/login): not configured");
+			expect(message).toContain("auto off");
+			expect(message).toContain("* work rank 1");
+			expect(message).not.toContain("No accounts");
+		});
+
+		it("lists existing aliases and the normal login together without changing either", async () => {
+			await pool.add(token("secret-one"), "work");
+			await pool.add(token("secret-two"), "personal");
+			await pool.configure("priority", "personal", "0");
+			await pool.configure("auto", "on");
+			const reset = Date.now() + 60000;
+			await pool.limited("secret-one", reset);
+			const original = readFileSync(file, "utf8");
+			const message = await runList(root, args, "oauth");
+			expect(message).toContain("Codex OAuth (/login): signed in");
+			expect(message).toContain("auto on");
+			expect(message).toContain(
+				`- personal rank 0\n- default rank 1 (/login)\n* work rank 1 until ${new Date(reset).toISOString()}`,
+			);
+			expect(message).not.toMatch(/pool|managed/i);
+			expect(readFileSync(file, "utf8")).toBe(original);
+		});
+	});
+
+	it("adds a second account through the login menu and switches without overwriting the original", async () => {
+		const credentials = new InMemoryCredentialStore();
+		const original = token("first");
+		await credentials.modify(CODEX, async () => original);
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+		try {
+			const { modelRegistry, input, select } = await startSession(root, runtime);
+			const saved = vi.fn();
+			modelRegistry.loginOAuthAccount = async (id, save) => {
+				saved(id, await save(token("second")));
+			};
+			select
+				.mockResolvedValueOnce("Add another account")
+				.mockImplementationOnce(async (_, choices) => choices.find((choice) => choice.endsWith(`(${CODEX})`)));
+			input.mockResolvedValueOnce("backup");
+			await modelRegistry.accountMenu?.();
+			expect(saved).toHaveBeenCalledExactlyOnceWith(CODEX, "additional");
+			expect(pool.enabled()).toBe(true);
+			select
+				.mockImplementationOnce(async (_, choices) => choices.find((choice) => choice.includes("backup")))
+				.mockResolvedValueOnce("Switch");
+			await modelRegistry.accountMenu?.();
+			expect(pool.selected()?.accountId).toBe("second");
+			expect(await credentials.read(CODEX)).toEqual(original);
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it("rejects a pending logout if another session switched accounts", async () => {
+		await pool.add(token("first"), "personal");
+		await pool.add(token("second"), "backup");
+		const [target] = (await pool.summary()).accounts;
+		await pool.configure("switch", "backup");
+		await expect(pool.configure("logout", target.name, undefined, target.revision)).rejects.toThrow(
+			"Account changed",
+		);
+		expect((await pool.summary()).accounts).toHaveLength(2);
+	});
+
+	it("refuses native logout when an external replacement would target an unrelated alias", async () => {
+		const credentials = new InMemoryCredentialStore();
+		const accounts = new CodexAccounts(root, oauth, CODEX, credentials);
+		await accounts.add(token("first"), "personal");
+		await accounts.add(token("second"), "backup");
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+		try {
+			await startSession(root, runtime);
+			const replacement = token("replacement");
+			await credentials.modify(CODEX, async () => replacement);
+			await expect(runtime.logout(CODEX)).rejects.toThrow("Credential store delete failed");
+			expect(await credentials.read(CODEX)).toEqual(replacement);
+			expect((await accounts.summary()).accounts.map((a) => a.name)).toContain("backup");
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it("restores native Codex auth and invalidates sessions on logout of the last alias", async () => {
+		const credentials = new InMemoryCredentialStore();
+		await credentials.modify(CODEX, async () => token("primary"));
+		await pool.add(token("alias"), "work");
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+		try {
+			const { modelRegistry, onChange } = await startSession(root, runtime);
+			expect(modelRegistry.getRegisteredNativeProvider(CODEX)).toBeDefined();
+			await runtime.logout(CODEX);
+			expect(onChange).toHaveBeenCalledOnce();
+			expect(pool.enabled()).toBe(false);
+			expect(modelRegistry.getRegisteredNativeProvider(CODEX)).toBeUndefined();
+			expect(await modelRegistry.getApiKeyForProvider(CODEX)).toBe("access-primary");
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it("keeps default metadata and failover consent across token rotation but not identity replacement", async () => {
+		const defaults = new InMemoryCredentialStore();
+		const accounts = new CodexAccounts(root, oauth, CODEX, defaults);
+		await accounts.add(token("primary"), "personal");
+		await accounts.add(token("alias"), "work");
+		await accounts.configure("priority", "personal", "9");
+		await accounts.configure("switch", "work");
+		await accounts.configure("auto", "on");
+		const rotated = { ...token("primary"), access: "rotated-access", refresh: "rotated-refresh" };
+		await defaults.modify(CODEX, async () => rotated);
+		expect(await accounts.choose(new Set(["alias"]))).toEqual(rotated);
+		const until = Date.now() + 60000;
+		await accounts.limited("primary", until);
+		expect((await accounts.summary()).accounts).toContainEqual(
+			expect.objectContaining({ name: "personal", priority: 9, until, active: true }),
+		);
+		expect(readFileSync(file, "utf8")).not.toMatch(/rotated-|access-primary|refresh-primary/);
+		await defaults.modify(CODEX, async () => token("replacement"));
+		expect((await accounts.summary()).accounts).toContainEqual(
+			expect.objectContaining({ name: "default", priority: 1, until: 0, primary: true, active: false }),
+		);
+		await expect(accounts.choose(new Set(["alias"]))).rejects.toThrow("account paused");
+		await accounts.configure("auto", "on");
+		expect((await accounts.choose(new Set(["alias"]))).accountId).toBe("replacement");
+	});
+
+	it("rejects stale default actions and failover approval even if the name and access token are reused", async () => {
+		const credentials = new InMemoryCredentialStore();
+		const accounts = new CodexAccounts(root, oauth, CODEX, credentials);
+		await accounts.add(token("first"), "default");
+		const [target] = (await accounts.summary()).accounts;
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+		try {
+			const { modelRegistry, select, confirm, onChange, notify } = await startSession(root, runtime);
+			select
+				.mockImplementationOnce(async (_, choices) => choices[1])
+				.mockResolvedValueOnce("Enable automatic failover");
+			const replacement = { ...token("second"), access: "access-first" };
+			confirm.mockImplementationOnce(async () => {
+				await credentials.modify(CODEX, async () => replacement);
+				return true;
+			});
+			await modelRegistry.accountMenu?.();
+			expect(confirm).toHaveBeenCalledOnce();
+			expect(notify).toHaveBeenCalledWith(expect.any(String), "warning");
+			expect(onChange).not.toHaveBeenCalled();
+			expect((await accounts.summary()).auto).toBe(false);
+			await expect(accounts.configure("remove", target.name, undefined, target.revision)).rejects.toThrow(
+				"Account changed",
+			);
+			await expect(accounts.add(token("first"), target.name, target)).rejects.toThrow("Account changed");
+			expect(await credentials.read(CODEX)).toEqual(replacement);
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it("isolates unreadable Codex aliases in lists and menus without falling back to its Pi login", async () => {
+		const credentials = new InMemoryCredentialStore();
+		await credentials.modify(CODEX, async () => token("primary"));
+		await pool.add(token("alias"));
+		writeFileSync(file, "secret-fragment");
+		const other = new CodexAccounts(root, oauth, "github-copilot");
+		await other.add(token("other"), "healthy");
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+		try {
+			const { command, ctx, select, notify, modelRegistry, onChange } = await startSession(root, runtime);
+			expect(await runtime.listCredentials()).toEqual([{ providerId: other.id, type: "oauth" }]);
+			await command.handler("list", ctx);
+			expect(notify).toHaveBeenCalledWith(expect.stringContaining("OpenAI Codex"), "warning");
+			expect(notify).toHaveBeenCalledWith(expect.stringContaining("* healthy rank 1"), "info");
+			await modelRegistry.accountMenu?.();
+			expect(select.mock.calls[0][1]).toContainEqual(expect.stringContaining("healthy"));
+			for (const [message] of notify.mock.calls) expect(message).not.toMatch(/secret|access-|refresh-/);
+			await expect(modelRegistry.getProviderAuth(CODEX)).rejects.toThrow("Credential store read failed");
+			await expect(runtime.logout(CODEX)).rejects.toThrow("Credential store delete failed");
+			expect(onChange).not.toHaveBeenCalled();
+			expect(readFileSync(file, "utf8")).toBe("secret-fragment");
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
 	it("keeps aliases stable on re-login and lists no credentials", async () => {
 		expect(pool.enabled()).toBe(false);
 		await expect(pool.add({ ...token("secret"), accountId: undefined })).rejects.toThrow("Invalid Codex login");
@@ -48,8 +295,7 @@ describe("CodexAccounts", () => {
 		const replacement = { ...token("secret"), access: "replacement" };
 		await expect(pool.add(replacement, "other")).rejects.toThrow("existing alias");
 		await pool.add(replacement);
-		expect(pool.list()).toContain("* work rank 1");
-		expect(pool.list()).not.toMatch(/secret|replacement/);
+		expect((await pool.summary()).accounts).toMatchObject([{ name: "work", priority: 1, active: true }]);
 		expect(await pool.choose(new Set())).toEqual(replacement);
 		await expect(pool.add(token("other"), "work")).rejects.toThrow("duplicate");
 		await pool.configure("remove", "work");
@@ -61,7 +307,7 @@ describe("CodexAccounts", () => {
 		mkdirSync(`${file}.lock`);
 		utimesSync(`${file}.lock`, 1, 1);
 		await pool.configure("auto", "on");
-		expect(pool.list()).toContain("auto on");
+		expect((await pool.summary()).auto).toBe(true);
 	});
 
 	it("respects manual selection, cooldowns, priority and tried identities", async () => {
@@ -74,7 +320,7 @@ describe("CodexAccounts", () => {
 		await pool.configure("auto", "on");
 		expect((await pool.choose(tried)).accountId).toBe("c");
 		expect((await pool.choose(tried)).accountId).toBe("b");
-		await expect(pool.choose(tried)).rejects.toThrow("pool paused");
+		await expect(pool.choose(tried)).rejects.toThrow("account paused");
 		await pool.configure("auto", "off");
 		await pool.configure("switch", "c");
 		expect((await pool.choose(new Set())).accountId).toBe("c");

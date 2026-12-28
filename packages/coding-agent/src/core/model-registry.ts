@@ -10,6 +10,7 @@ import type {
 	ClassifierModel,
 	ClassifierResult,
 	Context,
+	CredentialStore,
 	ImageApi,
 	ImageModel,
 	ImagesContext,
@@ -22,6 +23,7 @@ import type {
 	ModelsSimpleStreamOptions,
 	ModelType,
 	ModelTypeMap,
+	OAuthCredential,
 	Provider,
 	ProviderHeaders,
 } from "@earendil-works/pi-ai";
@@ -50,6 +52,22 @@ export class ModelRegistry {
 
 	constructor(runtime: ModelRuntime) {
 		this.runtime = runtime;
+	}
+
+	/** Optional account manager for the interactive OAuth branch. */
+	accountMenu?: (providerId?: string) => Promise<void>;
+	/** The TUI supplies the native provider dialog; the manager chooses the destination. */
+	loginOAuthAccount?: (
+		providerId: string,
+		save: (credential: OAuthCredential) => Promise<"default" | "additional">,
+	) => Promise<void>;
+
+	getProviders(): readonly Provider[] {
+		return this.runtime.getProviders();
+	}
+
+	setAccountStore(create?: (base: CredentialStore) => CredentialStore): void {
+		this.runtime.setAccountStore(create);
 	}
 
 	/** Reload models.json asynchronously. Await before making synchronous registry reads. */

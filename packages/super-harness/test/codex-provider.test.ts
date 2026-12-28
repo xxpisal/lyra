@@ -17,14 +17,21 @@ function setup() {
 	});
 	const limited = vi.fn(async (_id: string, _until: number) => {});
 	const provider = pooledCodexProvider({ choose, limited }, openaiCodexProvider());
-	const models = createModels();
+	const models = createModels({
+		credentials: {
+			read: async () => ({ type: "oauth", access: "unused", refresh: "unused", expires: Date.now() + 3600000 }),
+			list: vi.fn(),
+			modify: vi.fn(),
+			delete: vi.fn(),
+		},
+	});
 	models.setProvider(provider);
 	const model = provider.getModels()[0];
 	return { models, model, choose, limited, fetch };
 }
 
 describe("pooledCodexProvider", () => {
-	it("advertises ambient auth and retries the same SSE POST with the next account before output", async () => {
+	it("uses the selected OAuth login and retries the same SSE POST with the next account before output", async () => {
 		const { models, model, choose, limited, fetch } = setup();
 		expect(await models.getAvailable(model.provider)).toContain(model);
 		const auth = await models.getAuth(model);
@@ -66,6 +73,7 @@ describe("pooledCodexProvider", () => {
 	it.each([
 		[429, { error: { code: "rate_limit_exceeded", message: "usage_limit_reached" } }],
 		[429, "usage_limit_reached"],
+		[429, { error: { code: "usage_limit_reached", type: "rate_limit_exceeded" } }],
 		[403, { error: { code: "usage_limit_reached" } }],
 		[500, { error: { type: "usage_limit_reached" } }],
 	])("does not rotate on %i %j", async (status, body) => {

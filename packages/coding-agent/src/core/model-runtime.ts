@@ -682,6 +682,11 @@ export class ModelRuntime implements Models {
 		return signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
 	}
 
+	/** Install per-session account selection below runtime keys and the refresh write barrier. */
+	setAccountStore(create?: (base: CredentialStore) => CredentialStore): void {
+		this.credentials.setAccountStore(create);
+	}
+
 	listCredentials(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
 		return this.credentials.list(options);
 	}

@@ -1,304 +1,287 @@
-// Lyra-only Codex credentials and account selection, shared across isolated sessions.
-import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import type { OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
+// Lyra's OAuth branch of /login and the /accounts command share one session-local manager.
+import type { CredentialStore } from "@earendil-works/pi-ai";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { lock } from "proper-lockfile";
-import { type Static, Type } from "typebox";
+import type { ExtensionAPI, ExtensionContext, ExtensionFactory, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { Check } from "typebox/value";
+import { type AccountTarget, CODEX, label, ProviderAccounts } from "./account-store.ts";
 import { pooledCodexProvider } from "./codex-provider.ts";
 
-const label = Type.String({ pattern: "^[a-zA-Z0-9_-]{1,32}$" });
-const timestamp = Type.Number({ minimum: 0, maximum: 8.64e15 });
-const credentialSchema = Type.Object({
-	type: Type.Literal("oauth"),
-	accountId: Type.String({ minLength: 1 }),
-	access: Type.String({ minLength: 1 }),
-	refresh: Type.String({ minLength: 1 }),
-	expires: timestamp,
-});
-const stateSchema = Type.Object({
-	active: Type.String(),
-	auto: Type.Boolean(),
-	accounts: Type.Array(
-		Type.Object({
-			name: label,
-			credential: credentialSchema,
-			until: timestamp,
-			priority: Type.Integer({ minimum: 0 }),
-		}),
-	),
-});
-type State = Static<typeof stateSchema>;
 const usage = "/accounts [list | add [name] | switch <name> | remove <name> | priority <name> <rank> | auto on|off]";
+const add = "Add another account";
+type Group = Awaited<ReturnType<ProviderAccounts["summary"]>> & { store: ProviderAccounts; name: string };
+type Account = Group["accounts"][number];
 
-function privateEntry(path: string, kind: "directory" | "file"): boolean {
-	const entry = lstatSync(path, { throwIfNoEntry: false });
-	if (!entry) return false;
-	if (
-		(kind === "directory" ? !entry.isDirectory() : !entry.isFile() || entry.nlink !== 1) ||
-		(process.platform !== "win32" && ((entry.mode & 0o077) !== 0 || entry.uid !== process.geteuid?.()))
-	)
-		throw new Error("Unsafe account storage");
-	return true;
+function formatAccount(account: Account): string {
+	const cooldown = account.until > Date.now() ? ` until ${new Date(account.until).toISOString()}` : "";
+	return `${account.active ? "*" : "-"} ${account.name} rank ${account.priority}${cooldown}${account.primary ? " (/login)" : ""}`;
 }
 
-export class CodexAccounts {
-	private readonly path: string;
-	private readonly dir: string;
-	private readonly oauth: OAuthAuth;
-	constructor(agentDir = getAgentDir(), oauth = openaiCodexProvider().auth.oauth!) {
-		this.dir = join(agentDir, "lyra-accounts");
-		this.path = join(this.dir, "codex.json");
-		this.oauth = oauth;
-	}
-
-	private read(): State {
-		if (!privateEntry(this.dir, "directory") || !privateEntry(this.path, "file"))
-			return { active: "", auto: false, accounts: [] };
-		let state: unknown;
+function accountStore(registry: ModelRegistry, agentDir: string | undefined, onChange: () => void) {
+	const stores = new Map<string, ProviderAccounts>();
+	let wrapped = false;
+	function syncTransport() {
+		const codex = stores.get(CODEX);
+		if (!codex) return;
+		let enabled: boolean;
 		try {
-			state = JSON.parse(readFileSync(this.path, "utf8"));
+			enabled = codex.enabled();
 		} catch {
-			// JSON parser diagnostics may include a fragment of a token.
-			throw new Error("Unreadable account storage");
+			// Keep the overlay installed: reads must still reject, not fall back to Pi's login.
+			return;
 		}
-		if (!Check(stateSchema, state)) throw new Error("Invalid account storage");
-		const names = new Set(state.accounts.map((a) => a.name));
-		if (
-			(names.size ? !names.has(state.active) : state.active !== "") ||
-			names.size !== state.accounts.length ||
-			new Set(state.accounts.map((a) => a.credential.accountId)).size !== names.size
-		)
-			throw new Error("Invalid account storage");
-		return state;
+		if (wrapped === enabled) return;
+		if (enabled) registry.registerProvider(pooledCodexProvider(codex, openaiCodexProvider()));
+		else registry.unregisterProvider(CODEX);
+		wrapped = enabled;
 	}
-
-	// Hold the lock through refresh and atomic replacement: a rotated refresh token cannot be reused.
-	private async update(change: (state: State) => Promise<void> | void, signal?: AbortSignal): Promise<void> {
-		mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-		if (!privateEntry(this.dir, "directory")) throw new Error("Unsafe account directory");
-		let compromised = false;
-		const temp = join(this.dir, randomUUID());
-		const release = await lock(this.path, {
-			realpath: false,
-			stale: 30000,
-			retries: { retries: 70, minTimeout: 50, maxTimeout: 500 },
-			onCompromised: () => {
-				compromised = true;
+	function changed(id: string) {
+		if (id === CODEX) syncTransport();
+		onChange();
+	}
+	registry.setAccountStore((base) => {
+		for (const { id, auth } of registry.getProviders()) {
+			if (auth.oauth) stores.set(id, new ProviderAccounts(agentDir, auth.oauth, id, base));
+		}
+		// Pi still performs credential checks, locked refresh and provider-specific toAuth conversion.
+		const overlay: CredentialStore = {
+			async read(id, options) {
+				options?.signal?.throwIfAborted();
+				return stores.get(id)?.selected() ?? base.read(id, options);
 			},
-		});
-		try {
-			const lockPath = `${this.path}.lock`;
-			const owner = lstatSync(lockPath, { bigint: true });
-			signal?.throwIfAborted();
-			const state = this.read();
-			await change(state);
-			if (compromised) throw new Error("Lost account lock");
-			state.accounts.sort((a, b) => a.priority - b.priority);
-			writeFileSync(temp, JSON.stringify(state), { flag: "wx", mode: 0o600, flush: true });
-			// A slow flush can prevent the lock heartbeat from running before a stale takeover.
-			const current = lstatSync(lockPath, { bigint: true, throwIfNoEntry: false });
-			if (!current || current.ino !== owner.ino || current.birthtimeNs !== owner.birthtimeNs) {
-				compromised = true;
-				throw new Error("Lost account lock");
-			}
-			renameSync(temp, this.path);
-		} finally {
-			try {
-				rmSync(temp, { force: true });
-			} finally {
-				if (!compromised) await release();
-			}
-		}
-	}
-
-	enabled(): boolean {
-		return this.read().accounts.length > 0;
-	}
-
-	list(): string {
-		const state = this.read();
-		return [
-			`Codex auto ${state.auto ? "on" : "off"} (lower rank first)`,
-			...state.accounts.map(
-				(a) =>
-					`${a.name === state.active ? "*" : "-"} ${a.name} rank ${a.priority}${a.until > Date.now() ? ` until ${new Date(a.until).toISOString()}` : ""}`,
-			),
-			usage,
-		].join("\n");
-	}
-
-	async add(credential: OAuthCredential, name?: string): Promise<void> {
-		if (!Check(credentialSchema, credential)) throw new Error("Invalid Codex login");
-		await this.update((state) => {
-			const existing = state.accounts.find((a) => a.credential.accountId === credential.accountId);
-			if (existing) {
-				if (name !== undefined && name !== existing.name)
-					throw new Error("Use the existing alias to sign in again");
-				existing.credential = credential;
-				return;
-			}
-			let rank = 1;
-			while (state.accounts.some((a) => a.name === `account-${rank}`)) rank++;
-			const alias = name ?? `account-${rank}`;
-			if (!Check(label, alias) || state.accounts.some((a) => a.name === alias))
-				throw new Error("Invalid or duplicate name");
-			state.accounts.push({ name: alias, credential, until: 0, priority: state.accounts.length + 1 });
-			state.active ||= alias;
-		});
-	}
-
-	async configure(action: string, name: string, rank?: string): Promise<void> {
-		await this.update((state) => {
-			if (action === "auto" && (name === "on" || name === "off") && !rank) {
-				state.auto = name === "on";
-				return;
-			}
-			const account = state.accounts.find((a) => a.name === name);
-			if (!account) throw new Error(usage);
-			if (action === "priority" && rank && /^\d{1,6}$/.test(rank)) account.priority = Number(rank);
-			else if (action === "switch" && !rank) state.active = name;
-			else if (action === "remove" && !rank) {
-				state.accounts.splice(state.accounts.indexOf(account), 1);
-				if (state.active === name) state.active = state.accounts[0]?.name ?? "";
-				if (!state.active) state.auto = false;
-			} else throw new Error(usage);
-		});
-	}
-
-	async choose(tried: Set<string>, signal?: AbortSignal) {
-		signal?.throwIfAborted();
-		const state = this.read();
-		const eligible = state.accounts.filter((a) => state.auto || a.name === state.active);
-		const ready = eligible.filter((a) => a.until <= Date.now() && !tried.has(a.credential.accountId));
-		const account = ready.find((a) => a.name === state.active) ?? ready[0];
-		if (!account) {
-			if (!eligible.length) throw new Error("No Codex accounts. Use /accounts add.");
-			const reset = Math.min(...eligible.filter((a) => a.until > Date.now()).map((a) => a.until));
-			if (!Number.isFinite(reset))
-				throw new Error("No untried Codex accounts. Review prior tool effects before continuing.");
-			throw new Error(
-				`Codex ${state.auto ? "pool" : "account"} paused. Earliest reset: ${new Date(reset).toISOString()}. Review prior tool effects. Wait and ask to continue, or explicitly choose /model before continuing.`,
-			);
-		}
-		let credential = account.credential;
-		if (credential.expires <= Date.now() + 300000 || state.active !== account.name) {
-			await this.update(async (latest) => {
-				signal?.throwIfAborted();
-				const current = latest.accounts.find((a) => a.credential.accountId === credential.accountId);
-				if (
-					!current ||
-					current.until > Date.now() ||
-					(latest.active !== state.active && latest.active !== current.name) ||
-					(!latest.auto && latest.active !== current.name)
-				)
-					throw new Error("Account changed");
-				if (current.credential.expires <= Date.now() + 300000) {
-					const refreshed = await this.oauth.refresh(current.credential, AbortSignal.timeout(15000));
-					if (
-						!Check(credentialSchema, refreshed) ||
-						refreshed.accountId !== credential.accountId ||
-						refreshed.expires <= Date.now()
-					)
-						throw new Error("Invalid Codex refresh");
-					current.credential = refreshed;
+			async list(options) {
+				const entries = new Map((await base.list(options)).map((e) => [e.providerId, e]));
+				for (const [id, store] of stores) {
+					try {
+						if (store.selected()) entries.set(id, { providerId: id, type: "oauth" });
+					} catch {
+						entries.delete(id);
+					}
 				}
-				credential = current.credential;
-				latest.active = current.name;
-			}, signal).catch(() => {
-				signal?.throwIfAborted();
-				throw new Error("Codex account unavailable. Check /accounts or sign in again with /accounts add.");
-			});
-		}
-		signal?.throwIfAborted();
-		tried.add(credential.accountId);
-		return credential;
-	}
-
-	async limited(id: string, until: number): Promise<void> {
-		if (!Check(timestamp, until)) throw new Error("Invalid Codex reset time");
-		await this.update((state) => {
-			const account = state.accounts.find((a) => a.credential.accountId === id);
-			if (account) account.until = Math.max(until, account.until);
-		});
-	}
-}
-
-async function login(ctx: ExtensionContext, oauth: OAuthAuth) {
-	const signal = ctx.signal ?? AbortSignal.timeout(900000);
-	return oauth.login({
-		signal,
-		notify(event) {
-			if (event.type === "auth_url") ctx.ui.notify(`Open in a browser: ${event.url}`, "info");
-			else if (event.type === "device_code")
-				ctx.ui.notify(`Open ${event.verificationUri} and enter ${event.userCode}`, "info");
-			else ctx.ui.notify(event.message, "info");
-		},
-		async prompt(prompt) {
-			const options = { signal: prompt.signal ?? signal };
-			if (prompt.type === "select") {
-				const answer = await ctx.ui.select(
-					prompt.message,
-					prompt.options.map((o) => o.label),
+				return [...entries.values()];
+			},
+			modify(id, fn, options) {
+				const store = stores.get(id);
+				if (!store) return base.modify(id, fn, options);
+				if (store.selected()) return store.modify(fn, options?.signal);
+				return base.modify(
+					id,
+					async (current) => {
+						const next = await fn(current);
+						if (current && next && current.type !== next.type)
+							throw new Error("Remove the existing credential before changing authentication methods");
+						return next;
+					},
 					options,
 				);
-				const choice = prompt.options.find((o) => o.label === answer);
-				if (choice) return choice.id;
-			} else {
-				const answer = await ctx.ui.input(prompt.message, prompt.placeholder, options);
-				if (answer) return answer;
-			}
-			throw new Error("Login cancelled");
-		},
+			},
+			async delete(id, options) {
+				const store = stores.get(id);
+				const account = store && (await store.summary()).accounts.find((a) => a.active);
+				options?.signal?.throwIfAborted();
+				if (!store || !account) return base.delete(id, options);
+				await store.configure("logout", account.name, undefined, account.revision);
+				// Native logout refreshes the registry itself after deletion.
+				changed(id);
+			},
+		};
+		return overlay;
+	});
+	syncTransport();
+	return { stores, changed };
+}
+
+async function groups(
+	stores: Map<string, ProviderAccounts>,
+	ctx: ExtensionContext,
+	providerId?: string,
+): Promise<Group[]> {
+	const result: Group[] = [];
+	for (const store of stores.values()) {
+		if (providerId && providerId !== store.id) continue;
+		const provider = ctx.modelRegistry.getProvider(store.id);
+		if (!provider?.auth.oauth) continue;
+		try {
+			result.push({ name: provider.name, store, ...(await store.summary()) });
+		} catch {
+			ctx.ui.notify(`${provider.name}: accounts unavailable. Check private account storage.`, "warning");
+		}
+	}
+	return result.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function list(groups: Group[]) {
+	const lines: string[] = [];
+	for (const group of groups) {
+		if (!group.accounts.length && group.store.id !== CODEX) continue;
+		const codex = group.store.id === CODEX;
+		lines.push(`${group.name}${codex ? ` — auto ${group.auto ? "on" : "off"}` : ""}`);
+		if (codex)
+			lines.push(`Codex OAuth (/login): ${group.accounts.some((a) => a.primary) ? "signed in" : "not configured"}`);
+		if (!group.accounts.length) lines.push("No accounts. Use /login or /accounts add <name>.");
+		lines.push(...group.accounts.map(formatAccount));
+	}
+	return [...lines, "* active · lower rank first", usage].join("\n");
+}
+
+async function manage(
+	ctx: ExtensionContext,
+	groups: Group[],
+	changed: (id: string) => Promise<void>,
+	providerId?: string,
+) {
+	const ui = ctx.ui;
+	const rows = groups.flatMap((group) =>
+		group.accounts.map((account) => ({ group, account, text: `${group.name} · ${formatAccount(account)}` })),
+	);
+	const selection = providerId
+		? add
+		: await ui.select("Accounts · * active · lower rank first", [add, ...rows.map((row) => row.text)]);
+	if (!selection) return;
+	if (selection === add) {
+		const choices = groups.map((g) => `${g.name} (${g.store.id})`);
+		const choice = providerId ? undefined : await ui.select("Select account provider", choices);
+		const group = providerId
+			? groups.find((g) => g.store.id === providerId)
+			: choice
+				? groups[choices.indexOf(choice)]
+				: undefined;
+		if (!group) return;
+		const name = await ui.input(
+			`Name for ${group.name} account (letters, digits, _ or -)`,
+			group.accounts.length ? "work" : "default",
+		);
+		if (name === undefined) return;
+		if (!Check(label, name) || group.accounts.some((a) => a.name === name)) {
+			ui.notify("Choose a unique 1–32 character name. To sign in again, select an existing account.", "warning");
+			return;
+		}
+		await signIn(ctx, group.store, changed, name);
+		return;
+	}
+	const row = rows.find((r) => r.text === selection);
+	if (!row) return;
+	const { group, account } = row;
+	const { store } = group;
+	const title = `${group.name} · ${account.name}`;
+	const toggle = `${group.auto ? "Disable" : "Enable"} automatic failover`;
+	const action = await ui.select(title, [
+		"Switch",
+		"Rename",
+		"Set priority",
+		"Reauthenticate",
+		"Remove",
+		...(store.id === CODEX ? [toggle] : []),
+	]);
+	if (!action) return;
+	if (action === "Reauthenticate") {
+		if (
+			await ui.confirm(
+				title,
+				"Replace this login? Sign in with the same account. Some providers cannot verify identity.",
+			)
+		)
+			await signIn(ctx, store, changed, account.name, account);
+		return;
+	}
+	if (action === toggle) {
+		if (
+			!group.auto &&
+			!(await ui.confirm(
+				title,
+				"Allow the same request and conversation to be sent to another Codex account on a confirmed usage limit before output? Only enable for accounts authorized for this project.",
+			))
+		)
+			return;
+		const primary = group.accounts.find((a) => a.primary);
+		await store.configure("auto", group.auto ? "off" : "on", undefined, primary?.revision ?? null);
+	} else {
+		if (
+			action === "Remove" &&
+			!(await ui.confirm(
+				title,
+				account.primary ? "Remove this shared /login credential from Pi and Lyra?" : "Remove this login?",
+			))
+		)
+			return;
+		const value =
+			action === "Rename"
+				? await ui.input("New account name")
+				: action === "Set priority"
+					? await ui.input("Rank (0–999999, lower first)")
+					: undefined;
+		if ((action === "Rename" || action === "Set priority") && value === undefined) return;
+		await store.configure(
+			action === "Set priority" ? "priority" : action.toLowerCase(),
+			account.name,
+			value,
+			account.revision,
+		);
+	}
+	await changed(store.id);
+	ui.notify(`${title}: ${action} complete`, "info");
+}
+
+async function signIn(
+	ctx: ExtensionContext,
+	store: ProviderAccounts,
+	changed: (id: string) => Promise<void>,
+	name?: string,
+	target?: AccountTarget,
+) {
+	const login = ctx.modelRegistry.loginOAuthAccount;
+	if (!login) throw new Error("Login needs the interactive dialog");
+	await login(store.id, async (credential) => {
+		const destination = await store.add(credential, name, target);
+		await changed(store.id);
+		return destination;
 	});
 }
 
-export function registerAccounts(pi: ExtensionAPI, agentDir: string | undefined, onChange: () => void) {
-	const base = openaiCodexProvider();
-	const pool = new CodexAccounts(agentDir, base.auth.oauth);
-	// Do not silently fall back to another identity when an existing store cannot be read.
-	let enabled = true;
-	try {
-		enabled = pool.enabled();
-	} catch {
-		// The pooled provider will surface the storage error on selection.
-	}
-	let provider = enabled ? pooledCodexProvider(pool, base) : undefined;
-	if (provider) pi.registerProvider(provider);
-	pi.registerCommand("accounts", {
-		description: usage,
-		async handler(args, ctx) {
-			const [action, name, rank, extra] = args.trim().split(/\s+/);
-			try {
-				if (action === "add" && !rank && ctx.hasUI && (!name || Check(label, name))) {
-					await pool.add(await login(ctx, base.auth.oauth!), name);
-				} else if (!action || action === "list") {
-					ctx.ui.notify(pool.list(), "info");
-					return;
-				} else if (name && !extra) await pool.configure(action, name, rank);
-				else throw new Error(usage);
-				if (pool.enabled() !== Boolean(provider)) {
-					if (provider) {
-						pi.unregisterProvider(base.id);
-						provider = undefined;
-					} else {
-						provider = pooledCodexProvider(pool, base);
-						pi.registerProvider(provider);
-					}
-					onChange();
-					await ctx.modelRegistry.refresh({ allowNetwork: false });
-				}
-				ctx.ui.notify(pool.list(), "info");
-			} catch {
-				ctx.ui.notify(
-					`Account change failed or cancelled. Check login, unique names and private storage. ${usage}`,
-					"warning",
-				);
+export function registerAccounts(
+	pi: ExtensionAPI,
+	agentDir: string | undefined,
+	onChange: () => void,
+): () => ExtensionFactory {
+	let session: ReturnType<typeof accountStore>;
+	async function run(args: string, ctx: ExtensionContext, providerId?: string) {
+		const [action, name, rank, extra] = args.trim().split(/\s+/);
+		const registry = ctx.modelRegistry;
+		const { stores, changed: invalidate } = session;
+		const changed = async (id: string) => {
+			invalidate(id);
+			await registry.refresh({ providers: [id], allowNetwork: false });
+		};
+		try {
+			if (!action && ctx.hasUI) return await manage(ctx, await groups(stores, ctx, providerId), changed, providerId);
+			const codex = stores.get(CODEX);
+			if (action === "add" && codex && !rank && ctx.hasUI && (!name || Check(label, name))) {
+				return await signIn(ctx, codex, changed, name);
 			}
-		},
+			if (action && action !== "list") {
+				if (!codex || !name || extra || action === "logout") throw new Error(usage);
+				await codex.configure(action, name, rank);
+				await changed(CODEX);
+			}
+			ctx.ui.notify(list(await groups(stores, ctx)), "info");
+		} catch {
+			ctx.ui.notify(
+				`Account change failed or cancelled. Check login, unique names and private storage. ${usage}`,
+				"warning",
+			);
+		}
+	}
+	pi.on("session_start", async (_, ctx) => {
+		const registry = ctx.modelRegistry;
+		session = accountStore(registry, agentDir, onChange);
+		registry.accountMenu = (id) => run("", ctx, id);
+		await registry.refresh({ allowNetwork: false });
 	});
-	return () => provider;
+	pi.registerCommand("accounts", { description: usage, handler: (args, ctx) => run(args, ctx) });
+	return () => (child) => {
+		child.on("session_start", async (_, ctx) => {
+			const registry = ctx.modelRegistry;
+			accountStore(registry, agentDir, onChange);
+			await registry.refresh({ allowNetwork: false });
+		});
+	};
 }

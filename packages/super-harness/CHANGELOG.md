@@ -10,6 +10,7 @@
 ### Fixed
 
 - The activity sanitizer test uses a complete SGR sequence so stripped edit diffs still keep visible text.
+- `/accounts` and `/accounts list` now show the Codex OAuth login from `/login` separately from managed accounts and explain how to sign in when none are configured.
 
 ## [1.0.9] - 2026-12-28
 

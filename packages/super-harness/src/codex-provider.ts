@@ -38,8 +38,7 @@ export function pooledCodexProvider(pool: CodexPool, base: CodexProvider): Codex
 	return {
 		...base,
 		auth: {
-			apiKey: { name: "Codex account pool", resolve: async () => ({ auth: { apiKey } }) },
-			// Pi selects OAuth instead of ambient auth if a login is already stored.
+			// The account store supplies OAuth availability. Never advertise a synthetic API key login.
 			oauth: base.auth.oauth && { ...base.auth.oauth, toAuth: async () => ({ apiKey }) },
 		},
 		stream: (model, context, options) =>
@@ -59,7 +58,7 @@ async function usageReset(response: Response): Promise<number | undefined> {
 	if (!error || typeof error !== "object") return;
 	const code = "code" in error ? error.code : undefined;
 	const type = "type" in error ? error.type : undefined;
-	if ((code ?? type) !== "usage_limit_reached") return;
+	if ((code ?? type) !== "usage_limit_reached" || (type !== undefined && type !== "usage_limit_reached")) return;
 
 	const now = Date.now();
 	const at = "resets_at" in error ? error.resets_at : undefined;

@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Api, Model, Provider } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
 	createAgentSession,
 	DefaultResourceLoader,
+	type ExtensionFactory,
 	getAgentDir,
 	type InlineExtension,
 	type ModelRegistry,
@@ -149,7 +150,7 @@ export interface RunSubHarnessOptions {
 	agentDir?: string;
 	/** Shared ModelRuntime (auth + model catalog) from the parent session. */
 	modelRuntime?: ModelRuntime;
-	accountProvider?: Provider<"openai-codex-responses">;
+	accountProvider?: ExtensionFactory;
 	/** Optional ModelRegistry fallback (e.g. from ExtensionContext) for resolving spec.model. */
 	modelRegistry?: ModelRegistry;
 	/** Default model inherited from the parent when the sub-harness does not specify one. */
@@ -574,11 +575,8 @@ async function runSubHarnessAttempt(
 		];
 
 		const accountProvider = options.accountProvider;
-		if (accountProvider) {
-			extensionFactories.push({
-				name: "codex-accounts",
-				factory: (pi) => pi.registerProvider(accountProvider),
-			});
+		if (accountProvider && !options.modelRuntime) {
+			extensionFactories.push({ name: "lyra-accounts", factory: accountProvider });
 		}
 
 		if (resolvedTools.includes("read")) {
