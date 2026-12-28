@@ -74,12 +74,14 @@ lyra update
 lyra update --full
 ```
 
+`lyra update` discards local `package-lock.json` changes left by npm, then fast-forwards. Other local edits still block the pull.
+
 ### Manual Install From Source
 
 ```bash
 git clone https://github.com/xxpisal/lyra.git ~/.lyra
 cd ~/.lyra
-npm install --ignore-scripts
+npm ci --ignore-scripts
 npm --prefix packages/ai run hydrate-model-data
 mkdir -p ~/.local/bin
 ln -sf "$PWD/lyra.sh" ~/.local/bin/lyra

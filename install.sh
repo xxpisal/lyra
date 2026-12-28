@@ -85,6 +85,14 @@ if [ "$NODE_OK" != "yes" ]; then
 fi
 
 if [ -d "$INSTALL_DIR/.git" ]; then
+	# npm can rewrite package-lock.json; that blocks the next fast-forward.
+	if ! git -C "$INSTALL_DIR" diff --quiet HEAD -- package-lock.json; then
+		git -C "$INSTALL_DIR" checkout HEAD -- package-lock.json >"$TMP_LOG" 2>&1 || {
+			printf "%sError:%s failed to restore package-lock.json in %s\n" "$RED" "$RESET" "$INSTALL_DIR" >&2
+			cat "$TMP_LOG" >&2
+			exit 1
+		}
+	fi
 	git -C "$INSTALL_DIR" pull --ff-only >"$TMP_LOG" 2>&1 || {
 		printf "%sError:%s failed to update %s\n" "$RED" "$RESET" "$INSTALL_DIR" >&2
 		cat "$TMP_LOG" >&2
@@ -103,7 +111,7 @@ LYRA_VER="$(node -e 'const fs = require("node:fs"); console.log(JSON.parse(fs.re
 printf "\n%sInstalling %sLyra %sversion: %s%s%s\n" "$MUTED" "$WHITE" "$MUTED" "$WHITE" "$LYRA_VER" "$RESET"
 draw_progress 20
 
-run_step 20 75 npm --prefix "$INSTALL_DIR" install --ignore-scripts
+run_step 20 75 npm --prefix "$INSTALL_DIR" ci --ignore-scripts
 run_step 75 95 npm --prefix "$INSTALL_DIR/packages/ai" run hydrate-model-data
 
 chmod +x "$INSTALL_DIR/lyra.sh"

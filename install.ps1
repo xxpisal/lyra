@@ -55,6 +55,14 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if (Test-Path (Join-Path $InstallDir ".git")) {
+	# npm can rewrite package-lock.json; that blocks the next fast-forward.
+	& git -C $InstallDir diff --quiet HEAD -- package-lock.json
+	if ($LASTEXITCODE -eq 1) {
+		Invoke-Quiet "git" @("-C", $InstallDir, "checkout", "HEAD", "--", "package-lock.json")
+	} elseif ($LASTEXITCODE -ne 0) {
+		Write-Error "Failed to check package-lock.json in $InstallDir."
+		exit $LASTEXITCODE
+	}
 	Invoke-Quiet "git" @("-C", $InstallDir, "pull", "--ff-only")
 } else {
 	Invoke-Quiet "git" @("clone", "--depth", "1", $RepoUrl, $InstallDir)
@@ -67,7 +75,7 @@ Write-Host ""
 Write-Host "${Muted}Installing ${White}Lyra ${Muted}version: ${White}$LyraVer${Reset}"
 Draw-Progress 20
 
-Invoke-Quiet "npm" @("--prefix", $InstallDir, "install", "--ignore-scripts")
+Invoke-Quiet "npm" @("--prefix", $InstallDir, "ci", "--ignore-scripts")
 Draw-Progress 75
 
 Invoke-Quiet "npm" @("--prefix", (Join-Path $InstallDir "packages\ai"), "run", "hydrate-model-data")

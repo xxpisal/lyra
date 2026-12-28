@@ -57,6 +57,30 @@ function readPackageVersion(repoDir: string): string {
 	}
 }
 
+/**
+ * Drop a local `package-lock.json` rewrite so `git pull --ff-only` can proceed.
+ * `git diff --quiet` is a trust boundary: exit 1 means the worktree differs from HEAD.
+ */
+function restorePackageLock(
+	run: RunCommandFn,
+	repoDir: string,
+	log: (message: string) => void,
+): LyraUpdateOutcome | undefined {
+	const lockDiff = run("git", ["diff", "--quiet", "HEAD", "--", "package-lock.json"], repoDir);
+	if (lockDiff.status === 0) return undefined;
+	if (lockDiff.status !== 1) {
+		const detail = lockDiff.stderr.trim() || lockDiff.stdout.trim();
+		return { kind: "error", message: `Failed to check package-lock.json: ${detail}` };
+	}
+	log("Discarding local package-lock.json changes so the update can fast-forward.");
+	const restore = run("git", ["checkout", "HEAD", "--", "package-lock.json"], repoDir);
+	if (restore.status !== 0) {
+		const detail = restore.stderr.trim() || restore.stdout.trim();
+		return { kind: "error", message: `Failed to restore package-lock.json: ${detail}` };
+	}
+	return undefined;
+}
+
 /** Resolve the Lyra repository root directory from `LYRA_HOME` or this module's location. */
 export function resolveLyraRepoDir(): string {
 	const fromHere = resolve(import.meta.dirname, "..", "..", "..");
@@ -72,6 +96,7 @@ export function resolveLyraRepoDir(): string {
 /**
  * Update a local Lyra checkout via `git pull --ff-only`, reinstalling dependencies
  * and re-hydrating model data only when relevant files changed (or when `full` is set).
+ * Local `package-lock.json` drift from npm is discarded; other local edits still block the pull.
  */
 export function runLyraUpdate(options: LyraUpdateOptions = {}): LyraUpdateOutcome {
 	const repoDir = options.repoDir ?? resolveLyraRepoDir();
@@ -93,6 +118,9 @@ export function runLyraUpdate(options: LyraUpdateOptions = {}): LyraUpdateOutcom
 	const oldHead = oldHeadRes.stdout.trim();
 
 	log(`Updating Lyra in ${repoDir}...`);
+	const restored = restorePackageLock(run, repoDir, log);
+	if (restored) return restored;
+
 	const pullRes = run("git", ["pull", "--ff-only"], repoDir);
 	if (pullRes.status !== 0) {
 		const detail = pullRes.stderr.trim() || pullRes.stdout.trim();
@@ -129,7 +157,7 @@ export function runLyraUpdate(options: LyraUpdateOptions = {}): LyraUpdateOutcom
 
 	if (needsInstall) {
 		log("Installing updated dependencies...");
-		const installRes = run("npm", ["install", "--ignore-scripts"], repoDir);
+		const installRes = run("npm", ["ci", "--ignore-scripts"], repoDir);
 		if (installRes.status !== 0) {
 			return {
 				kind: "error",

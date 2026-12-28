@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `lyra update` and the installers discard local `package-lock.json` drift before `git pull --ff-only`, and install with `npm ci --ignore-scripts` so npm does not rewrite the lockfile.
+
 ## [1.0.8] - 2026-12-28
 
 ### Added

@@ -121,6 +121,19 @@
         "packages/super-harness/src/runner.ts"
       ],
       "recordedAt": "2026-12-27T08:57:47.712Z"
+    },
+    {
+      "id": "11-discard-lockfile-drift-before-lyra-updat",
+      "title": "Discard lockfile drift before Lyra update",
+      "decision": "lyra update and the installers reset local package-lock.json to HEAD before git pull --ff-only, then install with npm ci --ignore-scripts. Other local edits still block the pull.",
+      "rationale": "npm install rewrites package-lock.json in ~/.lyra, and the next fast-forward refuses to overwrite it. The install checkout is not a place for local lock edits. npm ci installs from the lockfile without rewriting it, so the next update stays clean.",
+      "expectedPain": "medium",
+      "files": [
+        "packages/super-harness/src/update.ts",
+        "install.sh",
+        "install.ps1"
+      ],
+      "recordedAt": "2026-12-28T05:02:56.441Z"
     }
   ]
 }
