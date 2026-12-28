@@ -1,6 +1,6 @@
 {
 	"name": "@earendil-works/pi-super-harness",
-	"version": "1.0.8",
+	"version": "1.0.9",
 	"description": "Super harness orchestrator that routes tasks to specialized sub-harnesses or synthesizes new ones on demand",
 	"type": "module",
 	"bin": {

@@ -712,7 +712,7 @@ return total;`,
 	});
 
 	it("renders the one-line status strip and shortcut footer", () => {
-		expect(LYRA_VERSION).toBe("1.0.8");
+		expect(LYRA_VERSION).toBe("1.0.9");
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,

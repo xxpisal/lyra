@@ -75,7 +75,8 @@ it("renders bounded live and final invoke_harness edits without serializing prev
 	runner.mockImplementation(async (_request, { onEvent, onActivity } = {}) => {
 		onEvent?.({ kind: "start", ...params });
 		const live = render(updates[0], true);
-		expect(live.render(160).join("\n")).toContain("coding › working");
+		// Only the footer should spin while the specialist works.
+		expect(live.render(160).join("\n").trim()).toBe("coding › working");
 		const edit = { harnessId: params.harnessId, id: "edit-1", tool: "edit" };
 		const args = { path: "src/preview.ts", newText: "raw-input" };
 		onActivity?.({ kind: "start", ...edit, args });

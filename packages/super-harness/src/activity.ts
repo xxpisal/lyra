@@ -46,14 +46,12 @@ export class ToolActivity {
 	// Lyra's existing work timer requests TUI frames; no timer or tool updates per row.
 	live(theme: Theme, expanded: boolean, harnessId: string) {
 		const text = new Text("", 0, 0);
-		const name = safeText(harnessId, 32);
-		const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+		const working = theme.fg("accent", `${safeText(harnessId, 32)} › working`);
 		return {
 			invalidate: () => text.invalidate(),
 			render: (width: number) => {
-				const frame = frames[Math.floor(Date.now() / 120) % frames.length];
 				const rows = this.render(theme, expanded, false);
-				text.setText([rows, theme.fg("accent", `${frame} ${name} › working`)].filter(Boolean).join("\n"));
+				text.setText(rows ? `${rows}\n${working}` : working);
 				return text.render(width);
 			},
 		};
