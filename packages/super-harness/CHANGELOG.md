@@ -4,6 +4,7 @@
 
 ### Added
 
+- Standalone npm package `@pisal.inc/lyra` (`npm install -g @pisal.inc/lyra`) that vendors the local workspace runtime.
 - Interactive startup checks the latest GitHub Release and shows a quiet update notice under the idle LYRA subtitle.
 
 ### Fixed
