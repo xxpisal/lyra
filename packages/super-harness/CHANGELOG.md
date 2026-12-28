@@ -5,6 +5,11 @@
 ### Added
 
 - Standalone npm package `@pisal.inc/lyra` (`npm install -g @pisal.inc/lyra`) that vendors the local workspace runtime.
+- Interactive startup checks the latest GitHub Release and shows a quiet update notice under the idle LYRA subtitle.
+
+### Fixed
+
+- The activity sanitizer test uses a complete SGR sequence so stripped edit diffs still keep visible text.
 
 ## [1.0.9] - 2026-12-28
 
