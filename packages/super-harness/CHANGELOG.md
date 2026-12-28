@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-28
+
 ### Changed
 
 - Interactive header is a one-line status strip with cwd, context tokens, and calendar-month factory ledger spend. The footer is a quiet shortcut bar.
