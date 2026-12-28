@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
@@ -13,6 +14,7 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import type { ToolActivityEvent } from "./activity.ts";
 import { appendAuditEntry } from "./audit.ts";
 import { unfinishedWorkDisclosure } from "./behavior-spec.ts";
 import { isFastFallbackDisabled } from "./factory.ts";
@@ -147,6 +149,7 @@ export interface RunSubHarnessOptions {
 	agentDir?: string;
 	/** Shared ModelRuntime (auth + model catalog) from the parent session. */
 	modelRuntime?: ModelRuntime;
+	accountProvider?: Provider<"openai-codex-responses">;
 	/** Optional ModelRegistry fallback (e.g. from ExtensionContext) for resolving spec.model. */
 	modelRegistry?: ModelRegistry;
 	/** Default model inherited from the parent when the sub-harness does not specify one. */
@@ -175,6 +178,8 @@ export interface RunSubHarnessOptions {
 	signal?: AbortSignal;
 	/** Streaming event callback for progress display. */
 	onEvent?: (event: SubHarnessEvent) => void;
+	/** In-process tool activity with raw arguments and results. */
+	onActivity?: (event: ToolActivityEvent) => void;
 }
 
 function resolveTierModelId(
@@ -568,6 +573,14 @@ async function runSubHarnessAttempt(
 			},
 		];
 
+		const accountProvider = options.accountProvider;
+		if (accountProvider) {
+			extensionFactories.push({
+				name: "codex-accounts",
+				factory: (pi) => pi.registerProvider(accountProvider),
+			});
+		}
+
 		if (resolvedTools.includes("read")) {
 			extensionFactories.push({
 				name: `read-context:${spec.id}`,
@@ -631,6 +644,7 @@ async function runSubHarnessAttempt(
 	};
 	options.signal?.addEventListener("abort", onAbort, { once: true });
 
+	const activityRunId = options.onActivity ? randomUUID() : undefined;
 	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
 		switch (event.type) {
 			case "message_update":
@@ -645,6 +659,13 @@ async function runSubHarnessAttempt(
 				break;
 			case "tool_execution_start":
 				if (!readOnlyTools.has(event.toolName)) recovery.blocked = true;
+				options.onActivity?.({
+					kind: "start",
+					id: `${activityRunId}:${event.toolCallId}`,
+					harnessId: spec.id,
+					tool: event.toolName,
+					args: event.args,
+				});
 				options.onEvent?.({
 					kind: "tool_start",
 					harnessId: spec.id,
@@ -653,6 +674,14 @@ async function runSubHarnessAttempt(
 				});
 				break;
 			case "tool_execution_end":
+				options.onActivity?.({
+					kind: "end",
+					id: `${activityRunId}:${event.toolCallId}`,
+					harnessId: spec.id,
+					tool: event.toolName,
+					isError: event.isError,
+					result: event.result,
+				});
 				options.onEvent?.({
 					kind: "tool_end",
 					harnessId: spec.id,

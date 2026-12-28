@@ -1,6 +1,14 @@
 # `@earendil-works/pi-super-harness` (Lyra)
 
-The core Super Harness package powering **Lyra** (`lyra` v1.0.7) — a top-level router and orchestrator built on [Pi](https://pi.dev) that dispatches tasks to specialized domain sub-harnesses or synthesizes new ones on demand.
+The core Super Harness package powering **Lyra** (`lyra` v1.0.8) — a top-level router and orchestrator built on [Pi](https://pi.dev) that dispatches tasks to specialized domain sub-harnesses or synthesizes new ones on demand.
+
+## Codex accounts
+
+Run `/accounts add personal` and complete the browser sign-in. Repeat with a different alias and browser account for each login. Signing in again with the same identity updates its credentials, not its priority. The first account activates the pool for Codex. Select Codex with `/model` if necessary.
+
+Use `/accounts auto on` to allow the same request and conversation to be sent to another account on a confirmed Codex usage limit. Only pool accounts authorized for the same project. `/accounts` shows the active alias (`*`), ranks and known cooldowns. `/accounts priority personal 1` sets a rank (lower first); `/accounts switch personal` selects manually. `/accounts auto off` stops automatic switching. `/accounts remove personal` removes a login; removing the last restores normal Pi authentication.
+
+Lyra switches only before streaming starts and keeps the new account active. A reset makes an account eligible again; without a reported reset Lyra retries eligibility after one minute. If all accounts are limited, wait and ask Lyra to continue or choose another model. Credentials are stored as plaintext in the private `lyra-accounts/codex.json` under the agent directory. Protect that directory and its backups.
 
 ## Features
 

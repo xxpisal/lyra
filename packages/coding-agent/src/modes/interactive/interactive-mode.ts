@@ -4873,7 +4873,7 @@ export class InteractiveMode {
 		const name = model?.name || model?.id || "no-model";
 		const thinking = this.session.thinkingLevel || "off";
 		const mode = this.isBashMode ? "bash" : thinking;
-		this.editor.setBottomLabel(`${name} (${thinking}) · ${mode}`);
+		this.editor.setBottomLabel(`${name} · ${mode}`);
 	}
 
 	private cycleThinkingLevel(): void {

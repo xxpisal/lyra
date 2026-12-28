@@ -712,7 +712,7 @@ return total;`,
 	});
 
 	it("renders the one-line status strip and shortcut footer", () => {
-		expect(LYRA_VERSION).toBe("1.0.7");
+		expect(LYRA_VERSION).toBe("1.0.8");
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,
@@ -749,24 +749,31 @@ return total;`,
 	});
 
 	it("renders a centered idle LYRA wordmark and keeps it off the status strip", () => {
-		const fakeTheme = {
-			getColorMode: () => "truecolor" as const,
-			fg: (_token: string, text: string) => text,
-			bold: (text: string) => text,
-		} as unknown as Parameters<typeof renderLyraIdleLogoLines>[0];
+		const themeFor = (mode: "truecolor" | "256color") =>
+			({
+				getColorMode: () => mode,
+				fg: (_token: string, text: string) => text,
+				bold: (text: string) => text,
+			}) as unknown as Parameters<typeof renderLyraIdleLogoLines>[0];
+		const fakeTheme = themeFor("truecolor");
+		const colored = renderLyraIdleLogoLines(fakeTheme, 80, `v${LYRA_VERSION} · Grok 4.7 medium`);
+		expect(colored[0]).toContain("\x1b[38;2;255;133;128m");
+		expect(colored[5]).toContain("\x1b[38;2;189;16;41m");
+		expect(renderLyraIdleLogoLines(themeFor("256color"), 80, "v")[0]).toContain("\x1b[38;5;");
 
-		const idle = renderLyraIdleLogoLines(fakeTheme, 80, `v${LYRA_VERSION} · Grok 4.7 medium`).map((line) =>
+		const idle = colored.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+		expect(idle).toHaveLength(8);
+		expect(idle[0]?.trim()).toBe("▓▓      ▒▒    ██ ▓▓▓▓██    ▓▓▓██");
+		expect(idle[0]?.startsWith(" ")).toBe(true);
+		expect(idle.filter((line) => /[▓▒█]/.test(line))).toHaveLength(6);
+		expect(idle.at(-1)).toContain(`v${LYRA_VERSION} · Grok 4.7 medium`);
+
+		const compact = renderLyraIdleLogoLines(fakeTheme, 20, "compact").map((line) =>
 			line.replace(/\x1b\[[0-9;]*m/g, ""),
 		);
-		expect(idle).toHaveLength(5);
-		expect(idle.some((line) => line.includes("█▀▀▄"))).toBe(true);
-		expect(idle.some((line) => line.includes("██╗"))).toBe(false);
-		expect(idle.at(-1)).toContain(`v${LYRA_VERSION} · Grok 4.7 medium`);
-		const wordmark = idle.find((line) => line.includes("█▀▀▄")) ?? "";
-		expect(wordmark.startsWith(" ")).toBe(true);
-		expect(wordmark.trim()).toBe("█  ▀▄ ▄▀ █▀▀▄ ▄▀█");
-		expect(idle.some((line) => line.includes("█▀▀  █▀█"))).toBe(true);
-		expect(idle.filter((line) => /[█▀▄]/.test(line))).toHaveLength(3);
+		expect(compact).toHaveLength(5);
+		expect(compact[0]?.trim()).toBe("█  ▀▄ ▄▀ █▀▀▄ ▄▀█");
+		expect(renderLyraIdleLogoLines(fakeTheme, 4, "narrow").join("")).toContain("LYRA");
 
 		const header = renderLyraHeaderLines(fakeTheme, 80, {
 			harnessCount: 4,
@@ -774,6 +781,6 @@ return total;`,
 			cwd: "/tmp/demo-repo",
 		});
 		expect(header).toHaveLength(1);
-		expect(header[0]).not.toContain("█▀▀▄");
+		expect(header[0]).not.toContain("▓▓▓▓██");
 	});
 });

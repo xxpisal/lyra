@@ -9,6 +9,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { registerAccounts } from "./accounts.ts";
+import { ToolActivity } from "./activity.ts";
 import { appendAuditEntry } from "./audit.ts";
 import { formatBehaviorSpecForPrompt } from "./behavior-spec.ts";
 import { registerBenchmark } from "./benchmark/command.ts";
@@ -584,6 +586,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		let registry = options.registry ?? new HarnessRegistry(options);
 		let runner = new SubHarnessRunner(registry);
 		const checkpoints = new CheckpointManager();
+		// Keep previews local to the TUI, never serialized into session history or model messages.
+		const previews = new WeakMap<object, ToolActivity>();
+		function preview<T extends InvokeHarnessDetails | RunSwarmDetails>(details: T, activity?: ToolActivity): T {
+			if (activity) previews.set(details, activity);
+			return details;
+		}
 		let cachedVerifyCwd: string | undefined;
 		let cachedVerifyCommands: DetectedVerifyCommand[] = [];
 		const providerHealth = new ProviderHealthTracker();
@@ -608,6 +616,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		let idleTick = 0;
 		let gitDirtyCount = 0;
 		const sessionUsage = createEmptyUsage();
+		const accountProvider = registerAccounts(pi, options.agentDir, () => runner.disposeSessions());
 		const recall = registerMemory(pi);
 		const performance = registerPerformance(pi);
 		const workspaces = registerWorkspaces(pi);
@@ -828,7 +837,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			updateIdleStatus(ctx);
 		});
 
-		pi.on("agent_start", () => {
+		const runningTools = new Map<string, string>();
+		pi.on("agent_start", (_event, ctx) => {
+			runningTools.clear();
+			if (ctx?.mode === "tui") ctx.ui.setWorkingMessage?.("Lyra › thinking");
 			isWorking = true;
 			workStartedAt = Date.now();
 			workTick = 0;
@@ -839,7 +851,11 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			requestUiRender?.();
 		});
 
-		pi.on("tool_execution_start", (event) => {
+		pi.on("tool_execution_start", (event, ctx) => {
+			if (ctx?.mode === "tui") {
+				runningTools.set(event.toolCallId, event.toolName);
+				ctx.ui.setWorkingMessage?.(`Lyra › ${event.toolName}`);
+			}
 			if (!isWorking) {
 				isWorking = true;
 				workStartedAt = Date.now();
@@ -852,7 +868,17 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			}
 		});
 
-		pi.on("tool_execution_end", () => {
+		pi.on("tool_execution_end", (event, ctx) => {
+			if (ctx?.mode === "tui" && isWorking) {
+				runningTools.delete(event.toolCallId);
+				const current = runningTools.values().next().value;
+				ctx.ui.setWorkingMessage?.(`Lyra › ${current ?? "thinking"}`);
+				if (current) {
+					activityText = `lyra › ${current}`;
+					requestUiRender?.();
+					return;
+				}
+			}
 			if (isWorking && !activeHarnessLabel) {
 				activityText = "lyra › thinking";
 				requestUiRender?.();
@@ -973,6 +999,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.on("agent_end", (_event, ctx) => {
+			runningTools.clear();
+			if (ctx.mode === "tui") ctx.ui.setWorkingMessage?.();
 			isWorking = false;
 			activityText = undefined;
 			stepIndex = undefined;
@@ -1194,6 +1222,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					};
 				}
 
+				const activity = ctx.mode === "tui" ? new ToolActivity() : undefined;
 				let outcome: InvokeHarnessOutcome;
 				if (workspaces() && parsed.request.kind === "parallel") {
 					const { tasks } = parsed.request;
@@ -1222,10 +1251,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				stepIndex = totalSteps > 1 ? 1 : undefined;
 				try {
 					outcome = await runner.execute(parsed.request, {
+						onActivity: activity?.record.bind(activity),
 						performance,
 						cwd: ctx.cwd,
 						agentDir: options.agentDir,
 						modelRuntime: options.modelRuntime,
+						accountProvider: accountProvider(),
 						modelRegistry: ctx.modelRegistry,
 						defaultModel: ctx.model,
 						defaultThinkingLevel: pi.getThinkingLevel(),
@@ -1250,7 +1281,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 								requestUiRender?.();
 								onUpdate?.({
 									content: [{ type: "text", text: `[${event.harnessId}] running...` }],
-									details: { kind: "progress", activeHarnessId: event.harnessId, status: "running" },
+									details: preview(
+										{ kind: "progress", activeHarnessId: event.harnessId, status: "running" },
+										activity,
+									),
 								});
 							} else if (event.kind === "tool_start") {
 								activeHarnessLabel = `${event.harnessId}:${event.toolName}`;
@@ -1262,12 +1296,15 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 								requestUiRender?.();
 								onUpdate?.({
 									content: [{ type: "text", text: `[${event.harnessId}] tool: ${event.toolName}` }],
-									details: {
-										kind: "progress",
-										activeHarnessId: event.harnessId,
-										status: "tool",
-										toolName: event.toolName,
-									},
+									details: preview(
+										{
+											kind: "progress",
+											activeHarnessId: event.harnessId,
+											status: "tool",
+											toolName: event.toolName,
+										},
+										activity,
+									),
 								});
 							}
 						},
@@ -1292,7 +1329,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 
 				return {
 					content: [{ type: "text", text: formatOutcomeText(outcome, "router") }],
-					details: { kind: "completed", outcome },
+					details: preview({ kind: "completed", outcome }, activity),
 				};
 			},
 			renderCall(args, theme) {
@@ -1317,6 +1354,9 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			},
 			renderResult(result, { expanded }, theme) {
 				const details = result.details;
+				const activity = details && previews.get(details);
+				if (activity && details?.kind === "progress")
+					return activity.live(theme, expanded, details.activeHarnessId);
 				if (!details || details.kind !== "completed") {
 					const first = result.content[0];
 					return new Text(first?.type === "text" ? first.text : "", 0, 0);
@@ -1325,11 +1365,13 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				const summary = outcome.results
 					.map((r) => `${r.harnessId}:${r.kind === "completed" ? "ok" : r.kind}`)
 					.join(", ");
-				const header = `${summary} (${formatUsageSummary(outcome)})`;
-				if (!expanded) {
-					return new Text(theme.fg("muted", header), 0, 0);
-				}
-				return new Text(`${theme.fg("muted", header)}\n${formatOutcomeText(outcome, "expanded")}`, 0, 0);
+				const header = theme.fg("muted", `${summary} (${formatUsageSummary(outcome)})`);
+				const rows = activity?.render(theme, expanded, true);
+				return new Text(
+					[rows, header, expanded && formatOutcomeText(outcome, "expanded")].filter(Boolean).join("\n"),
+					0,
+					0,
+				);
 			},
 		});
 
@@ -1391,6 +1433,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				"Run a multi-surface swarm investigation: parallel surface-area agents + optional cross-surface pattern agents -> triage judge (page_now / queue_review / clean_run / degraded if any source failed).",
 			parameters: RunSwarmParams,
 			async execute(_toolCallId, params, signal, onUpdate, ctx) {
+				const activity = ctx.mode === "tui" ? new ToolActivity() : undefined;
 				let outcome: SwarmRunOutcome;
 				try {
 					outcome = await runSwarm(
@@ -1405,8 +1448,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						{
 							cwd: ctx.cwd,
 							agentDir: options.agentDir,
+							onActivity: activity?.record.bind(activity),
 							performance,
 							modelRuntime: options.modelRuntime,
+							accountProvider: accountProvider(),
 							modelRegistry: ctx.modelRegistry,
 							defaultModel: ctx.model,
 							defaultThinkingLevel: pi.getThinkingLevel(),
@@ -1422,7 +1467,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 									requestUiRender?.();
 									onUpdate?.({
 										content: [{ type: "text", text: `[swarm:${activeHarnessLabel}] running...` }],
-										details: { kind: "progress", activeHarnessId: event.harnessId },
+										details: preview({ kind: "progress", activeHarnessId: event.harnessId }, activity),
 									});
 								}
 							},
@@ -1437,8 +1482,17 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					outcome.failedSurfaces.length > 0 ? `\nFailed surfaces: ${outcome.failedSurfaces.join(", ")}` : "";
 				return {
 					content: [{ type: "text", text: `[triage: ${outcome.bucket}]${failedNote}\n${outcome.summary}` }],
-					details: { kind: "completed", outcome },
+					details: preview({ kind: "completed", outcome }, activity),
 				};
+			},
+			renderResult(result, { expanded }, theme) {
+				const details = result.details;
+				const activity = details && previews.get(details);
+				if (activity && details?.kind === "progress")
+					return activity.live(theme, expanded, details.activeHarnessId);
+				const first = result.content[0];
+				const text = first?.type === "text" ? first.text : "";
+				return new Text([activity?.render(theme, expanded, true), text].filter(Boolean).join("\n"), 0, 0);
 			},
 			renderCall(args, theme) {
 				const sCount = Array.isArray(args.surfaceTasks) ? args.surfaceTasks.length : 0;

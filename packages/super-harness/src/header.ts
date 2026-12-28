@@ -1,10 +1,10 @@
 import { homedir } from "node:os";
 import { keyText, type Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { parseColor, styleText, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { formatFactoryMonthReadout } from "./ledger.ts";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.0.7";
+export const LYRA_VERSION = "1.0.8";
 
 export interface LyraHeaderState {
 	harnessCount: number;
@@ -37,10 +37,17 @@ export interface LyraFooterState {
 	tick?: number;
 }
 
-// Compact 3-row LYRA wordmark. Fill is off-white; half-blocks stay in the same monochrome face.
-const LYRA_WORDMARK: readonly string[] = ["█  ▀▄ ▄▀ █▀▀▄ ▄▀█", "█   ▀█▀  █▀▀  █▀█", "▀▀▀  █   ▀ ▀  ▀ ▀"];
-
-const LYRA_WORDMARK_WIDTH = 17;
+// Each row shares the same left edge so the stepped strokes stay aligned.
+const LYRA_WORDMARK = [
+	"▓▓      ▒▒    ██ ▓▓▓▓██    ▓▓▓██",
+	"▒▒       ▒▒  ▓█   ▓▓  ██  ▒▓  ▓██",
+	"▒▒        ▒▓▓▓    ▒▓  ▓█ ▒▓     ██",
+	"▒▒         ▒▒     ▒▒▓▓▓  ▒▒▓▓▓▓▓▓█",
+	"██    ▓█   ▒▒     ▒▒  ▓▓ ██    ▓▓",
+	" ███▓▓▓    ██    ██    ▓▓ ██   ▒▒",
+];
+const COMPACT_WORDMARK = ["█  ▀▄ ▄▀ █▀▀▄ ▄▀█", "█   ▀█▀  █▀▀  █▀█", "▀▀▀  █   ▀ ▀  ▀ ▀"];
+const RED_GRADIENT = ["#ff8580", "#ff6059", "#ff4039", "#f22a30", "#db182b", "#bd1029"].map(parseColor);
 
 function formatCwd(cwd: string): string {
 	const home = homedir();
@@ -56,38 +63,19 @@ function centerLine(line: string, width: number): string {
 	return `${" ".repeat(pad)}${line}`;
 }
 
-function colorizeWordmarkLine(line: string, theme: Theme): string {
-	let out = "";
-	let i = 0;
-	while (i < line.length) {
-		const ch = line[i]!;
-		if (ch === " ") {
-			let j = i + 1;
-			while (j < line.length && line[j] === " ") j++;
-			out += line.slice(i, j);
-			i = j;
-			continue;
-		}
-		const fill = ch === "█" || ch === "▀" || ch === "▄";
-		let j = i + 1;
-		while (j < line.length && line[j] !== " " && (line[j] === "█" || line[j] === "▀" || line[j] === "▄") === fill)
-			j++;
-		out += theme.fg(fill ? "text" : "muted", line.slice(i, j));
-		i = j;
-	}
-	return out;
-}
-
 /** Centered idle wordmark for the empty startup canvas. */
 export function renderLyraIdleLogoLines(theme: Theme, width: number, subtitle: string): string[] {
-	const rows =
-		width > 0 && width < LYRA_WORDMARK_WIDTH
-			? [theme.bold(theme.fg("text", "LYRA")), theme.fg("dim", subtitle)]
-			: [...LYRA_WORDMARK.map((line) => colorizeWordmarkLine(line, theme)), "", theme.fg("dim", subtitle)];
-	return rows.map((line) => {
-		const centered = centerLine(line, width);
-		return width > 0 ? truncateToWidth(centered, width) : centered;
+	const art = [LYRA_WORDMARK, COMPACT_WORDMARK, ["LYRA"]].find(
+		(lines) => width <= 0 || lines.every((line) => visibleWidth(line) <= width),
+	) ?? ["LYRA"];
+	const padding = " ".repeat(Math.max(0, Math.floor((width - Math.max(...art.map(visibleWidth))) / 2)));
+	const rows = art.map((line, i) => {
+		const index = art.length === 1 ? 2 : Math.round((i * (RED_GRADIENT.length - 1)) / (art.length - 1));
+		return padding + styleText(line, { fg: RED_GRADIENT[index] }, theme.getColorMode());
 	});
+	if (art.length > 1) rows.push("");
+	rows.push(centerLine(theme.fg("dim", subtitle), width));
+	return width > 0 ? rows.map((line) => truncateToWidth(line, width)) : rows;
 }
 
 function formatCompactTokens(count: number): string {

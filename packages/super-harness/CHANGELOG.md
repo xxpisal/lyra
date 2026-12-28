@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-28
+
+### Added
+
+- `/accounts` manages Codex OAuth logins and opt-in priority failover on account usage limits before streaming starts.
+- Invoke and swarm results show bounded sub-harness tool activity, timing, and expanded edit diffs.
+- Idle startup wordmark uses a six-row shaded LYRA mark with a red gradient. Narrow terminals keep the compact mark.
+
 ## [1.0.7] - 2026-12-28
 
 ### Changed
