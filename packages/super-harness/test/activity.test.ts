@@ -67,7 +67,7 @@ describe("ToolActivity", () => {
 		activity.record({
 			...end,
 			harnessId,
-			result: { details: { diff: `+1 ${key}\n-2 password=hunter2\n+3 \x1b[32mok\x07` } },
+			result: { details: { diff: `+1 ${key}\n-2 password=hunter2\n+3 \x1b[32mok\x1b[0m\x07` } },
 		});
 		const rendered = activity.render(theme, true, true);
 		expect(rendered).toContain("+3 ok");

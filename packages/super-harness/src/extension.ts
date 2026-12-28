@@ -88,6 +88,13 @@ import type {
 	ToolLoadoutSpec,
 } from "./types.ts";
 import {
+	checkLatestLyraRelease,
+	formatLyraUpdateNotice,
+	isNewerLyraVersion,
+	readFreshCachedLyraVersion,
+	shouldRunLyraUpdateCheck,
+} from "./update-check.ts";
+import {
 	type DetectedVerifyCommand,
 	detectProjectVerification,
 	formatDetectedVerifyForPrompt,
@@ -622,6 +629,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		const workspaces = registerWorkspaces(pi);
 		let codingEvaluation: AbortController | undefined;
 		let requestUiRender: (() => void) | undefined;
+		let availableUpdateNotice: string | undefined;
+
+		const applyAvailableUpdate = (latest: string | undefined): void => {
+			if (!latest || !isNewerLyraVersion(latest, LYRA_VERSION)) return;
+			availableUpdateNotice = formatLyraUpdateNotice(LYRA_VERSION, latest);
+		};
 
 		const stopIdleTimer = (): void => {
 			if (idleTimer) {
@@ -791,12 +804,28 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						invalidate() {},
 					};
 				});
-				ctx.ui.setIdleSplash((_tui, theme) => {
+				if (shouldRunLyraUpdateCheck(ctx.mode)) {
+					applyAvailableUpdate(readFreshCachedLyraVersion());
+					void checkLatestLyraRelease()
+						.then((latest) => {
+							const previous = availableUpdateNotice;
+							applyAvailableUpdate(latest);
+							if (availableUpdateNotice !== previous) requestUiRender?.();
+						})
+						.catch(() => {});
+				}
+				ctx.ui.setIdleSplash((tui, theme) => {
+					requestUiRender = () => tui.requestRender();
 					return {
 						render(width: number): string[] {
 							const model = ctx.model?.name || ctx.model?.id || "Grok 4.7";
 							const thinking = pi.getThinkingLevel();
-							return renderLyraIdleLogoLines(theme, width, `v${LYRA_VERSION} · ${model} ${thinking}`);
+							return renderLyraIdleLogoLines(
+								theme,
+								width,
+								`v${LYRA_VERSION} · ${model} ${thinking}`,
+								availableUpdateNotice,
+							);
 						},
 						invalidate() {},
 					};
