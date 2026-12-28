@@ -7,7 +7,7 @@ The core Super Harness package powering **Lyra** (`lyra` v1.0.6) — a top-level
 - **Dynamic Routing & Synthesis**: Built-in sub-harnesses (`coding`, `research`, `verify`, `reviewer`, `statechart`, `browser`, `security`, `triage`, `general`) plus on-demand creation (`create_harness`), persistence (`promote_harness`), and redundancy auditing (`audit_harnesses`).
 - **Execution Modes**: Single, bounded parallel fan-out, phased-handoff chains (`{previous}`, `{handoff_notes}`, per-phase retries), and multi-surface + cross-surface pattern swarms with deterministic triage judging (`run_swarm`).
 - **Two-Sided Guardrails**: Outgoing `permissionGate` + deterministic anti-slop `qualityGate` on `tool_call`; incoming prompt-injection `inputFirewall` (`flag`, `redact`, `block`) and result truncation on `tool_result`.
-- **Context & Decisions**: Repo-local `.pi/feature-map.json` and `.pi/decisions.json`, live token/cost budgets (`LYRA_MAX_COST_USD`, `LYRA_MAX_TOKENS`), monthly factory caps (`LYRA_MONTHLY_BUDGET_USD`, `LYRA_MONTHLY_MAX_TOKENS`), compaction, prompt-cache warming, and `fast`/`balanced`/`deep` model tiering. Headless `lyra factory "<task>"` waits for the workflow, runs a zero-token shell verify gate, and exits non-zero unless verification passes. `lyra factory --issue <n>` turns a GitHub issue into a branch and pull request.
+- **Context & Decisions**: Repo-local `.pi/feature-map.json` and `.pi/decisions.json`, live token/cost budgets (`LYRA_MAX_COST_USD`, `LYRA_MAX_TOKENS`), optional monthly factory caps (`/budget monthly <usd>`, `--monthly-budget <usd>`, `LYRA_MONTHLY_BUDGET_USD`, `LYRA_MONTHLY_MAX_TOKENS`), compaction, prompt-cache warming, and `fast`/`balanced`/`deep` model tiering. Headless `lyra factory "<task>"` waits for the workflow, runs a zero-token shell verify gate, and exits non-zero unless verification passes. `lyra factory --issue <n>` turns a GitHub issue into a branch and pull request.
 - **Extensible Auth**: Generic OAuth 2.0 + PKCE provider loader (`~/.pi/agent/oauth-providers.json`).
 
 ## Quick Start
@@ -34,7 +34,7 @@ lyra factory "add rate limiting to the login endpoint"
 
 `/factory` stops after 2 fix rounds by default (`LYRA_FACTORY_MAX_FIX_ROUNDS`). Headless runs then execute the detected typecheck/lint/test/build commands in the shell (0 AI tokens) and exit `0` only when those checks pass. Skip that gate with `--no-verify-gate`. Use `LYRA_MAX_COST_USD` / `/budget` for spend and `LYRA_MAX_TOKENS` / `/budget tokens <n>` when a custom model reports `$0` cost.
 
-Each factory run appends to `~/.lyra/factory-ledger.jsonl` (`LYRA_LEDGER_PATH`). Before a headless run, Lyra sums the current calendar month and refuses to start when `LYRA_MONTHLY_BUDGET_USD` or `LYRA_MONTHLY_MAX_TOKENS` is already reached.
+Each factory run appends to `~/.lyra/factory-ledger.jsonl` (`LYRA_LEDGER_PATH`). There is no default USD cap. Set one with `/budget monthly <usd>` (saved in `~/.lyra/budget.json`), `lyra factory --monthly-budget <usd>`, or `LYRA_MONTHLY_BUDGET_USD`. Precedence is CLI flag, then env var, then saved config. Before a headless run, Lyra sums the current calendar month and refuses to start when that USD cap or `LYRA_MONTHLY_MAX_TOKENS` is already reached.
 
 Ticket to PR:
 

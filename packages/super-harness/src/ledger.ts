@@ -1,7 +1,7 @@
 /** Append-only factory cost ledger and monthly spend/token caps. */
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -25,6 +25,93 @@ export interface FactoryMonthTotals {
 export function factoryLedgerPath(): string {
 	const override = process.env.LYRA_LEDGER_PATH?.trim();
 	return override || join(homedir(), ".lyra", "factory-ledger.jsonl");
+}
+
+export function factoryBudgetPath(): string {
+	const override = process.env.LYRA_BUDGET_PATH?.trim();
+	return override || join(homedir(), ".lyra", "budget.json");
+}
+
+function parsePositiveUsd(raw: string | undefined): number | undefined {
+	if (raw === undefined) return undefined;
+	const parsed = Number(raw.trim().replace(/^\$/, ""));
+	return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function formatUsdCap(budget: number): string {
+	return budget % 1 === 0 ? budget.toFixed(0) : budget.toFixed(2);
+}
+
+/** Saved monthly USD cap from `~/.lyra/budget.json`, if the user set one. */
+export function readSavedMonthlyBudgetUsd(path = factoryBudgetPath()): number | undefined {
+	if (!existsSync(path)) return undefined;
+	try {
+		const parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
+		if (!parsed || typeof parsed !== "object") return undefined;
+		const monthlyUsd = (parsed as { monthlyUsd?: unknown }).monthlyUsd;
+		return typeof monthlyUsd === "number" && Number.isFinite(monthlyUsd) && monthlyUsd > 0 ? monthlyUsd : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Persist or clear the saved monthly USD cap. */
+export function writeSavedMonthlyBudgetUsd(usd: number | undefined, path = factoryBudgetPath()): void {
+	mkdirSync(dirname(path), { recursive: true });
+	const body = usd === undefined ? "{}\n" : `${JSON.stringify({ monthlyUsd: usd })}\n`;
+	writeFileSync(path, body, "utf-8");
+}
+
+/**
+ * Effective monthly USD cap.
+ * Precedence: CLI `--monthly-budget` > `LYRA_MONTHLY_BUDGET_USD` > saved user config > uncapped.
+ */
+export function resolveMonthlyBudgetUsd(): number | undefined {
+	const cli = parsePositiveUsd(process.env.LYRA_MONTHLY_BUDGET_CLI);
+	if (cli !== undefined) return cli;
+	const env = parsePositiveUsd(process.env.LYRA_MONTHLY_BUDGET_USD);
+	if (env !== undefined) return env;
+	return readSavedMonthlyBudgetUsd();
+}
+
+export interface MonthlyBudgetCliParse {
+	args: string[];
+	usd?: number;
+	error?: string;
+}
+
+/** Pull `--monthly-budget <usd>` out of CLI args and record it as the per-run override. */
+export function takeMonthlyBudgetCliArg(args: readonly string[]): MonthlyBudgetCliParse {
+	const rest: string[] = [];
+	let usd: number | undefined;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i];
+		if (arg === "--monthly-budget") {
+			const parsed = parsePositiveUsd(args[i + 1]);
+			if (parsed === undefined) {
+				return { args: [...args], error: "Usage: lyra factory --monthly-budget <usd>" };
+			}
+			usd = parsed;
+			i += 1;
+			continue;
+		}
+		if (arg.startsWith("--monthly-budget=")) {
+			const parsed = parsePositiveUsd(arg.slice("--monthly-budget=".length));
+			if (parsed === undefined) {
+				return { args: [...args], error: "Usage: lyra factory --monthly-budget <usd>" };
+			}
+			usd = parsed;
+			continue;
+		}
+		rest.push(arg);
+	}
+	return usd === undefined ? { args: rest } : { args: rest, usd };
+}
+
+export function applyMonthlyBudgetCliArg(args: readonly string[]): MonthlyBudgetCliParse {
+	const parsed = takeMonthlyBudgetCliArg(args);
+	if (parsed.usd !== undefined) process.env.LYRA_MONTHLY_BUDGET_CLI = String(parsed.usd);
+	return parsed;
 }
 
 export function readGitBranch(cwd: string): string {
@@ -88,24 +175,23 @@ function formatCompactCount(count: number): string {
 /** Compact calendar-month spend for the TUI status strip. Empty ledger and no caps return undefined. */
 export function formatFactoryMonthReadout(now = new Date(), path = factoryLedgerPath()): string | undefined {
 	const totals = sumFactoryMonth(readFactoryLedger(path), now);
-	const budget = Number(process.env.LYRA_MONTHLY_BUDGET_USD);
+	const budget = resolveMonthlyBudgetUsd();
 	const maxTokens = Number(process.env.LYRA_MONTHLY_MAX_TOKENS);
-	const hasBudget = Number.isFinite(budget) && budget > 0;
+	const hasBudget = budget !== undefined;
 	const hasTokenCap = Number.isFinite(maxTokens) && maxTokens > 0;
 	if (totals.costUsd <= 0 && totals.tokens <= 0 && !hasBudget && !hasTokenCap) return undefined;
 
 	const parts: string[] = [];
 	if (hasTokenCap) parts.push(`${formatCompactCount(totals.tokens)} / ${formatCompactCount(maxTokens)}`);
-	if (hasBudget)
-		parts.push(`$${totals.costUsd.toFixed(2)}/$${budget % 1 === 0 ? budget.toFixed(0) : budget.toFixed(2)}`);
+	if (budget !== undefined) parts.push(`$${totals.costUsd.toFixed(2)}/$${formatUsdCap(budget)}`);
 	else if (totals.costUsd > 0) parts.push(`$${totals.costUsd.toFixed(2)}`);
 	return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 export function monthlyFactoryCapMessage(now = new Date(), path = factoryLedgerPath()): string | undefined {
 	const totals = sumFactoryMonth(readFactoryLedger(path), now);
-	const budget = Number(process.env.LYRA_MONTHLY_BUDGET_USD);
-	if (Number.isFinite(budget) && budget > 0 && totals.costUsd >= budget) {
+	const budget = resolveMonthlyBudgetUsd();
+	if (budget !== undefined && totals.costUsd >= budget) {
 		return `Monthly budget cap reached ($${totals.costUsd.toFixed(3)} >= $${budget.toFixed(2)}).`;
 	}
 	const maxTokens = Number(process.env.LYRA_MONTHLY_MAX_TOKENS);

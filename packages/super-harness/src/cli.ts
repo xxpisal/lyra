@@ -5,7 +5,7 @@ import { createSuperHarnessExtension } from "./extension.ts";
 import { isVerifyGateDisabled, rewriteFactoryCliArgs } from "./factory.ts";
 import { parseFactoryIssueArgs, runFactoryIssuePr } from "./factory-pr.ts";
 import { LYRA_VERSION } from "./header.ts";
-import { monthlyFactoryCapMessage } from "./ledger.ts";
+import { applyMonthlyBudgetCliArg, monthlyFactoryCapMessage } from "./ledger.ts";
 import { runLyraUpdate } from "./update.ts";
 
 const TOOL_OVERRIDE_FLAGS = new Set(["--tools", "-t", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"]);
@@ -25,6 +25,13 @@ if (rawArgs[0] === "update" || rawArgs[0] === "upgrade") {
 	}
 	process.exit(0);
 }
+
+const monthlyBudgetCli = applyMonthlyBudgetCliArg(rawArgs);
+if (monthlyBudgetCli.error) {
+	console.error(monthlyBudgetCli.error);
+	process.exit(1);
+}
+rawArgs = monthlyBudgetCli.args;
 
 if (rawArgs.includes("factory") && rawArgs.some((arg) => arg === "--issue" || arg.startsWith("--issue="))) {
 	const issueRequest = parseFactoryIssueArgs(rawArgs);
