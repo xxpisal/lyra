@@ -3,9 +3,16 @@ name: Publish npm
 on:
   release:
     types: [published]
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: read
+
+concurrency:
+  group: publish-npm-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -21,16 +28,28 @@ jobs:
           registry-url: https://registry.npmjs.org
           cache: npm
 
+      - name: Check if already published
+        id: published
+        run: |
+          version=$(node -p 'require("./packages/super-harness/package.json").version')
+          if npm view "@pisal.inc/lyra@$version" version; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install dependencies
+        if: steps.published.outputs.skip != 'true'
         run: npm ci --ignore-scripts
 
       - name: Build
+        if: steps.published.outputs.skip != 'true'
         run: npm run build
 
       - name: Assemble @pisal.inc/lyra
+        if: steps.published.outputs.skip != 'true'
         run: npm run pack:lyra -- --skip-build
 
       - name: Publish
+        if: steps.published.outputs.skip != 'true'
         run: npm publish ./.artifacts/lyra-npm --access public --ignore-scripts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
