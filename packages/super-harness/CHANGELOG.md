@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Standalone npm package `@pisal.inc/lyra` (`npm install -g @pisal.inc/lyra`) that vendors the local workspace runtime.
+
 ## [1.0.9] - 2026-12-28
 
 ### Fixed

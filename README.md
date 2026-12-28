@@ -52,7 +52,13 @@ Most AI coding agents stuff every tool, prompt, and file into a single bloated l
 
 ## 01 · Awakening (Installation)
 
-**Requirements:** Node.js `>= 22.19.0` and `git`. Pi is bundled inside `~/.lyra` — no separate install needed.
+**Requirements:** Node.js `>= 22.19.0`. The npm package vendors the Lyra runtime; a source install also needs `git`.
+
+### npm
+
+```bash
+npm install -g @pisal.inc/lyra
+```
 
 ### macOS & Linux
 

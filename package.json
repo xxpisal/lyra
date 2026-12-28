@@ -52,6 +52,7 @@
 		"pieces:roam:local": "node --disable-warning=ExperimentalWarning apps/roam/scripts/install-pieces.ts",
 		"pieces:roam:trial": "node --conditions=source --disable-warning=ExperimentalWarning apps/roam/scripts/install-trial.ts",
 		"pack:packages": "node scripts/pack-packages.mjs",
+		"pack:lyra": "node scripts/pack-npm.mjs",
 		"install-lock:coding-agent": "node scripts/generate-coding-agent-install-lock.mjs",
 		"release:patch": "node scripts/release.mjs patch",
 		"release:minor": "node scripts/release.mjs minor",
