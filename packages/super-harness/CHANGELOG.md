@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-12-28
+
+### Added
+
+- Users who install `@pisal.inc/lyra` from npm can now add accounts through `/login` > **Sign in with an account** > **Add another account**. Use `/accounts` to open the same account manager directly.
+- Codex failover is opt-in. Run `/accounts auto on` to let Lyra retry with another account on a confirmed usage limit before streaming starts.
+
 ## [1.0.9] - 2026-12-29
 
 ### Added

@@ -1,6 +1,6 @@
 # `@earendil-works/pi-super-harness` (Lyra)
 
-The core Super Harness package powering **Lyra** (`lyra` v1.0.9) — a top-level router and orchestrator built on [Pi](https://pi.dev) that dispatches tasks to specialized domain sub-harnesses or synthesizes new ones on demand.
+The core Super Harness package powering **Lyra** (`lyra` v1.0.10) — a top-level router and orchestrator built on [Pi](https://pi.dev) that dispatches tasks to specialized domain sub-harnesses or synthesizes new ones on demand.
 
 ## Codex accounts
 
