@@ -393,6 +393,7 @@ jobs:
   # The release's commit, resolved once: every job that builds, tests or publishes takes this SHA, never the tag or
   # `source_ref` again, which could name another commit by then. What is published is what `ci-passed` checked.
   release-commit:
+    if: github.repository != 'xxpisal/lyra'
     runs-on: ubuntu-latest
     permissions:
       contents: read

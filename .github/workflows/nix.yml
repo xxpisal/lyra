@@ -48,7 +48,9 @@ concurrency:
 
 jobs:
   pin:
-    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') }}
+    if: >-
+      (github.repository != 'xxpisal/lyra' || github.ref_type != 'tag') &&
+      (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -135,7 +137,7 @@ jobs:
           fi
 
   ci-passed:
-    if: ${{ github.ref_type == 'tag' }}
+    if: github.ref_type == 'tag' && github.repository != 'xxpisal/lyra'
     uses: ./.github/workflows/ci-passed.yml # zizmor: ignore[self-repository]
     permissions:
       actions: read
