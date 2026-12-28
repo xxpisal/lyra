@@ -712,7 +712,7 @@ return total;`,
 	});
 
 	it("renders the one-line status strip and shortcut footer", () => {
-		expect(LYRA_VERSION).toBe("1.0.6");
+		expect(LYRA_VERSION).toBe("1.0.7");
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,
@@ -726,13 +726,13 @@ return total;`,
 			cwd: "/tmp/demo-repo",
 			contextTokens: 9500,
 			contextWindow: 500000,
-			monthReadout: "$12.40/$50",
+			monthReadout: "$12.40/$100",
 		});
 		expect(lines).toHaveLength(1);
 		const plain = lines[0]!.replace(/\x1b\[[0-9;]*m/g, "");
 		expect(plain).toContain("/tmp/demo-repo");
 		expect(plain).toContain("9.5K / 500K");
-		expect(plain).toContain("$12.40/$50");
+		expect(plain).toContain("$12.40/$100");
 		expect(plain).not.toContain("██╗");
 
 		const footer = renderLyraFooterLine(fakeTheme, 120, {

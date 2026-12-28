@@ -17,6 +17,7 @@ const VALUE_FLAGS = new Set([
 	"--agent-dir",
 	"--name",
 	"-n",
+	"--monthly-budget",
 ]);
 
 export type FactoryCheck = "pass" | "fail";
@@ -165,13 +166,28 @@ export function rewriteFactoryCliArgs(args: readonly string[]): string[] {
 	const factoryIndex = findFactoryCommandIndex(args);
 	if (factoryIndex < 0) return [...args];
 
-	const before = args.slice(0, factoryIndex).filter((arg) => arg !== "--no-verify-gate" && arg !== "--dry-run");
+	const before: string[] = [];
+	for (let i = 0; i < factoryIndex; i++) {
+		const arg = args[i];
+		if (arg === "--no-verify-gate" || arg === "--dry-run") continue;
+		if (arg === "--monthly-budget") {
+			i += 1;
+			continue;
+		}
+		if (arg.startsWith("--monthly-budget=")) continue;
+		before.push(arg);
+	}
 	const after = args.slice(factoryIndex + 1);
 	const flags: string[] = [];
 	const taskParts: string[] = [];
 	for (let i = 0; i < after.length; i++) {
 		const arg = after[i];
 		if (arg === "--no-verify-gate" || arg === "--dry-run") continue;
+		if (arg === "--monthly-budget") {
+			i += 1;
+			continue;
+		}
+		if (arg.startsWith("--monthly-budget=")) continue;
 		if (arg === "--issue") {
 			i += 1;
 			continue;

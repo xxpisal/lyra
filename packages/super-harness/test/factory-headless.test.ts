@@ -72,6 +72,14 @@ describe("factory helpers", () => {
 			"/factory add login",
 		]);
 		expect(rewriteFactoryCliArgs(["factory", "--no-verify-gate", "add login"])).toEqual(["-p", "/factory add login"]);
+		expect(rewriteFactoryCliArgs(["factory", "--monthly-budget", "25", "add login"])).toEqual([
+			"-p",
+			"/factory add login",
+		]);
+		expect(rewriteFactoryCliArgs(["--monthly-budget", "25", "factory", "add login"])).toEqual([
+			"-p",
+			"/factory add login",
+		]);
 	});
 
 	it("stops after the default two fix rounds and reports unverified", () => {
@@ -105,6 +113,9 @@ describe("headless factory session", () => {
 		mkdirSync(agentDir, { recursive: true });
 		process.exitCode = 0;
 		vi.stubEnv("LYRA_LEDGER_PATH", join(tempRoot, "factory-ledger.jsonl"));
+		vi.stubEnv("LYRA_BUDGET_PATH", join(tempRoot, "budget.json"));
+		vi.stubEnv("LYRA_MONTHLY_BUDGET_USD", "");
+		vi.stubEnv("LYRA_MONTHLY_BUDGET_CLI", "");
 	});
 
 	afterEach(() => {

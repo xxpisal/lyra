@@ -4,7 +4,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { formatFactoryMonthReadout } from "./ledger.ts";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.0.6";
+export const LYRA_VERSION = "1.0.7";
 
 export interface LyraHeaderState {
 	harnessCount: number;

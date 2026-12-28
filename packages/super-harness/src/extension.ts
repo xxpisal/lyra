@@ -46,7 +46,16 @@ import {
 import { formatFeatureMapForPrompt, loadFeatureMap } from "./feature-map.ts";
 import { evaluatePermissionGate, evaluateQualityGate } from "./guardrails.ts";
 import { LYRA_VERSION, renderLyraFooterLines, renderLyraHeaderLines, renderLyraIdleLogoLines } from "./header.ts";
-import { appendFactoryLedger, monthlyFactoryCapMessage, readGitBranch } from "./ledger.ts";
+import {
+	appendFactoryLedger,
+	monthlyFactoryCapMessage,
+	readFactoryLedger,
+	readGitBranch,
+	readSavedMonthlyBudgetUsd,
+	resolveMonthlyBudgetUsd,
+	sumFactoryMonth,
+	writeSavedMonthlyBudgetUsd,
+} from "./ledger.ts";
 import { registerMemory } from "./memory.ts";
 import { loadOAuthProvidersFile, registerGenericOAuthProviders } from "./oauth-provider.ts";
 import { registerPerformance } from "./performance.ts";
@@ -1564,7 +1573,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.registerCommand("budget", {
-			description: "View or set a hard session USD or token cap (/budget [amount | tokens <n> | off])",
+			description: "View or set a session or monthly USD cap (/budget [amount | tokens <n> | monthly <usd> | off])",
 			handler: async (args, ctx) => {
 				const raw = args.trim().toLowerCase();
 				if (!raw) {
@@ -1573,7 +1582,16 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						sessionMaxTokens !== undefined
 							? `${sessionUsage.totalTokens} / ${sessionMaxTokens} tokens`
 							: `${sessionUsage.totalTokens} tokens`;
-					ctx.ui.notify(`Session spend: $${sessionUsage.cost.toFixed(3)} / ${capText}; ${tokenText}`, "info");
+					const monthSpend = sumFactoryMonth(readFactoryLedger()).costUsd;
+					const monthlyCap = resolveMonthlyBudgetUsd();
+					const monthlyText =
+						monthlyCap !== undefined
+							? `$${monthSpend.toFixed(2)} / $${monthlyCap.toFixed(2)}`
+							: `$${monthSpend.toFixed(2)}`;
+					ctx.ui.notify(
+						`Session spend: $${sessionUsage.cost.toFixed(3)} / ${capText}; ${tokenText}. Month: ${monthlyText}`,
+						"info",
+					);
 					warnZeroCostBudget(ctx);
 					return;
 				}
@@ -1581,6 +1599,46 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					sessionMaxCostUsd = undefined;
 					sessionMaxTokens = undefined;
 					ctx.ui.notify("Cleared session spend cap (unlimited).", "info");
+					return;
+				}
+				if (raw.startsWith("monthly")) {
+					const monthlyRaw = raw.slice("monthly".length).trim();
+					if (!monthlyRaw) {
+						const monthSpend = sumFactoryMonth(readFactoryLedger()).costUsd;
+						const monthlyCap = resolveMonthlyBudgetUsd();
+						const saved = readSavedMonthlyBudgetUsd();
+						const capText = monthlyCap !== undefined ? `$${monthlyCap.toFixed(2)}` : "unlimited";
+						const savedText = saved !== undefined ? `$${saved.toFixed(2)}` : "unset";
+						ctx.ui.notify(`Month spend: $${monthSpend.toFixed(2)} / ${capText} (saved ${savedText}).`, "info");
+						return;
+					}
+					if (monthlyRaw === "off" || monthlyRaw === "none" || monthlyRaw === "clear") {
+						try {
+							writeSavedMonthlyBudgetUsd(undefined);
+						} catch {
+							ctx.ui.notify("Failed to clear the saved monthly budget.", "warning");
+							return;
+						}
+						requestUiRender?.();
+						ctx.ui.notify("Cleared saved monthly budget (unlimited unless CLI or env sets a cap).", "info");
+						return;
+					}
+					const parsedMonthly = Number(monthlyRaw.replace(/^\$/, ""));
+					if (!Number.isFinite(parsedMonthly) || parsedMonthly <= 0) {
+						ctx.ui.notify(
+							"Usage: /budget monthly <usd> (e.g. /budget monthly 100) or /budget monthly off",
+							"warning",
+						);
+						return;
+					}
+					try {
+						writeSavedMonthlyBudgetUsd(parsedMonthly);
+					} catch {
+						ctx.ui.notify("Failed to save the monthly budget.", "warning");
+						return;
+					}
+					requestUiRender?.();
+					ctx.ui.notify(`Set monthly budget to $${parsedMonthly.toFixed(2)}.`, "info");
 					return;
 				}
 				if (raw.startsWith("tokens")) {
@@ -1604,7 +1662,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				}
 				const parsed = Number(raw.replace(/^\$/, ""));
 				if (!Number.isFinite(parsed) || parsed <= 0) {
-					ctx.ui.notify("Usage: /budget <usd> (e.g. /budget 1.50), /budget tokens <n>, or /budget off", "warning");
+					ctx.ui.notify(
+						"Usage: /budget <usd> (e.g. /budget 1.50), /budget tokens <n>, /budget monthly <usd>, or /budget off",
+						"warning",
+					);
 					return;
 				}
 				sessionMaxCostUsd = parsed;

@@ -2,22 +2,24 @@
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-28
+
 ### Changed
 
 - Interactive header is a one-line status strip with cwd, context tokens, and calendar-month factory ledger spend. The footer is a quiet shortcut bar.
+- Monthly factory USD cap is optional and user-configurable. The status strip shows spend alone when no cap is set.
 
 ### Added
 
+- `/budget monthly <usd>` and `/budget monthly off` persist the monthly factory budget in `~/.lyra/budget.json`.
+- `lyra factory --monthly-budget <usd>` overrides the monthly cap for one run.
 - Idle startup screen shows a compact centered 3-row monochrome LYRA wordmark and version subtitle. The logo hides once the first message appears.
-
-### Added
-
 - Headless `lyra factory "<task>"` and print-mode `/factory` wait for the workflow, then exit `0` only when verification passes.
 - Factory fix-loop cap (`LYRA_FACTORY_MAX_FIX_ROUNDS`, default 2) with an unverified summary when checks still fail.
 - Session token cap (`LYRA_MAX_TOKENS`, `/budget tokens <n>`) that still stops `$0`-cost custom models.
 - Single-model pin: `LYRA_DISABLE_FAST_FALLBACK=1` and `LYRA_PIN_THINKING=medium`.
 - Headless factory runs a zero-token shell verify gate from `verify-detect.ts` (`--no-verify-gate` opts out).
-- Monthly factory ledger at `~/.lyra/factory-ledger.jsonl` (`LYRA_LEDGER_PATH`) with hard caps `LYRA_MONTHLY_BUDGET_USD` and `LYRA_MONTHLY_MAX_TOKENS`.
+- Monthly factory ledger at `~/.lyra/factory-ledger.jsonl` (`LYRA_LEDGER_PATH`) with optional hard caps `LYRA_MONTHLY_BUDGET_USD` and `LYRA_MONTHLY_MAX_TOKENS`.
 - `lyra factory --issue <number>` creates `factory/issue-<number>`, runs the factory, and opens a PR with `Closes #<number>` (`--dry-run` skips mutation).
 
 ## [1.0.6] - 2026-12-27

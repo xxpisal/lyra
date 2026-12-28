@@ -15,14 +15,14 @@
 *Precision over noise. Verified code over blind generation.*
 *One constellation router commanding nine specialized minds — built on [Pi](https://pi.dev).*
 
-[![Version](https://img.shields.io/badge/lyra-v1.0.6-ff4d94?style=flat-square&labelColor=11131b)](https://github.com/xxpisal/lyra/releases)
+[![Version](https://img.shields.io/badge/lyra-v1.0.7-ff4d94?style=flat-square&labelColor=11131b)](https://github.com/xxpisal/lyra/releases)
 [![Built on Pi](https://img.shields.io/badge/engine-Pi%20Runtime-a63a72?style=flat-square&labelColor=11131b)](https://pi.dev)
 [![Harnesses](https://img.shields.io/badge/constellation-9%20harnesses-6ee7b7?style=flat-square&labelColor=11131b)](#02--the-constellation-built-in-sub-harnesses)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19.0-7aa2f7?style=flat-square&labelColor=11131b)](https://nodejs.org)
 [![License](https://img.shields.io/badge/license-MIT-495266?style=flat-square&labelColor=11131b)](LICENSE)
 
 ```text
-~/lyra                                              9.5K / 500K · $12.40/$50
+~/lyra                                              9.5K / 500K · $12.40
 ›  Restyle the interactive TUI                                      05:52 PM
 ✦ Thought for 2.0s
 ┌──────────────────────────────────────────────────────────────────────────┐
@@ -89,7 +89,7 @@ Verify your summoning:
 
 ```bash
 lyra --version
-# lyra 1.0.6
+# lyra 1.0.7
 ```
 
 ### First Run & Sign-In
@@ -116,7 +116,7 @@ You can also run Lyra directly as a Pi extension:
                              │
                              ▼
 ┌─────────────────────────────────────────────────────────────┐
-│             LYRA — Super Harness Router (v1.0.6)            │
+│             LYRA — Super Harness Router (v1.0.7)            │
 │  1. In context?          -> Answer directly (0 tools)       │
 │  2. Quick 1-2 file edit? -> Direct gated read/edit/write    │
 │  3. Broad / bash work?   -> Dispatch to specialist harness  │
@@ -179,7 +179,7 @@ Lyra commands **9 built-in specialists** and can synthesize new ephemeral or per
 | `/features` | Inspect the project's feature map in `.pi/feature-map.json` |
 | `/undo` | Restore the workspace to the git checkpoint taken before the last mutating sub-harness run |
 | `/learn <rule>` | Save a 1-line project convention into `.pi/decisions.json` for future sessions |
-| `/budget [usd \| tokens <n> \| off]` | View or set a hard session USD or token cap (`LYRA_MAX_COST_USD`, `LYRA_MAX_TOKENS`) |
+| `/budget [usd \| tokens <n> \| monthly <usd> \| off]` | View or set a session USD/token cap, or a saved monthly factory budget (`/budget monthly 100`, `/budget monthly off`) |
 | `/providers [reset]` | View authenticated provider health (`ok` / `cooldown` / `exhausted`) and failover order |
 | `/login` / `/logout` | Manage provider OAuth & API credentials |
 
@@ -257,13 +257,14 @@ Headless factory:
 
 ```bash
 lyra factory "add rate limiting to the login endpoint"
+lyra factory --monthly-budget 100 "add rate limiting to the login endpoint"
 lyra factory --issue 12
 lyra factory --issue 12 --dry-run
 # or:
 lyra --mode json -p "/factory add rate limiting to the login endpoint"
 ```
 
-Headless runs exit `0` only when verification passes. After the agent loop, Lyra runs the detected project checks in the shell and trusts those exit codes (`--no-verify-gate` skips that step). A failed check, error, budget stop, token cap, monthly cap (`LYRA_MONTHLY_BUDGET_USD`, `LYRA_MONTHLY_MAX_TOKENS`), or exhausted fix-round cap exits non-zero.
+Headless runs exit `0` only when verification passes. After the agent loop, Lyra runs the detected project checks in the shell and trusts those exit codes (`--no-verify-gate` skips that step). A failed check, error, budget stop, token cap, monthly cap, or exhausted fix-round cap exits non-zero. Monthly spend is always logged to `~/.lyra/factory-ledger.jsonl`. The USD cap is optional: `--monthly-budget <usd>` overrides `LYRA_MONTHLY_BUDGET_USD`, which overrides the saved `/budget monthly` value. With none of those set, factory runs uncapped and the status strip shows spend only (for example `$12.40`).
 
 ### Router Tools
 

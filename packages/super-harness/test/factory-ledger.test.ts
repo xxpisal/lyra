@@ -1,4 +1,4 @@
-// vitest: isolated (mutates ledger path and monthly cap env)
+// vitest: isolated (mutates ledger path, budget path, and monthly cap env)
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,22 +14,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSuperHarnessExtension } from "../src/extension.ts";
 import {
 	appendFactoryLedger,
+	applyMonthlyBudgetCliArg,
 	formatFactoryMonthReadout,
 	monthlyFactoryCapMessage,
 	readFactoryLedger,
+	readSavedMonthlyBudgetUsd,
+	resolveMonthlyBudgetUsd,
 	sumFactoryMonth,
+	takeMonthlyBudgetCliArg,
+	writeSavedMonthlyBudgetUsd,
 } from "../src/ledger.ts";
 import { HarnessRegistry } from "../src/registry.ts";
 
 describe("factory monthly ledger", () => {
 	let tempRoot: string;
 	let ledgerPath: string;
+	let budgetPath: string;
 
 	beforeEach(() => {
 		tempRoot = mkdtempSync(join(tmpdir(), "lyra-factory-ledger-"));
 		ledgerPath = join(tempRoot, "factory-ledger.jsonl");
+		budgetPath = join(tempRoot, "budget.json");
 		vi.stubEnv("LYRA_LEDGER_PATH", ledgerPath);
+		vi.stubEnv("LYRA_BUDGET_PATH", budgetPath);
 		vi.stubEnv("LYRA_MONTHLY_BUDGET_USD", "");
+		vi.stubEnv("LYRA_MONTHLY_BUDGET_CLI", "");
 		vi.stubEnv("LYRA_MONTHLY_MAX_TOKENS", "");
 	});
 
@@ -102,7 +111,7 @@ describe("factory monthly ledger", () => {
 		expect(monthlyFactoryCapMessage()).toMatch(/Monthly token cap reached/);
 	});
 
-	it("formats calendar-month spend for the status strip", () => {
+	it("shows month spend without a cap when no monthly budget is set", () => {
 		appendFactoryLedger(
 			{
 				timestamp: new Date().toISOString(),
@@ -116,8 +125,69 @@ describe("factory monthly ledger", () => {
 			},
 			ledgerPath,
 		);
+		expect(resolveMonthlyBudgetUsd()).toBeUndefined();
+		expect(monthlyFactoryCapMessage(new Date(), ledgerPath)).toBeUndefined();
+		expect(formatFactoryMonthReadout(new Date(), ledgerPath)).toBe("$12.40");
+	});
+
+	it("formats the status strip with the configured monthly cap", () => {
+		appendFactoryLedger(
+			{
+				timestamp: new Date().toISOString(),
+				task: "chrome",
+				branch: "main",
+				inputTokens: 100,
+				outputTokens: 50,
+				costUsd: 12.4,
+				durationMs: 10,
+				status: "pass",
+			},
+			ledgerPath,
+		);
+		writeSavedMonthlyBudgetUsd(100, budgetPath);
+		expect(formatFactoryMonthReadout(new Date(), ledgerPath)).toBe("$12.40/$100");
+		writeSavedMonthlyBudgetUsd(25, budgetPath);
+		expect(formatFactoryMonthReadout(new Date(), ledgerPath)).toBe("$12.40/$25");
+	});
+
+	it("saves and clears the monthly budget in user config", () => {
+		writeSavedMonthlyBudgetUsd(100, budgetPath);
+		expect(readSavedMonthlyBudgetUsd(budgetPath)).toBe(100);
+		expect(resolveMonthlyBudgetUsd()).toBe(100);
+		writeSavedMonthlyBudgetUsd(undefined, budgetPath);
+		expect(readSavedMonthlyBudgetUsd(budgetPath)).toBeUndefined();
+		expect(resolveMonthlyBudgetUsd()).toBeUndefined();
+	});
+
+	it("resolves monthly budget as CLI flag, then env var, then saved config", () => {
+		writeSavedMonthlyBudgetUsd(25, budgetPath);
+		expect(resolveMonthlyBudgetUsd()).toBe(25);
+
 		vi.stubEnv("LYRA_MONTHLY_BUDGET_USD", "50");
-		expect(formatFactoryMonthReadout(new Date(), ledgerPath)).toBe("$12.40/$50");
+		expect(resolveMonthlyBudgetUsd()).toBe(50);
+
+		const parsed = applyMonthlyBudgetCliArg(["factory", "--monthly-budget", "80", "add login"]);
+		expect(parsed).toEqual({ args: ["factory", "add login"], usd: 80 });
+		expect(resolveMonthlyBudgetUsd()).toBe(80);
+		expect(takeMonthlyBudgetCliArg(["--monthly-budget=12.5", "factory", "task"]).usd).toBe(12.5);
+	});
+
+	it("refuses a run when the saved monthly budget is already reached", () => {
+		appendFactoryLedger(
+			{
+				timestamp: new Date().toISOString(),
+				task: "prior",
+				branch: "main",
+				inputTokens: 1,
+				outputTokens: 1,
+				costUsd: 1.25,
+				durationMs: 10,
+				status: "pass",
+			},
+			ledgerPath,
+		);
+		writeSavedMonthlyBudgetUsd(1, budgetPath);
+		expect(monthlyFactoryCapMessage()).toMatch(/Monthly budget cap reached/);
 	});
 
 	it("rolls monthly totals over on a new calendar month", () => {
@@ -169,6 +239,9 @@ describe("headless factory monthly cap", () => {
 		mkdirSync(agentDir, { recursive: true });
 		process.exitCode = 0;
 		vi.stubEnv("LYRA_LEDGER_PATH", join(tempRoot, "factory-ledger.jsonl"));
+		vi.stubEnv("LYRA_BUDGET_PATH", join(tempRoot, "budget.json"));
+		vi.stubEnv("LYRA_MONTHLY_BUDGET_USD", "");
+		vi.stubEnv("LYRA_MONTHLY_BUDGET_CLI", "");
 		writeFileSync(
 			join(cwd, "package.json"),
 			JSON.stringify({ name: "cap-fixture", scripts: { test: 'node -e "process.exit(0)"' } }),
@@ -256,6 +329,173 @@ describe("headless factory monthly cap", () => {
 			await session.prompt("/factory should not start");
 			expect(faux.state.callCount).toBe(0);
 			expect(process.exitCode).not.toBe(0);
+		} finally {
+			session.dispose();
+		}
+	});
+
+	it("starts a headless run when month spend is high and no monthly budget is set", async () => {
+		appendFactoryLedger({
+			timestamp: new Date().toISOString(),
+			task: "prior",
+			branch: "main",
+			inputTokens: 8,
+			outputTokens: 8,
+			costUsd: 80,
+			durationMs: 5,
+			status: "pass",
+		});
+
+		const faux = fauxProvider({ provider: "faux-factory-uncapped" });
+		faux.setResponses([fauxAssistantMessage("working")]);
+		const modelRuntime = await ModelRuntime.create({
+			authPath: join(agentDir, "auth.json"),
+			modelsPath: null,
+			allowModelNetwork: false,
+		});
+		const defaultModel = faux.getModel();
+		modelRuntime.registerProvider(defaultModel.provider, {
+			baseUrl: defaultModel.baseUrl,
+			apiKey: "faux-key",
+			api: faux.api,
+			streamSimple: (model, context, options) => faux.provider.streamSimple(model, context, options),
+			models: faux.models.map((m) => ({
+				id: m.id,
+				name: m.name,
+				reasoning: m.reasoning,
+				input: m.input,
+				cost: m.cost,
+				contextWindow: m.contextWindow,
+				maxTokens: m.maxTokens,
+			})),
+		});
+		const settingsManager = SettingsManager.inMemory();
+		const resourceLoader = new DefaultResourceLoader({
+			cwd,
+			agentDir,
+			settingsManager,
+			noExtensions: true,
+			noPromptTemplates: true,
+			noThemes: true,
+			noSkills: true,
+			extensionFactories: [
+				createSuperHarnessExtension({
+					registry: new HarnessRegistry({ cwd, agentDir }),
+					modelRuntime,
+					settingsManager,
+					agentDir,
+				}),
+			],
+		});
+		await resourceLoader.reload();
+		const { session } = await createAgentSession({
+			cwd,
+			agentDir,
+			modelRuntime,
+			model: faux.getModel(),
+			noTools: "builtin",
+			resourceLoader,
+			sessionManager: SessionManager.inMemory(cwd),
+			settingsManager,
+		});
+		try {
+			await session.bindExtensions({ mode: "print" });
+			await session.prompt("/factory still allowed");
+			expect(faux.state.callCount).toBeGreaterThan(0);
+		} finally {
+			session.dispose();
+		}
+	});
+});
+
+describe("/budget monthly", () => {
+	let tempRoot: string;
+	let cwd: string;
+	let agentDir: string;
+	let budgetPath: string;
+
+	beforeEach(() => {
+		tempRoot = mkdtempSync(join(tmpdir(), "lyra-budget-cmd-"));
+		cwd = join(tempRoot, "project");
+		agentDir = join(tempRoot, "agent");
+		budgetPath = join(tempRoot, "budget.json");
+		mkdirSync(cwd, { recursive: true });
+		mkdirSync(agentDir, { recursive: true });
+		vi.stubEnv("LYRA_LEDGER_PATH", join(tempRoot, "factory-ledger.jsonl"));
+		vi.stubEnv("LYRA_BUDGET_PATH", budgetPath);
+		vi.stubEnv("LYRA_MONTHLY_BUDGET_USD", "");
+		vi.stubEnv("LYRA_MONTHLY_BUDGET_CLI", "");
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		rmSync(tempRoot, { recursive: true, force: true });
+	});
+
+	it("saves and clears the monthly budget from /budget monthly", async () => {
+		const faux = fauxProvider({ provider: "faux-budget-monthly" });
+		const modelRuntime = await ModelRuntime.create({
+			authPath: join(agentDir, "auth.json"),
+			modelsPath: null,
+			allowModelNetwork: false,
+		});
+		const defaultModel = faux.getModel();
+		modelRuntime.registerProvider(defaultModel.provider, {
+			baseUrl: defaultModel.baseUrl,
+			apiKey: "faux-key",
+			api: faux.api,
+			streamSimple: (model, context, options) => faux.provider.streamSimple(model, context, options),
+			models: faux.models.map((m) => ({
+				id: m.id,
+				name: m.name,
+				reasoning: m.reasoning,
+				input: m.input,
+				cost: m.cost,
+				contextWindow: m.contextWindow,
+				maxTokens: m.maxTokens,
+			})),
+		});
+		const settingsManager = SettingsManager.inMemory();
+		const resourceLoader = new DefaultResourceLoader({
+			cwd,
+			agentDir,
+			settingsManager,
+			noExtensions: true,
+			noPromptTemplates: true,
+			noThemes: true,
+			noSkills: true,
+			extensionFactories: [
+				createSuperHarnessExtension({
+					registry: new HarnessRegistry({ cwd, agentDir }),
+					modelRuntime,
+					settingsManager,
+					agentDir,
+				}),
+			],
+		});
+		await resourceLoader.reload();
+		const { session } = await createAgentSession({
+			cwd,
+			agentDir,
+			modelRuntime,
+			model: faux.getModel(),
+			noTools: "builtin",
+			resourceLoader,
+			sessionManager: SessionManager.inMemory(cwd),
+			settingsManager,
+		});
+		const notify = vi.fn();
+		try {
+			await session.bindExtensions({ uiContext: { ...session.extensionRunner.getUIContext(), notify } });
+			await session.prompt("/budget monthly 100");
+			expect(readSavedMonthlyBudgetUsd(budgetPath)).toBe(100);
+			expect(notify).toHaveBeenLastCalledWith("Set monthly budget to $100.00.", "info");
+			await session.prompt("/budget monthly off");
+			expect(readSavedMonthlyBudgetUsd(budgetPath)).toBeUndefined();
+			await session.prompt("/budget monthly 25");
+			await session.prompt("/budget monthly clear");
+			expect(readSavedMonthlyBudgetUsd(budgetPath)).toBeUndefined();
+			expect(resolveMonthlyBudgetUsd()).toBeUndefined();
 		} finally {
 			session.dispose();
 		}
