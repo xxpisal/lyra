@@ -8,6 +8,10 @@
 
 ### Added
 
+- Idle startup screen shows a compact centered 3-row monochrome LYRA wordmark and version subtitle. The logo hides once the first message appears.
+
+### Added
+
 - Headless `lyra factory "<task>"` and print-mode `/factory` wait for the workflow, then exit `0` only when verification passes.
 - Factory fix-loop cap (`LYRA_FACTORY_MAX_FIX_ROUNDS`, default 2) with an unverified summary when checks still fail.
 - Session token cap (`LYRA_MAX_TOKENS`, `/budget tokens <n>`) that still stops `$0`-cost custom models.

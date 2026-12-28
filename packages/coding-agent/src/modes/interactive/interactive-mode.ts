@@ -166,6 +166,7 @@ import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionInputComponent } from "./components/extension-input.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
 import { FooterComponent, formatTokens } from "./components/footer.ts";
+import { IdleSplash } from "./components/idle-splash.ts";
 import { formatKeyText, keyDisplayText, keyText } from "./components/keybinding-hints.ts";
 import { LoginDialogComponent } from "./components/login-dialog.ts";
 import { createMarkdownTransform } from "./components/markdown-transform.ts";
@@ -575,6 +576,7 @@ export class InteractiveMode {
 	private ui: TUI;
 	private mainScreenRenderState: TuiMainScreenRenderState | undefined;
 	private loadedResourcesContainer: Container;
+	private idleSplashContainer: Container;
 	private chatContainer: Container;
 	private documentContainer: Container;
 	private transcriptScrollView: TuiLayouts.ScrollView | undefined;
@@ -721,6 +723,9 @@ export class InteractiveMode {
 	// Custom header from extension (undefined = use built-in header)
 	private customHeader: (Component & { dispose?(): void }) | undefined = undefined;
 
+	// Idle startup splash from extension (undefined = empty transcript until the first message)
+	private idleSplash: (Component & { dispose?(): void }) | undefined = undefined;
+
 	private options: InteractiveModeOptions;
 	private readonly onRightClickPaste = (): void => {
 		void this.handleRightClickPaste();
@@ -777,8 +782,10 @@ export class InteractiveMode {
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
 		this.headerContainer = new Container();
 		this.loadedResourcesContainer = new Container();
+		this.idleSplashContainer = new Container();
 		this.chatContainer = new Container();
 		this.documentContainer = new Container();
+		this.documentContainer.addChild(this.idleSplashContainer);
 		this.documentContainer.addChild(this.loadedResourcesContainer);
 		this.documentContainer.addChild(this.chatContainer);
 		this.pendingMessagesContainer = new Container();
@@ -1935,7 +1942,7 @@ export class InteractiveMode {
 		// Resource rendering is idempotent; chat clears no longer clear this separate container.
 		this.loadedResourcesContainer.clear();
 
-		const showListing = options?.force || this.shouldShowStartupDetails();
+		const showListing = (options?.force || this.shouldShowStartupDetails()) && this.idleSplash === undefined;
 		const showDiagnostics = showListing || options?.showDiagnosticsWhenQuiet === true;
 		if (!showListing && !showDiagnostics) {
 			return;
@@ -2646,6 +2653,7 @@ export class InteractiveMode {
 		this.clearExtensionTerminalInputListeners();
 		this.setExtensionFooter(undefined);
 		this.setExtensionHeader(undefined);
+		this.setExtensionIdleSplash(undefined);
 		this.clearExtensionWidgets();
 		this.footerDataProvider.clearExtensionStatuses();
 		this.footer.invalidate();
@@ -2772,6 +2780,50 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
+	private idleSplashViewportHeight(): number {
+		if (this.chatContainer.children.length > 0 || this.loadedResourcesContainer.children.length > 0) {
+			return 0;
+		}
+		const laidOut = this.transcriptScrollView?.viewportHeight ?? 0;
+		if (laidOut > 0) return laidOut;
+		return Math.max(0, this.ui.terminal.rows - 6);
+	}
+
+	private idleSplashVisible(): boolean {
+		return (
+			this.idleSplash !== undefined &&
+			this.session.messages.length === 0 &&
+			this.pendingMessagesContainer.children.length === 0 &&
+			this.streamingComponent === undefined
+		);
+	}
+
+	/**
+	 * Set idle startup content for the empty transcript, or clear it.
+	 */
+	private setExtensionIdleSplash(
+		factory: ((tui: TUI, thm: Theme) => Component & { dispose?(): void }) | undefined,
+	): void {
+		if (this.idleSplash?.dispose) {
+			this.idleSplash.dispose();
+		}
+		this.idleSplashContainer.clear();
+		if (!factory) {
+			this.idleSplash = undefined;
+			this.ui.requestRender();
+			return;
+		}
+		this.idleSplash = factory(this.ui, theme);
+		this.idleSplashContainer.addChild(
+			new IdleSplash(
+				this.idleSplash,
+				() => this.idleSplashViewportHeight(),
+				() => this.idleSplashVisible(),
+			),
+		);
+		this.ui.requestRender();
+	}
+
 	private addExtensionTerminalInputListener(
 		handler: (data: string) => { consume?: boolean; data?: string } | undefined,
 	): () => void {
@@ -2833,6 +2885,7 @@ export class InteractiveMode {
 			setWidget: (key, content, options) => this.setExtensionWidget(key, content, options),
 			setFooter: (factory) => this.setExtensionFooter(factory),
 			setHeader: (factory) => this.setExtensionHeader(factory),
+			setIdleSplash: (factory) => this.setExtensionIdleSplash(factory),
 			setTitle: (title) => this.ui.terminal.setTitle(title),
 			custom: (factory, options) => this.showExtensionCustom(factory, options),
 			pasteToEditor: (text) => {
