@@ -2,20 +2,18 @@
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-29
+
 ### Added
 
 - Standalone npm package `@pisal.inc/lyra` (`npm install -g @pisal.inc/lyra`) that vendors the local workspace runtime.
 - Interactive startup checks the latest GitHub Release and shows a quiet update notice under the idle LYRA subtitle.
+- Unified `/login` account manager with `/accounts` shortcut. Supports multiple OAuth accounts per provider, switch/rename/priority/reauth/remove, and opt-in Codex failover on confirmed usage limits.
 
 ### Fixed
 
 - The activity sanitizer test uses a complete SGR sequence so stripped edit diffs still keep visible text.
-- `/accounts` and `/accounts list` now show the Codex OAuth login from `/login` separately from managed accounts and explain how to sign in when none are configured.
-
-## [1.0.9] - 2026-12-28
-
-### Fixed
-
+- `/accounts` and `/accounts list` show the Codex OAuth login from `/login` separately from managed accounts.
 - `lyra update` and the installers discard local `package-lock.json` drift before `git pull --ff-only`, and install with `npm ci --ignore-scripts` so npm does not rewrite the lockfile.
 - Live sub-harness activity now shows a static `working` label instead of a second spinner.
 
