@@ -6,6 +6,10 @@
 
 - Interactive TUI uses a full-screen dark chrome: one-line top status, shaded user prompt bands, compact thinking labels, boxed prompt with model/mode label, and a shortcut strip.
 
+### Added
+
+- Extensions can set idle startup content for the empty transcript. It stays hidden once messages appear.
+
 ## [1.12.0] - 2026-12-25
 
 ### Changed

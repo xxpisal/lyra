@@ -75,6 +75,7 @@ export {
 	renderLyraFooterLine,
 	renderLyraFooterLines,
 	renderLyraHeaderLines,
+	renderLyraIdleLogoLines,
 } from "./header.ts";
 export {
 	buildAuthorizationUrl,

@@ -298,6 +298,7 @@ describe("InteractiveMode extension dialogs", () => {
 			clearExtensionTerminalInputListeners: vi.fn(),
 			setExtensionFooter: vi.fn(),
 			setExtensionHeader: vi.fn(),
+			setExtensionIdleSplash: vi.fn(),
 			clearExtensionWidgets: vi.fn(),
 			footerDataProvider: { clearExtensionStatuses: vi.fn() },
 			footer: { invalidate: vi.fn() },
