@@ -758,11 +758,15 @@ return total;`,
 		const idle = renderLyraIdleLogoLines(fakeTheme, 80, `v${LYRA_VERSION} · Grok 4.7 medium`).map((line) =>
 			line.replace(/\x1b\[[0-9;]*m/g, ""),
 		);
-		expect(idle.some((line) => line.includes("██╗"))).toBe(true);
+		expect(idle).toHaveLength(5);
+		expect(idle.some((line) => line.includes("█▀▀▄"))).toBe(true);
+		expect(idle.some((line) => line.includes("██╗"))).toBe(false);
 		expect(idle.at(-1)).toContain(`v${LYRA_VERSION} · Grok 4.7 medium`);
-		const wordmark = idle.find((line) => line.includes("██╗")) ?? "";
+		const wordmark = idle.find((line) => line.includes("█▀▀▄")) ?? "";
 		expect(wordmark.startsWith(" ")).toBe(true);
-		expect(wordmark.trimStart().startsWith("██╗")).toBe(true);
+		expect(wordmark.trim()).toBe("█  ▀▄ ▄▀ █▀▀▄ ▄▀█");
+		expect(idle.some((line) => line.includes("█▀▀  █▀█"))).toBe(true);
+		expect(idle.filter((line) => /[█▀▄]/.test(line))).toHaveLength(3);
 
 		const header = renderLyraHeaderLines(fakeTheme, 80, {
 			harnessCount: 4,
@@ -770,6 +774,6 @@ return total;`,
 			cwd: "/tmp/demo-repo",
 		});
 		expect(header).toHaveLength(1);
-		expect(header[0]).not.toContain("██╗");
+		expect(header[0]).not.toContain("█▀▀▄");
 	});
 });

@@ -37,17 +37,10 @@ export interface LyraFooterState {
 	tick?: number;
 }
 
-// Block-letter LYRA wordmark. Fill is off-white; the shadow outline stays muted gray.
-const LYRA_WORDMARK: readonly string[] = [
-	"██╗     ██╗   ██╗██████╗  █████╗",
-	"██║     ╚██╗ ██╔╝██╔══██╗██╔══██╗",
-	"██║      ╚████╔╝ ██████╔╝███████║",
-	"██║       ╚██╔╝  ██╔══██╗██╔══██║",
-	"███████╗   ██║   ██║  ██║██║  ██║",
-	"╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝",
-];
+// Compact 3-row LYRA wordmark. Fill is off-white; half-blocks stay in the same monochrome face.
+const LYRA_WORDMARK: readonly string[] = ["█  ▀▄ ▄▀ █▀▀▄ ▄▀█", "█   ▀█▀  █▀▀  █▀█", "▀▀▀  █   ▀ ▀  ▀ ▀"];
 
-const LYRA_WORDMARK_WIDTH = 32;
+const LYRA_WORDMARK_WIDTH = 17;
 
 function formatCwd(cwd: string): string {
 	const home = homedir();
@@ -75,9 +68,10 @@ function colorizeWordmarkLine(line: string, theme: Theme): string {
 			i = j;
 			continue;
 		}
-		const fill = ch === "█";
+		const fill = ch === "█" || ch === "▀" || ch === "▄";
 		let j = i + 1;
-		while (j < line.length && line[j] !== " " && (line[j] === "█") === fill) j++;
+		while (j < line.length && line[j] !== " " && (line[j] === "█" || line[j] === "▀" || line[j] === "▄") === fill)
+			j++;
 		out += theme.fg(fill ? "text" : "muted", line.slice(i, j));
 		i = j;
 	}

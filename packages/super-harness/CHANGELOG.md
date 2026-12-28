@@ -8,7 +8,7 @@
 
 ### Added
 
-- Idle startup screen shows a centered monochrome LYRA wordmark and version subtitle. The logo hides once the first message appears.
+- Idle startup screen shows a compact centered 3-row monochrome LYRA wordmark and version subtitle. The logo hides once the first message appears.
 
 ### Added
 
