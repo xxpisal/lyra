@@ -55,11 +55,22 @@ export class InMemoryCredentialStore implements CredentialStore {
 		);
 	}
 
-	delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
+	async delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
+		await this.deleteIf(providerId, () => true, options);
+	}
+
+	deleteIf(
+		providerId: string,
+		matches: (current: Credential) => boolean,
+		options?: AuthOperationOptions,
+	): Promise<boolean> {
 		return this.enqueue(
 			providerId,
 			async () => {
-				this.credentials.delete(providerId);
+				const current = this.credentials.get(providerId);
+				if (!current || !matches(current)) return false;
+				options?.signal?.throwIfAborted();
+				return this.credentials.delete(providerId);
 			},
 			options,
 		);

@@ -26,6 +26,7 @@ import type {
 	OAuthCredential,
 	Provider,
 	ProviderHeaders,
+	TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "./model-runtime.ts";
 import type { AuthStatus, ProviderConfigInput } from "./provider-composer.ts";
@@ -53,6 +54,14 @@ export class ModelRegistry {
 	constructor(runtime: ModelRuntime) {
 		this.runtime = runtime;
 	}
+
+	/** Wrap this session's agent requests before auth. Direct calls, summaries and other sessions bypass it. */
+	sessionStream?: (
+		model: Model<Api>,
+		context: TranscriptContext,
+		options: ModelsSimpleStreamOptions,
+		stream: (target: Model<Api>, options: ModelsSimpleStreamOptions) => AssistantMessageEventStream,
+	) => AssistantMessageEventStream;
 
 	/** Optional account manager for the interactive OAuth branch. */
 	accountMenu?: (providerId?: string) => Promise<void>;

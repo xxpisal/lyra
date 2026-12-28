@@ -134,6 +134,19 @@
         "install.ps1"
       ],
       "recordedAt": "2026-12-28T05:02:56.441Z"
+    },
+    {
+      "id": "12-keep-lyra-request-recovery-opt-in-and-bo",
+      "title": "Keep Lyra request recovery opt-in and bounded",
+      "decision": "Use explicit ordered destinations, separate cost and cross-provider consent, passive health and bounded attempts. Retry only the current unstarted inference, not an agent task or an ambiguous tool operation. Use Pi sessions for conversation persistence and require reconciliation for uncertain side effects. Never store credentials in routing or recovery records.",
+      "rationale": "An authenticated model is not authorization to transmit code or incur charges. Replaying a task can repeat external actions. Keep ordinary requests free of routing model calls and provider probes.",
+      "expectedPain": "high",
+      "files": [
+        "packages/super-harness/src/failover.ts",
+        "packages/super-harness/src/runner.ts",
+        "packages/super-harness/src/extension.ts"
+      ],
+      "recordedAt": "2026-12-28T11:47:40.065Z"
     }
   ]
 }

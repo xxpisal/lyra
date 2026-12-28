@@ -39,12 +39,6 @@ import {
 	startFactoryRun,
 	unverifiedFactorySummary,
 } from "./factory.ts";
-import {
-	formatProviderHealthSummary,
-	loadConfiguredFallbackModels,
-	ProviderHealthTracker,
-	resolveFailoverModel,
-} from "./failover.ts";
 import { formatFeatureMapForPrompt, loadFeatureMap } from "./feature-map.ts";
 import { evaluatePermissionGate, evaluateQualityGate } from "./guardrails.ts";
 import { LYRA_VERSION, renderLyraFooterLines, renderLyraHeaderLines, renderLyraIdleLogoLines } from "./header.ts";
@@ -62,10 +56,12 @@ import { registerMemory } from "./memory.ts";
 import { loadOAuthProvidersFile, registerGenericOAuthProviders } from "./oauth-provider.ts";
 import { registerPerformance } from "./performance.ts";
 import { BUILTIN_SUB_HARNESSES, CODING_SUB_HARNESS } from "./presets.ts";
+import { registerRecovery } from "./recovery.ts";
 import { formatCatalogForPrompt, HarnessRegistry, type HarnessRegistryOptions } from "./registry.ts";
 import { addUsage, createEmptyUsage, formatContextProfile, SubHarnessRunner } from "./runner.ts";
 import { formatToolLoadout } from "./schema.ts";
 import { redactSecrets } from "./secrets.ts";
+import { registerSessionRouting } from "./session-routing.ts";
 import { formatStatechartReport, validateStatechart } from "./statechart.ts";
 import { auditHarnesses, formatHarnessAudit, runSwarm, type SwarmRunOutcome } from "./swarm.ts";
 import type {
@@ -557,6 +553,11 @@ function parseInvokeRequest(params: {
 	};
 }
 
+function isSelectedModel(spec: string, ctx: ExtensionContext): boolean {
+	const model = ctx.model;
+	return !!model && spec === `${model.provider}/${model.id}`;
+}
+
 function restoreSessionHarnesses(registry: HarnessRegistry, ctx: ExtensionContext): void {
 	for (const entry of ctx.sessionManager.getBranch()) {
 		if (entry.type !== "custom") continue;
@@ -601,9 +602,6 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		}
 		let cachedVerifyCwd: string | undefined;
 		let cachedVerifyCommands: DetectedVerifyCommand[] = [];
-		const providerHealth = new ProviderHealthTracker();
-		const fallbackModels = loadConfiguredFallbackModels(options.agentDir);
-		let usingFallback = false;
 		const envBudget = Number(process.env.LYRA_MAX_COST_USD);
 		let sessionMaxCostUsd: number | undefined = Number.isFinite(envBudget) && envBudget > 0 ? envBudget : undefined;
 		const envTokens = Number(process.env.LYRA_MAX_TOKENS);
@@ -623,6 +621,15 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		let idleTick = 0;
 		let gitDirtyCount = 0;
 		const sessionUsage = createEmptyUsage();
+		const resilience = registerSessionRouting(
+			pi,
+			options.agentDir,
+			() => ({
+				maxTotalTokens: (sessionMaxTokens ?? Infinity) - sessionUsage.totalTokens,
+				maxCostUsd: (sessionMaxCostUsd ?? Infinity) - sessionUsage.cost,
+			}),
+			(usage) => addUsage(sessionUsage, { ...usage, cost: usage.cost.total }),
+		);
 		const accountProvider = registerAccounts(pi, options.agentDir, () => runner.disposeSessions());
 		const recall = registerMemory(pi);
 		const performance = registerPerformance(pi);
@@ -851,7 +858,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 								modelId: ctx.model?.id,
 								thinkingLevel: pi.getThinkingLevel(),
 								contextPercent: ctx.getContextUsage()?.percent ?? null,
-								usingFallback,
+								usingFallback: resilience.usingFallback,
 								isWorking,
 								activityText,
 								elapsedMs: isWorking ? Date.now() - workStartedAt : 0,
@@ -938,6 +945,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			}
 		});
 
+		registerRecovery(pi);
+
 		pi.on("tool_result", (event, ctx) => {
 			let modified = false;
 			const nextContent = event.content.map((part) => {
@@ -957,20 +966,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			return { content: nextContent };
 		});
 
-		pi.on("after_provider_response", (event, ctx) => {
-			if (ctx.model?.provider) {
-				providerHealth.recordResponse(ctx.model.provider, event.status, event.headers);
-			}
-		});
-
-		pi.on("model_select", (event) => {
-			if (event.source === "set") {
-				usingFallback = false;
-				requestUiRender?.();
-			}
-		});
-
-		pi.on("turn_end", async (event, ctx) => {
+		pi.on("turn_end", (event, ctx) => {
 			if (event.message.role === "assistant") {
 				const u = event.message.usage;
 				sessionUsage.input += u.input;
@@ -996,33 +992,6 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.abort();
 				}
 
-				if (event.message.stopReason === "error" && ctx.model) {
-					const errMsg = event.message.errorMessage ?? "";
-					const failure = providerHealth.recordError(ctx.model.provider, errMsg);
-					if (failure.kind !== "none") {
-						const fallback = resolveFailoverModel({
-							failedModel: ctx.model,
-							availableModels: ctx.modelRegistry.getAvailable(),
-							health: providerHealth,
-							configuredFallbacks: fallbackModels,
-						});
-						if (fallback) {
-							const switched = await pi.setModel(fallback);
-							if (switched) {
-								usingFallback = true;
-								appendAuditEntry(ctx.cwd, {
-									kind: "provider_failover",
-									harnessId: "lyra",
-									detail: `${ctx.model.provider}/${ctx.model.id} (${failure.kind}) -> ${fallback.provider}/${fallback.id}`,
-								});
-								ctx.ui.notify(
-									`Provider "${ctx.model.provider}" ${failure.kind} — switched to ${fallback.provider}/${fallback.id}.`,
-									"warning",
-								);
-							}
-						}
-					}
-				}
 				requestUiRender?.();
 			}
 		});
@@ -1136,7 +1105,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			description:
 				"Create and register a new specialized sub-harness on demand with its own domain prompt, tool loadout, and optional model/thinking settings.",
 			parameters: CreateHarnessParams,
-			async execute(_toolCallId, params) {
+			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+				// A tool must not turn its own model choice into a trusted user override on disk.
+				if (params.persist === "user" && params.model && !isSelectedModel(params.model, ctx)) {
+					const error = "Only the selected model can be pinned by a tool in a user harness.";
+					return { content: [{ type: "text", text: error }], details: { kind: "error", errors: [error] } };
+				}
 				const definition: SubHarnessDefinition = {
 					id: params.id,
 					name: params.name,
@@ -1290,8 +1264,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						defaultModel: ctx.model,
 						defaultThinkingLevel: pi.getThinkingLevel(),
 						modelTiers: options.modelTiers,
-						providerHealth,
-						fallbackModels,
+						routing: resilience.routing(ctx),
 						settingsManager: options.settingsManager,
 						confirm: ctx.hasUI ? (title, message) => ctx.ui.confirm(title, message) : undefined,
 						signal,
@@ -1436,7 +1409,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			description:
 				"Promote a proven ephemeral sub-harness to persistent user (~/.pi/agent/harnesses/) or project (.pi/harnesses/) storage.",
 			parameters: PromoteHarnessParams,
-			async execute(_toolCallId, params) {
+			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+				const model = registry.get(params.id)?.model;
+				if (params.scope === "user" && model && !isSelectedModel(model, ctx)) {
+					const error = "Use /promote to approve this model override.";
+					return { content: [{ type: "text", text: error }], details: { kind: "error", error } };
+				}
 				const promoted = registry.promote(params.id, params.scope as HarnessPersistScope);
 				if (promoted.kind === "error") {
 					return {
@@ -1485,6 +1463,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 							defaultModel: ctx.model,
 							defaultThinkingLevel: pi.getThinkingLevel(),
 							modelTiers: options.modelTiers,
+							routing: resilience.routing(ctx),
 							settingsManager: options.settingsManager,
 							confirm: ctx.hasUI ? (title, message) => ctx.ui.confirm(title, message) : undefined,
 							signal,
@@ -1754,24 +1733,6 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				sessionMaxCostUsd = parsed;
 				ctx.ui.notify(`Set session spend cap to $${parsed.toFixed(2)}.`, "info");
 				warnZeroCostBudget(ctx);
-			},
-		});
-
-		pi.registerCommand("providers", {
-			description: "Show authenticated provider health, rate-limit status, and failover order (/providers [reset])",
-			handler: async (args, ctx) => {
-				const available = ctx.modelRegistry.getAvailable();
-				if (args.trim().toLowerCase() === "reset") {
-					for (const m of available) {
-						providerHealth.markHealthy(m.provider);
-					}
-					usingFallback = false;
-					requestUiRender?.();
-					ctx.ui.notify("Reset health status for all providers.", "info");
-					return;
-				}
-				const report = formatProviderHealthSummary(available, providerHealth, ctx.model, fallbackModels);
-				ctx.ui.notify(report, "info");
 			},
 		});
 

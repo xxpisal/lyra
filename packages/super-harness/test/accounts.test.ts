@@ -4,6 +4,7 @@ import {
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
@@ -13,7 +14,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { InMemoryCredentialStore, type OAuthAuth, type OAuthCredential } from "@earendil-works/pi-ai";
+import {
+	type CredentialStore,
+	InMemoryCredentialStore,
+	type OAuthAuth,
+	type OAuthCredential,
+} from "@earendil-works/pi-ai";
 import {
 	type ExtensionAPI,
 	type ExtensionCommandContext,
@@ -129,6 +135,95 @@ describe("CodexAccounts", () => {
 		});
 	});
 
+	it("saves permanent OpenRouter logins, switches and reauthenticates without copying Pi's default", async () => {
+		const credentials = new InMemoryCredentialStore();
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+		const permanent = (access: string): OAuthCredential => ({
+			type: "oauth",
+			access,
+			refresh: "",
+			expires: Number.MAX_SAFE_INTEGER,
+		});
+		try {
+			const { modelRegistry, input, select, confirm, command, ctx, notify } = await startSession(root, runtime);
+			const destinations: string[] = [];
+			let login = permanent("secret-shared");
+			modelRegistry.loginOAuthAccount = async (id, save) => {
+				expect(id).toBe("openrouter");
+				destinations.push(await save(login));
+			};
+			input.mockResolvedValueOnce("personal").mockResolvedValueOnce("work");
+			await modelRegistry.accountMenu?.("openrouter");
+			login = permanent("secret-second");
+			await modelRegistry.accountMenu?.("openrouter");
+			expect(await modelRegistry.getApiKeyForProvider("openrouter")).toBe("secret-shared");
+			for (const action of ["Switch", "Reauthenticate"]) {
+				select
+					.mockImplementationOnce(async (_, choices) => choices.find((choice) => choice.includes("work rank")))
+					.mockResolvedValueOnce(action);
+				confirm.mockResolvedValue(true);
+				await modelRegistry.accountMenu?.();
+				expect(await modelRegistry.getApiKeyForProvider("openrouter")).toBe(login.access);
+				login = permanent("secret-rotated");
+			}
+			expect(destinations).toEqual(["default", "additional", "additional"]);
+			expect(await credentials.read("openrouter")).toEqual(permanent("secret-shared"));
+			const aliasFile = join(dir, readdirSync(dir)[0]);
+			expect(readFileSync(aliasFile, "utf8")).not.toMatch(/secret-shared|secret-second/);
+			const inventory = vi.spyOn(credentials, "list");
+			await command.handler("list", ctx);
+			expect(inventory).toHaveBeenCalledOnce();
+			expect(notify).toHaveBeenCalledWith(expect.stringContaining("* work rank 2"), "info");
+			for (const [message, level] of notify.mock.calls) {
+				expect(message).not.toMatch(/secret/);
+				expect(level).not.toBe("warning");
+			}
+			const accounts = new CodexAccounts(root, oauth, "openrouter", credentials);
+			await expect(accounts.add(permanent("secret-shared"), "duplicate")).rejects.toThrow("existing alias");
+			await expect(accounts.limited("id", Number.MAX_SAFE_INTEGER)).rejects.toThrow("reset time");
+			await expect(accounts.add({ ...login, expires: Number.MAX_SAFE_INTEGER - 1 })).rejects.toThrow(
+				"Invalid OAuth",
+			);
+			await expect(pool.add(token("bad", Number.MAX_SAFE_INTEGER))).rejects.toThrow("Invalid Codex");
+			await runtime.logout("openrouter");
+			expect(await modelRegistry.getApiKeyForProvider("openrouter")).toBe("secret-shared");
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it.each(["before", "during"])(
+		"protects a stored Meta API key appearing %s login with an actionable, redacted warning",
+		async (when) => {
+			const credentials = new InMemoryCredentialStore();
+			const key = { type: "api_key" as const, key: "secret-fixture" };
+			if (when === "before") await credentials.modify("meta", async () => key);
+			const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+			try {
+				const { modelRegistry, input, notify, onChange } = await startSession(root, runtime);
+				const read = vi.spyOn(credentials, "read");
+				input.mockResolvedValueOnce("home");
+				modelRegistry.loginOAuthAccount = async (_, save) => {
+					await credentials.modify("meta", async () => key);
+					await save(token("secret-login"));
+				};
+				await modelRegistry.accountMenu?.("meta");
+				expect(input).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+				expect(notify).toHaveBeenCalledExactlyOnceWith(
+					expect.stringMatching(/Meta: .*API key.*\/logout.*\/login/),
+					"warning",
+				);
+				expect(notify.mock.calls[0][0]).not.toContain("secret");
+				expect(read).not.toHaveBeenCalled();
+				expect(onChange).not.toHaveBeenCalled();
+				expect(await credentials.read("meta")).toEqual(key);
+				expect(lstatSync(dir, { throwIfNoEntry: false }) ? readdirSync(dir) : []).toEqual([]);
+			} finally {
+				await runtime.dispose();
+			}
+		},
+	);
+
 	it("adds a second account through the login menu and switches without overwriting the original", async () => {
 		const credentials = new InMemoryCredentialStore();
 		const original = token("first");
@@ -158,6 +253,65 @@ describe("CodexAccounts", () => {
 		}
 	});
 
+	it.each(["missing", "api_key"])("preserves OAuth arriving after the logout inventory: %s", async (initial) => {
+		const credentials = new InMemoryCredentialStore();
+		if (initial === "api_key") await credentials.modify("meta", async () => ({ type: "api_key", key: "!fixture" }));
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+		try {
+			await startSession(root, runtime);
+			const replacement = token("replacement");
+			const list = credentials.list.bind(credentials);
+			vi.spyOn(credentials, "list").mockImplementationOnce(async (options) => {
+				const inventory = await list(options);
+				await credentials.modify("meta", async () => replacement);
+				return inventory;
+			});
+			const remove = vi.spyOn(credentials, "delete");
+			if (initial === "missing") await runtime.logout("meta");
+			else await expect(runtime.logout("meta")).rejects.toThrow("Credential store delete failed");
+			expect(remove).not.toHaveBeenCalled();
+			expect(await credentials.read("meta")).toEqual(replacement);
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it.each(["unchanged", "oauth", "api_key"])("checks the raw command key under the logout lock: %s", async (kind) => {
+		const credentials = new InMemoryCredentialStore();
+		const key = { type: "api_key" as const, key: "!fixture", env: { REGION: "first" } };
+		const unrelated = token("other");
+		await credentials.modify("meta", async () => key);
+		await credentials.modify(CODEX, async () => unrelated);
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+		try {
+			await startSession(root, runtime);
+			const read = vi.spyOn(credentials, "read");
+			const remove = vi.spyOn(credentials, "delete");
+			if (kind === "unchanged") {
+				await runtime.logout("meta");
+				expect(await credentials.list()).toEqual([{ providerId: CODEX, type: "oauth" }]);
+			} else {
+				const replacement = kind === "oauth" ? token("replacement") : { ...key, env: { REGION: "second" } };
+				const deleteIf = credentials.deleteIf.bind(credentials);
+				vi.spyOn(credentials, "deleteIf").mockImplementationOnce(async (id, matches, options) => {
+					await credentials.modify(id, async () => replacement);
+					return deleteIf(id, matches, options);
+				});
+				await expect(runtime.logout("meta")).rejects.toThrow("Credential store delete failed");
+				expect(await credentials.modify("meta", async () => undefined)).toEqual(replacement);
+			}
+			expect(remove).not.toHaveBeenCalled();
+			// A successful logout refreshes provider availability, but only after the key is gone.
+			expect(read.mock.settledResults).not.toContainEqual({
+				type: "fulfilled",
+				value: expect.objectContaining({ type: "api_key" }),
+			});
+			expect(await credentials.read(CODEX)).toEqual(unrelated);
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
 	it("rejects a pending logout if another session switched accounts", async () => {
 		await pool.add(token("first"), "personal");
 		await pool.add(token("second"), "backup");
@@ -167,6 +321,94 @@ describe("CodexAccounts", () => {
 			"Account changed",
 		);
 		expect((await pool.summary()).accounts).toHaveLength(2);
+	});
+
+	it("does not apply confirmation for a removed alias to a new shared login with the same name and identity", async () => {
+		const credentials = new InMemoryCredentialStore();
+		const login = token("same");
+		await pool.add(login, "default");
+		const [alias] = (await pool.summary()).accounts;
+		await pool.configure("remove", "default");
+		await credentials.modify(CODEX, async () => login);
+		const accounts = new CodexAccounts(root, oauth, CODEX, credentials);
+		await expect(accounts.configure("remove", alias.name, undefined, alias.revision)).rejects.toThrow(
+			"Account changed",
+		);
+		await expect(accounts.add(login, alias.name, alias)).rejects.toThrow("Account changed");
+		expect(await credentials.read(CODEX)).toEqual(login);
+	});
+
+	it.each(["valid", "invalid"])("preserves a replacement racing %s shared OAuth removal", async (kind) => {
+		const authPath = join(root, "auth.json");
+		const original = token("primary");
+		if (kind === "invalid") original.access = "";
+		writeFileSync(authPath, JSON.stringify({ [CODEX]: original }));
+		const runtime = await ModelRuntime.create({ authPath, modelsPath: null });
+		try {
+			let defaults!: CredentialStore;
+			runtime.setAccountStore((base) => {
+				defaults = base;
+				return base;
+			});
+			const { modelRegistry, select, confirm, notify, onChange } = await startSession(root, runtime);
+			const replacement =
+				kind === "valid" ? { ...original, refresh: "rotated" } : { type: "api_key" as const, key: "fixture" };
+			select.mockImplementationOnce(async (_, choices) => choices.find((choice) => choice.includes("default")));
+			if (kind === "valid") select.mockResolvedValueOnce("Remove");
+			confirm.mockImplementationOnce(async () => {
+				// Another writer wins immediately after the raw recheck releases Pi's lock.
+				const modify = defaults.modify.bind(defaults);
+				vi.spyOn(defaults, "modify").mockImplementationOnce(async (id, fn, options) => {
+					const checked = await modify(id, fn, options);
+					await modify(id, async () => replacement);
+					return checked;
+				});
+				return true;
+			});
+			const read = vi.spyOn(defaults, "read");
+			await modelRegistry.accountMenu?.();
+			expect(read).not.toHaveBeenCalled();
+			expect(notify).toHaveBeenCalledWith(expect.stringContaining("Account changed"), "warning");
+			expect(onChange).not.toHaveBeenCalled();
+			expect(JSON.parse(readFileSync(authPath, "utf8"))).toEqual({ [CODEX]: replacement });
+			expect(lstatSync(file, { throwIfNoEntry: false })).toBeUndefined();
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it("requires fresh confirmation after a same-identity replacement", async () => {
+		const defaults = new InMemoryCredentialStore();
+		const accounts = new CodexAccounts(root, oauth, CODEX, defaults);
+		const original = token("primary");
+		await accounts.add(original, "home");
+		const [target] = (await accounts.summary()).accounts;
+		const replacement = { ...original, refresh: "rotated" };
+		await defaults.modify(CODEX, async () => replacement);
+		await expect(target.remove("remove")).rejects.toThrow("Account changed");
+		expect(await defaults.read(CODEX)).toEqual(replacement);
+		const [current] = (await accounts.summary()).accounts;
+		await current.remove("logout");
+		expect(await defaults.read(CODEX)).toBeUndefined();
+	});
+
+	it("does not fall back to unconditional removal without atomic store support", async () => {
+		const storage = new InMemoryCredentialStore();
+		const defaults: CredentialStore = {
+			list: storage.list.bind(storage),
+			read: storage.read.bind(storage),
+			modify: storage.modify.bind(storage),
+			delete: vi.fn(),
+		};
+		const accounts = new CodexAccounts(root, oauth, CODEX, defaults);
+		await accounts.add(token("primary"), "home");
+		const before = readFileSync(file, "utf8");
+		await expect(accounts.configure("remove", "home")).rejects.toThrow("Account changed");
+		await storage.modify(CODEX, async () => ({ ...token("primary"), access: "" }));
+		const [invalid] = (await accounts.summary()).invalid;
+		await expect(invalid.remove()).rejects.toThrow("Account changed");
+		expect(defaults.delete).not.toHaveBeenCalled();
+		expect(readFileSync(file, "utf8")).toBe(before);
 	});
 
 	it("refuses native logout when an external replacement would target an unrelated alias", async () => {
@@ -278,6 +520,7 @@ describe("CodexAccounts", () => {
 			expect(notify).toHaveBeenCalledWith(expect.stringContaining("* healthy rank 1"), "info");
 			await modelRegistry.accountMenu?.();
 			expect(select.mock.calls[0][1]).toContainEqual(expect.stringContaining("healthy"));
+			expect(notify.mock.calls.filter(([, level]) => level === "warning")).toHaveLength(1);
 			for (const [message] of notify.mock.calls) expect(message).not.toMatch(/secret|access-|refresh-/);
 			await expect(modelRegistry.getProviderAuth(CODEX)).rejects.toThrow("Credential store read failed");
 			await expect(runtime.logout(CODEX)).rejects.toThrow("Credential store delete failed");
@@ -287,6 +530,96 @@ describe("CodexAccounts", () => {
 			await runtime.dispose();
 		}
 	});
+
+	it("requires confirmation for a bad shared OAuth record and refuses a replacement, including an API key", async () => {
+		const credentials = new InMemoryCredentialStore();
+		const invalid = { ...token("secret-bad"), access: "" };
+		await credentials.modify("meta", async () => invalid);
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+		try {
+			const { modelRegistry, select, confirm, notify, onChange } = await startSession(root, runtime);
+			select.mockImplementation(async (_, choices) => choices.find((choice) => choice.includes("Remove invalid")));
+			await expect(runtime.logout("meta")).rejects.toThrow("Credential store delete failed");
+			confirm.mockResolvedValueOnce(false);
+			await modelRegistry.accountMenu?.();
+			expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Meta"), expect.stringContaining("shared"));
+			expect(await credentials.read("meta")).toEqual(invalid);
+			for (const replacement of [
+				{ ...invalid, refresh: "secret-replaced" },
+				token("secret-new"),
+				{ type: "api_key" as const, key: "secret-key" },
+			]) {
+				confirm.mockImplementationOnce(async () => {
+					await credentials.modify("meta", async () => replacement);
+					return true;
+				});
+				await modelRegistry.accountMenu?.("meta");
+				expect(await credentials.read("meta")).toEqual(replacement);
+				await credentials.modify("meta", async () => invalid);
+			}
+			expect(onChange).not.toHaveBeenCalled();
+			confirm.mockResolvedValueOnce(true);
+			await modelRegistry.accountMenu?.("meta");
+			expect(await credentials.read("meta")).toBeUndefined();
+			expect(onChange).toHaveBeenCalledOnce();
+			for (const [message] of notify.mock.calls) expect(message).not.toContain("secret");
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it("quarantines a bad alias, keeps a healthy sibling usable, and removes only the confirmed record", async () => {
+		const credentials = new InMemoryCredentialStore();
+		const shared = token("secret-shared");
+		await credentials.modify(CODEX, async () => shared);
+		await pool.add(token("secret-broken"), "bad");
+		await pool.add(token("secret-ok"), "healthy");
+		const original = readFileSync(file, "utf8");
+		writeFileSync(file, original.replace("access-secret-broken", ""));
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+		try {
+			const { modelRegistry, select, confirm, notify, command, ctx } = await startSession(root, runtime);
+			await expect(modelRegistry.getProviderAuth(CODEX)).rejects.toThrow("Credential store read failed");
+			await expect(runtime.logout(CODEX)).rejects.toThrow("Credential store delete failed");
+			await command.handler("remove bad", ctx);
+			expect((await pool.summary()).invalid).toHaveLength(1);
+			await command.handler("switch healthy", ctx);
+			expect((await pool.choose(new Set())).accountId).toBe("secret-ok");
+			select.mockImplementation(async (_, choices) => choices.find((choice) => choice.includes("Remove invalid")));
+			confirm.mockImplementationOnce(async () => {
+				writeFileSync(file, readFileSync(file, "utf8").replace("refresh-secret-broken", "secret-changed"));
+				return true;
+			});
+			await modelRegistry.accountMenu?.();
+			expect(readFileSync(file, "utf8")).toContain("secret-changed");
+			confirm.mockResolvedValueOnce(true);
+			await modelRegistry.accountMenu?.();
+			expect((await pool.summary()).invalid).toHaveLength(0);
+			expect(pool.selected()?.accountId).toBe("secret-ok");
+			expect(await credentials.read(CODEX)).toEqual(shared);
+			expect(readFileSync(file, "utf8")).not.toMatch(/secret-shared|secret-changed/);
+			for (const [message] of notify.mock.calls) expect(message).not.toContain("secret");
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"refuses repair if the private file becomes unsafe during confirmation",
+		async () => {
+			await pool.add(token("bad"));
+			const invalid = readFileSync(file, "utf8").replace("access-bad", "");
+			writeFileSync(file, invalid);
+			const [target] = (await pool.summary()).invalid;
+			chmodSync(file, 0o644);
+			await expect(target.remove()).rejects.toThrow("Unsafe");
+			chmodSync(file, 0o600);
+			renameSync(file, `${file}.real`);
+			symlinkSync(`${file}.real`, file);
+			await expect(target.remove()).rejects.toThrow("Unsafe");
+			expect(readFileSync(file, "utf8")).toBe(invalid);
+		},
+	);
 
 	it("keeps aliases stable on re-login and lists no credentials", async () => {
 		expect(pool.enabled()).toBe(false);
@@ -324,6 +657,40 @@ describe("CodexAccounts", () => {
 		await pool.configure("auto", "off");
 		await pool.configure("switch", "c");
 		expect((await pool.choose(new Set())).accountId).toBe("c");
+	});
+
+	it("warns when manually switching to a paused account without clearing the cooldown", async () => {
+		await pool.add(token("a"), "work");
+		await pool.add(token("b"), "personal");
+		const until = Date.now() + 60000;
+		await pool.limited("b", until);
+		const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+		try {
+			const { modelRegistry, select, notify } = await startSession(root, runtime);
+			select
+				.mockImplementationOnce(async (_, choices) => choices.find((choice) => choice.includes("personal")))
+				.mockResolvedValueOnce("Switch");
+			await modelRegistry.accountMenu?.();
+			expect(notify).toHaveBeenCalledWith(
+				expect.stringContaining(`paused until ${new Date(until).toISOString()}`),
+				"warning",
+			);
+			await expect(pool.choose(new Set())).rejects.toThrow("account paused");
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it("keeps a fresh selection read-only and prefers an available account after removal", async () => {
+		for (const name of ["active", "cooling", "ready"]) await pool.add(token(name), name);
+		await pool.limited("cooling", Date.now() + 60000);
+		const before = lstatSync(file, { bigint: true });
+		expect((await pool.choose(new Set())).accountId).toBe("active");
+		const after = lstatSync(file, { bigint: true });
+		expect(after.ino).toBe(before.ino);
+		expect(after.mtimeNs).toBe(before.mtimeNs);
+		await pool.configure("remove", "active");
+		expect(pool.selected()?.accountId).toBe("ready");
 	});
 
 	it("refreshes once under contention and persists the rotated canonical credential", async () => {

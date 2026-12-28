@@ -1,218 +1,241 @@
-/** Zero-cost provider health tracker and automatic model/provider failover for Lyra. */
-
-import { existsSync, readFileSync } from "node:fs";
+/** Passive provider health and explicit session fallback policy. */
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import { type Api, getSupportedThinkingLevels, type Model, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { HarnessModelTier } from "./types.ts";
-
-const DEFAULT_COOLDOWN_MS = 90_000;
-const FAST_MODEL_NAME_RE = /(?:^|[-_./])(haiku|flash|mini|nano|lite)(?:$|[-_./])/i;
+import { isFastFallbackDisabled } from "./factory.ts";
 
 export type ProviderHealthState =
 	| { kind: "healthy"; remainingRequests?: number; remainingTokens?: number; updatedAt: number }
-	| { kind: "cooldown"; untilMs: number; reason: string; updatedAt: number }
+	| { kind: "cooldown"; untilMs: number; reason: string; updatedAt: number; modelId?: string }
 	| { kind: "exhausted"; sinceMs: number; reason: string; updatedAt: number };
 
 export type ProviderFailureClass =
 	| { kind: "none" }
-	| { kind: "cooldown"; retryAfterMs: number; reason: string }
-	| { kind: "exhausted"; reason: string };
+	| { kind: "cooldown"; retryAfterMs: number; reason: "rate limit" | "transient" }
+	| { kind: "exhausted"; reason: "quota" };
 
-const EXHAUSTED_PATTERNS: readonly RegExp[] = [
-	/insufficient[_\s-]?quota/i,
-	/quota\s+exceeded/i,
-	/exceeded\s+(?:your\s+)?(?:current\s+)?quota/i,
-	/credit\s+balance\s+(?:is\s+)?too\s+low/i,
-	/out\s+of\s+(?:credits?|tokens?)/i,
-	/billing[_\s-]?(?:hard[_\s-]?limit|not[_\s-]?active|error)/i,
-	/payment\s+required/i,
-];
+const HARD_QUOTA =
+	/insufficient[_ -]?quota|credit balance (?:is )?too low|out of (?:credits?|budget)|billing[_ -]?(?:hard[_ -]?limit|not[_ -]?active|error)|payment required|usage_not_included|(?:Go|Free)UsageLimitError/i;
+const AMBIGUOUS_QUOTA =
+	/quota[_ -]?exceeded|exceeded (?:your )?(?:current )?quota|usage[_ -]limit[_ -](?:reached|exceeded)|(?:hit|reached) (?:your )?(?:ChatGPT )?usage limit/i;
+const RATE = /rate[_ -]?limit|too many requests|throttling|per (?:minute|second)|\b[rt]pm\b/i;
+const TRANSIENT =
+	/overloaded|temporarily unavailable|at capacity|server[_ -]?(?:busy|error)|timeout|timed out|fetch failed|network error|socket hang up|\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED)\b/i;
+const PERMANENT =
+	/unauthori[sz]ed|forbidden|invalid[_ -]?(?:api[_ -]?key|request|token)|permission denied|context[_ -]?(?:length|window|limit|overflow)|too many tokens|abort|cancel|\brefus(?:al|ed)|safety|content[_ -]?(?:filter|policy)|moderation|policy violation/i;
+// Auth and storage errors may wrap a retryable cause (e.g. OAuth refresh failed: fetch failed).
+const AUTH =
+	/\bo?auth(?:\b|_)|authentication|authori[sz]ation|credential|(?:no|missing) api key|token[_ -](?:refresh|expired)|refresh[_ -]token|account (?:refresh|changed|unavailable)|invalid codex|extract accountId/i;
+const STORAGE =
+	/\bstorage\b|account (?:directory|lock)|lyra-accounts|lock file|\b(?:EACCES|EPERM|ENOSPC|ELOCKED|ECOMPROMISED)\b/i;
+const POOL_PAUSED = "Codex account paused";
+// Cover a weekly Codex reset without letting a bogus remote date disable routing indefinitely.
+const MAX_COOLDOWN_MS = 7 * 24 * 60 * 60_000;
 
-const COOLDOWN_PATTERNS: readonly RegExp[] = [
-	/\b429\b/,
-	/\b529\b/,
-	/rate[_\s-]?limit/i,
-	/too\s+many\s+requests/i,
-	/overloaded/i,
-	/temporarily\s+unavailable/i,
-	/capacity/i,
-];
-
-function parseRetryAfterMs(headers: Record<string, string> | undefined, errorMessage?: string): number {
-	if (headers) {
-		for (const [k, v] of Object.entries(headers)) {
-			if (k.toLowerCase() === "retry-after" && v) {
-				const seconds = Number(v.trim());
-				if (Number.isFinite(seconds) && seconds > 0) {
-					return Math.min(seconds * 1000, 15 * 60 * 1000);
-				}
-				const dateMs = Date.parse(v);
-				if (Number.isFinite(dateMs) && dateMs > Date.now()) {
-					return Math.min(dateMs - Date.now(), 15 * 60 * 1000);
-				}
-			}
-		}
-	}
-	if (errorMessage) {
-		const secMatch = /retry\s*(?:after|in)\s*(\d+)\s*s/i.exec(errorMessage);
-		if (secMatch?.[1]) {
-			const seconds = Number(secMatch[1]);
-			if (Number.isFinite(seconds) && seconds > 0) {
-				return Math.min(seconds * 1000, 15 * 60 * 1000);
-			}
-		}
-	}
-	return DEFAULT_COOLDOWN_MS;
+function messageStatus(message: string): number | undefined {
+	// Accept HTTP labels and SDK status lines, not counts, durations or ISO date components.
+	const match =
+		/\b(?:HTTP(?:\/\d(?:\.\d+)?)?(?: error)?|status(?: code)?)[ :=]+([45]\d\d)\b/i.exec(message) ??
+		/\berror \(([45]\d\d)\):/i.exec(message) ??
+		/^\s*(401|403)\b/.exec(message) ??
+		/^\s*([45]\d\d)(?=\s*(?:$|:|\{|status code\b|bad request\b|not found\b|bad gateway\b|service unavailable\b|gateway timeout\b|internal server error\b))/i.exec(
+			message,
+		);
+	return match ? Number(match[1]) : undefined;
 }
 
-function parseOptionalIntHeader(headers: Record<string, string>, names: readonly string[]): number | undefined {
-	for (const [k, v] of Object.entries(headers)) {
-		const lower = k.toLowerCase();
-		if (names.includes(lower)) {
-			const parsed = Number(v.trim());
-			if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-		}
-	}
-	return undefined;
+function denied(status?: number): boolean {
+	return status !== undefined && status >= 400 && status < 500 && ![402, 408, 429].includes(status);
 }
 
-/** Classify a provider HTTP status or error message into cooldown, exhausted, or none. */
+/** Explicit denials are never grounds to repeat a request, even if a status also looks transient. */
+export function permanentFailure(message: string, status?: number): boolean {
+	return (
+		PERMANENT.test(message) ||
+		AUTH.test(message) ||
+		STORAGE.test(message) ||
+		denied(status) ||
+		denied(messageStatus(message))
+	);
+}
+
+function retryDelay(headers: Record<string, string> | undefined, message: string, now: number): number {
+	let delay = 0;
+	for (const [key, value] of Object.entries(headers ?? {})) {
+		const name = key.toLowerCase();
+		if (name !== "retry-after" && name !== "retry-after-ms") continue;
+		let ms = Number(value);
+		if (name === "retry-after") ms = Number.isFinite(ms) ? ms * 1000 : Date.parse(value) - now;
+		if (Number.isFinite(ms)) delay = Math.max(delay, ms);
+	}
+	const seconds =
+		/(?:retry[ -]?(?:after|in)|try again in|resets? in)[:\s]*~?(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?\b/i.exec(message);
+	if (seconds) delay = Math.max(delay, Number(seconds[1]) * 1000);
+	// Pi's friendly ChatGPT message rounds the remaining minutes (including to zero).
+	const minutes = /\b(?:in|after)\s+~?(\d+)\s*min(?:ute)?s?\b/i.exec(message);
+	if (minutes) delay = Math.max(delay, Math.max(1, Number(minutes[1])) * 60_000);
+	return delay;
+}
+
+/** Keep only normalized reasons: provider error text may contain private request data. */
 export function classifyProviderError(
 	errorMessage: string | undefined,
 	status?: number,
 	headers?: Record<string, string>,
+	now = Date.now(),
 ): ProviderFailureClass {
 	const msg = errorMessage ?? "";
-	if (status === 402 || EXHAUSTED_PATTERNS.some((rx) => rx.test(msg))) {
-		return { kind: "exhausted", reason: msg.trim() || `HTTP ${status ?? 402} quota exhausted` };
-	}
-	if (status === 429 || status === 529 || COOLDOWN_PATTERNS.some((rx) => rx.test(msg))) {
+	if (permanentFailure(msg, status)) return { kind: "none" };
+	const delay = retryDelay(headers, msg, now);
+	// The pool consumes the 429 before onResponse. Only the full pause message from ProviderAccounts.choose
+	// with a future ISO reset permits fallback, even inside a generic quota error.
+	if (msg.includes(POOL_PAUSED)) {
+		const iso = /Codex account paused\. Earliest reset: (\S+)\. Review prior tool effects before continuing\./.exec(
+			msg,
+		)?.[1];
+		const reset = iso ? Date.parse(iso) : NaN;
+		if (!(reset > now) || new Date(reset).toISOString() !== iso) return { kind: "none" };
 		return {
 			kind: "cooldown",
-			retryAfterMs: parseRetryAfterMs(headers, msg),
-			reason: msg.trim() || `HTTP ${status ?? 429} rate limited`,
+			reason: "rate limit",
+			retryAfterMs: Math.min(Math.max(delay, reset - now), MAX_COOLDOWN_MS),
+		};
+	}
+	const code = status && status >= 400 ? status : messageStatus(msg);
+	const timedUsage = delay > 0 && /usage[_ -]limit/i.test(msg);
+	if (
+		code === 402 ||
+		HARD_QUOTA.test(msg) ||
+		(!timedUsage && AMBIGUOUS_QUOTA.test(msg) && !/per (?:minute|second)|\b[rt]pm\b/i.test(msg))
+	) {
+		return { kind: "exhausted", reason: "quota" };
+	}
+	const rate = timedUsage || code === 429 || RATE.test(msg);
+	if (rate || (code && [408, 500, 502, 503, 504, 520, 524, 529].includes(code)) || TRANSIENT.test(msg)) {
+		return {
+			kind: "cooldown",
+			reason: rate ? "rate limit" : "transient",
+			retryAfterMs: Math.min(delay || 90_000, MAX_COOLDOWN_MS),
 		};
 	}
 	return { kind: "none" };
 }
 
-/** In-memory per-provider health tracker fed passively by response headers and turn errors. */
+/** Per-session health. Quota is provider-wide; transient errors can be model-specific. */
 export class ProviderHealthTracker {
 	private readonly states = new Map<string, ProviderHealthState>();
+	private readonly cooldowns = new Map<string, Map<string, number>>();
 
-	/** Record an HTTP provider response (status + headers) without making any extra requests. */
-	recordResponse(provider: string, status: number, headers: Record<string, string>, now = Date.now()): void {
-		const remainingRequests = parseOptionalIntHeader(headers, [
-			"x-ratelimit-remaining-requests",
-			"anthropic-ratelimit-requests-remaining",
-		]);
-		const remainingTokens = parseOptionalIntHeader(headers, [
-			"x-ratelimit-remaining-tokens",
-			"anthropic-ratelimit-tokens-remaining",
-		]);
-
-		const failure = classifyProviderError(undefined, status, headers);
-		if (failure.kind === "exhausted") {
-			this.states.set(provider, { kind: "exhausted", sinceMs: now, reason: failure.reason, updatedAt: now });
+	recordResponse(
+		provider: string,
+		status: number,
+		headers: Record<string, string>,
+		now = Date.now(),
+		modelId?: string,
+	): void {
+		if (status < 200 || status >= 300) {
+			this.recordError(provider, "", now, status, headers, modelId);
 			return;
 		}
-		if (failure.kind === "cooldown") {
-			this.states.set(provider, {
-				kind: "cooldown",
-				untilMs: now + failure.retryAfterMs,
-				reason: failure.reason,
-				updatedAt: now,
-			});
-			return;
+		const state: ProviderHealthState = { kind: "healthy", updatedAt: now };
+		for (const [key, value] of Object.entries(headers)) {
+			const n = Number(value);
+			if (!value.trim() || !Number.isFinite(n) || n < 0) continue;
+			if (/^(x-ratelimit-remaining-requests|anthropic-ratelimit-requests-remaining)$/i.test(key))
+				state.remainingRequests = n;
+			if (/^(x-ratelimit-remaining-tokens|anthropic-ratelimit-tokens-remaining)$/i.test(key))
+				state.remainingTokens = n;
 		}
-
-		if (status >= 200 && status < 300) {
-			this.states.set(provider, {
-				kind: "healthy",
-				...(remainingRequests !== undefined ? { remainingRequests } : {}),
-				...(remainingTokens !== undefined ? { remainingTokens } : {}),
-				updatedAt: now,
-			});
-		}
+		this.states.set(provider, state);
+		if (modelId) this.cooldowns.get(provider)?.delete(modelId);
 	}
 
-	/** Record an assistant error message for a provider and return its classified failure state. */
-	recordError(provider: string, errorMessage: string, now = Date.now()): ProviderFailureClass {
-		const failure = classifyProviderError(errorMessage);
+	recordError(
+		provider: string,
+		message: string,
+		now = Date.now(),
+		status?: number,
+		headers?: Record<string, string>,
+		modelId?: string,
+	): ProviderFailureClass {
+		const failure = classifyProviderError(message, status, headers, now);
 		if (failure.kind === "exhausted") {
 			this.states.set(provider, { kind: "exhausted", sinceMs: now, reason: failure.reason, updatedAt: now });
-		} else if (failure.kind === "cooldown") {
-			this.states.set(provider, {
-				kind: "cooldown",
-				untilMs: now + failure.retryAfterMs,
-				reason: failure.reason,
-				updatedAt: now,
-			});
+		} else if (failure.kind === "cooldown" && this.states.get(provider)?.kind !== "exhausted") {
+			// All models using the same pool share its last eligible account.
+			if (message.includes(POOL_PAUSED)) modelId = undefined;
+			const untilMs = now + failure.retryAfterMs;
+			this.states.set(provider, { kind: "cooldown", untilMs, reason: failure.reason, updatedAt: now, modelId });
+			if (modelId) {
+				const models = this.cooldowns.get(provider) ?? new Map<string, number>();
+				models.set(modelId, untilMs);
+				this.cooldowns.set(provider, models);
+			}
 		}
 		return failure;
 	}
 
-	/** Mark a provider healthy again (for example after manual `/login` or reset). */
 	markHealthy(provider: string, now = Date.now()): void {
+		this.cooldowns.delete(provider);
 		this.states.set(provider, { kind: "healthy", updatedAt: now });
 	}
 
-	/** Return the current state of a provider, expiring elapsed cooldowns automatically. */
 	getState(provider: string, now = Date.now()): ProviderHealthState {
-		const existing = this.states.get(provider);
-		if (!existing) {
-			return { kind: "healthy", updatedAt: now };
-		}
-		if (existing.kind === "cooldown" && now >= existing.untilMs) {
-			const recovered: ProviderHealthState = { kind: "healthy", updatedAt: now };
-			this.states.set(provider, recovered);
-			return recovered;
-		}
-		return existing;
+		const state = this.states.get(provider);
+		if (!state || (state.kind === "cooldown" && now >= state.untilMs)) return { kind: "healthy", updatedAt: now };
+		return state;
 	}
 
-	/** Return true if the provider is currently healthy and eligible for requests. */
-	isAvailable(provider: string, now = Date.now()): boolean {
-		return this.getState(provider, now).kind === "healthy";
+	isAvailable(provider: string, now = Date.now(), modelId?: string): boolean {
+		const state = this.getState(provider, now);
+		if (!modelId || state.kind === "exhausted" || (state.kind === "cooldown" && !state.modelId))
+			return state.kind === "healthy";
+		return (this.cooldowns.get(provider)?.get(modelId) ?? 0) <= now;
 	}
 }
 
-/** Load optional fallback model IDs from `LYRA_FALLBACK_MODELS` or `<agentDir>/failover.json`. */
-export function loadConfiguredFallbackModels(agentDir = getAgentDir()): string[] {
-	const envVal = process.env.LYRA_FALLBACK_MODELS;
-	if (envVal?.trim()) {
-		return envVal
-			.split(",")
-			.map((s) => s.trim())
-			.filter(Boolean);
-	}
-	const filePath = join(agentDir, "failover.json");
-	if (!existsSync(filePath)) return [];
+export interface FallbackPolicy {
+	enabled: boolean;
+	models: readonly string[];
+	allowPaid: boolean;
+	allowCrossProvider: boolean;
+}
+
+/** Order is not consent. File and environment orders require stable provider/id pairs. */
+export function loadFallbackPolicy(agentDir = getAgentDir()): FallbackPolicy {
+	let config: Record<string, unknown> = {};
 	try {
-		const parsed = JSON.parse(readFileSync(filePath, "utf-8")) as unknown;
-		if (Array.isArray(parsed)) {
-			return parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim());
-		}
-		if (parsed && typeof parsed === "object" && Array.isArray((parsed as { models?: unknown }).models)) {
-			return (parsed as { models: unknown[] }).models
-				.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-				.map((x) => x.trim());
-		}
+		const data: unknown = JSON.parse(readFileSync(join(agentDir, "failover.json"), "utf8"));
+		if (Array.isArray(data)) config.models = data;
+		else if (data && typeof data === "object") config = Object.fromEntries(Object.entries(data));
 	} catch {
-		// Ignore malformed optional failover config.
+		// Optional local configuration. Missing or invalid files confer no permissions.
 	}
-	return [];
+	const enabled = (env: string | undefined, value: unknown) =>
+		env === undefined ? value === true : env === "1" || env === "true";
+	const envOrder = process.env.LYRA_FALLBACK_MODELS?.trim();
+	const order = envOrder ? envOrder.split(",") : config.models;
+	return {
+		models: Array.isArray(order)
+			? order.filter((x): x is string => typeof x === "string" && /^[^/]+\/.+/.test(x.trim())).map((x) => x.trim())
+			: [],
+		enabled: enabled(process.env.LYRA_FALLBACK_ENABLED, config.enabled),
+		allowPaid: enabled(process.env.LYRA_FALLBACK_ALLOW_PAID, config.allowPaid),
+		allowCrossProvider: enabled(process.env.LYRA_FALLBACK_ALLOW_CROSS_PROVIDER, config.allowCrossProvider),
+	};
 }
 
-function findModelBySpec(available: readonly Model<Api>[], spec: string): Model<Api> | undefined {
+export function loadConfiguredFallbackModels(agentDir = getAgentDir()): string[] {
+	return [...loadFallbackPolicy(agentDir).models];
+}
+
+/** Bare names must be unique. Never interpret a missing provider/id as another provider's model id. */
+export function configuredModel(models: readonly Model<Api>[], spec: string): Model<Api> | undefined {
 	const slash = spec.indexOf("/");
-	if (slash > 0) {
-		const provider = spec.slice(0, slash);
-		const id = spec.slice(slash + 1);
-		return available.find((m) => m.provider === provider && m.id === id);
-	}
-	return available.find((m) => m.id === spec);
+	if (slash >= 0) return models.find((m) => m.provider === spec.slice(0, slash) && m.id === spec.slice(slash + 1));
+	const matches = models.filter((m) => m.id === spec);
+	return matches.length === 1 ? matches[0] : undefined;
 }
 
 export interface ResolveFailoverOptions {
@@ -220,50 +243,58 @@ export interface ResolveFailoverOptions {
 	availableModels: readonly Model<Api>[];
 	health: ProviderHealthTracker;
 	configuredFallbacks?: readonly string[];
-	preferredTier?: HarnessModelTier;
+	enabled?: boolean;
+	allowPaid?: boolean;
+	allowCrossProvider?: boolean;
+	thinkingLevel?: ModelThinkingLevel;
+	eligible?: (model: Model<Api>) => boolean;
 	now?: number;
 }
 
-/**
- * Pick the next healthy fallback model from a different provider when `failedModel` hits rate-limit or quota exhaustion.
- * Respects configured fallback order first, then auto-picks a healthy model from another authenticated provider.
- */
-export function resolveFailoverModel(options: ResolveFailoverOptions): Model<Api> | undefined {
-	const { failedModel, availableModels, health, configuredFallbacks = [], preferredTier, now = Date.now() } = options;
-
-	// 1. Try explicit configured fallbacks first.
-	for (const spec of configuredFallbacks) {
-		const match = findModelBySpec(availableModels, spec);
-		if (!match) continue;
-		if (match.provider === failedModel.provider && match.id === failedModel.id) continue;
-		if (!health.isAvailable(match.provider, now)) continue;
-		return match;
-	}
-
-	// 2. Auto-pick a healthy model from another authenticated provider matching the requested tier.
-	const candidates = availableModels.filter(
-		(m) => m.provider !== failedModel.provider && health.isAvailable(m.provider, now),
+/** Remote zero rates may mean unknown pricing or a metered subscription. */
+export function isFreeLocalModel(m: Model<Api>): boolean {
+	return (
+		/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(m.baseUrl) &&
+		m.cost.input === 0 &&
+		m.cost.output === 0 &&
+		m.cost.cacheRead === 0 &&
+		m.cost.cacheWrite === 0 &&
+		!m.cost.tiers?.length
 	);
-	if (candidates.length === 0) return undefined;
-
-	const wantFast = preferredTier === "fast" || FAST_MODEL_NAME_RE.test(failedModel.id);
-	const tierMatches = candidates.filter((m) => FAST_MODEL_NAME_RE.test(m.id) === wantFast);
-	const pool = tierMatches.length > 0 ? tierMatches : candidates;
-
-	// Prefer higher-capability models for deep/balanced, cheaper fast models for fast tier.
-	const sorted = [...pool].sort((a, b) => (wantFast ? a.cost.input - b.cost.input : b.cost.input - a.cost.input));
-	return sorted[0];
 }
 
-function formatRemainingDuration(ms: number): string {
-	const totalSec = Math.max(1, Math.ceil(ms / 1000));
-	if (totalSec < 60) return `${totalSec}s`;
-	const mins = Math.floor(totalSec / 60);
-	const secs = totalSec % 60;
-	return secs > 0 ? `${mins}m${secs}s` : `${mins}m`;
+/** Only explicit physical targets with at least the selected model's capability envelope. */
+export function resolveFailoverModel(options: ResolveFailoverOptions): Model<Api> | undefined {
+	const { failedModel: source, availableModels, health, now = Date.now() } = options;
+	if (!options.enabled || isFastFallbackDisabled() || source.api === "pi-virtual") return;
+	for (const spec of options.configuredFallbacks ?? []) {
+		const m = configuredModel(availableModels, spec);
+		if (!m || m.api === "pi-virtual" || !health.isAvailable(m.provider, now, m.id)) continue;
+		if (m.provider === source.provider && m.id === source.id) continue;
+		// A custom endpoint on the same provider can still cross a trust boundary.
+		if (
+			(m.provider !== source.provider || m.baseUrl !== source.baseUrl) &&
+			(!options.allowCrossProvider || !spec.includes("/"))
+		)
+			continue;
+		if (!options.allowPaid && !isFreeLocalModel(m)) continue;
+		if (
+			!(
+				m.contextWindow > 0 &&
+				m.contextWindow >= source.contextWindow &&
+				m.maxTokens > 0 &&
+				m.maxTokens >= source.maxTokens
+			)
+		)
+			continue;
+		if ((source.reasoning && !m.reasoning) || !source.input.every((input) => m.input.includes(input))) continue;
+		if (options.thinkingLevel && !getSupportedThinkingLevels(m).includes(options.thinkingLevel)) continue;
+		if (!options.eligible || options.eligible(m)) return m;
+	}
+	return undefined;
 }
 
-/** Format a human-readable `/providers` health & failover report. */
+/** Passive summary: no probes, raw errors, headers or credentials. */
 export function formatProviderHealthSummary(
 	availableModels: readonly Model<Api>[],
 	health: ProviderHealthTracker,
@@ -271,43 +302,30 @@ export function formatProviderHealthSummary(
 	configuredFallbacks: readonly string[],
 	now = Date.now(),
 ): string {
-	const byProvider = new Map<string, number>();
-	for (const m of availableModels) {
-		byProvider.set(m.provider, (byProvider.get(m.provider) ?? 0) + 1);
-	}
-
-	if (byProvider.size === 0) {
-		return "No authenticated providers found. Run /login to connect an AI provider.";
-	}
-
-	const lines: string[] = ["Providers & Failover Status:"];
-	for (const [provider, count] of byProvider.entries()) {
+	const providers = Map.groupBy(availableModels, (m) => m.provider);
+	const lines = ["Providers & Failover Status (passive):"];
+	if (!providers.size) lines.push("No authenticated providers found. Run /login to connect an AI provider.");
+	for (const [provider, models] of providers) {
 		const state = health.getState(provider, now);
-		const isActive = activeModel?.provider === provider ? " (active)" : "";
-		let statusText: string;
+		let status: string;
 		switch (state.kind) {
-			case "healthy": {
-				const extra: string[] = [];
-				if (state.remainingRequests !== undefined) extra.push(`req:${state.remainingRequests}`);
-				if (state.remainingTokens !== undefined) extra.push(`tok:${state.remainingTokens}`);
-				statusText = extra.length > 0 ? `ok (${extra.join(", ")})` : "ok";
+			case "healthy":
+				status = "ok";
+				if (state.remainingRequests !== undefined) status += ` req:${state.remainingRequests}`;
+				if (state.remainingTokens !== undefined) status += ` tok:${state.remainingTokens}`;
 				break;
-			}
 			case "cooldown":
-				statusText = `cooldown ${formatRemainingDuration(state.untilMs - now)} (${state.reason})`;
+				status = `cooldown ${Math.ceil((state.untilMs - now) / 1000)}s (${state.reason})`;
 				break;
 			case "exhausted":
-				statusText = `exhausted (${state.reason})`;
+				status = `exhausted (${state.reason})`;
 				break;
 		}
-		lines.push(`- ${provider}${isActive}: ${statusText} [${count} models]`);
+		const cooling = models.filter((m) => !health.isAvailable(provider, now, m.id) && state.kind !== "exhausted");
+		lines.push(
+			`- ${provider}${activeModel?.provider === provider ? " (active)" : ""}: ${status} [${models.length} models]${cooling.length ? ` cooling: ${cooling.map((m) => m.id).join(", ")}` : ""}`,
+		);
 	}
-
-	if (configuredFallbacks.length > 0) {
-		lines.push(`Fallback order: ${configuredFallbacks.join(" -> ")}`);
-	} else {
-		lines.push("Fallback order: automatic (next healthy authenticated provider)");
-	}
-
+	lines.push(`Fallback order: ${configuredFallbacks.join(" -> ") || "none"}`);
 	return lines.join("\n");
 }

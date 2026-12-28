@@ -272,7 +272,7 @@ describe("SubHarnessRunner", () => {
 		expect(chars(raw) - chars(prompts[2])).toBe(3923);
 	});
 
-	it("keeps the larger primary prompt and read totals across failover but resets repeated-read history", async () => {
+	it("keeps prompt and read totals without replaying a tool-using task", async () => {
 		const text = "evidence".repeat(500);
 		writeFileSync(join(cwd, "notes.txt"), text);
 		const primary = fauxProvider({ provider: "faux-profile-primary" });
@@ -292,43 +292,121 @@ describe("SubHarnessRunner", () => {
 			agentDir,
 			modelRuntime,
 			defaultModel: primary.getModel(),
-			providerHealth: new ProviderHealthTracker(),
+			fallbackPolicy: {
+				enabled: true,
+				allowPaid: true,
+				allowCrossProvider: true,
+				models: ["faux-profile-fallback/faux-1"],
+			},
 		});
-		expect(prompts).toHaveLength(5);
-		expect(prompts[2]).toBeGreaterThan(prompts[4]);
+		expect(prompts).toHaveLength(3);
+		expect(fallback.state.callCount).toBe(0);
 		expect(result.usage.peakPromptTokens).toBe(Math.max(...prompts));
 		expect(result).toMatchObject({
-			kind: "completed",
-			output: "Recovered.",
-			usage: { readCalls: 3, repeatedReads: 1, toolTextChars: 3 * text.length, peakToolTextChars: text.length },
+			kind: "failed",
+			usage: { readCalls: 2, repeatedReads: 1, toolTextChars: 2 * text.length, peakToolTextChars: text.length },
 		});
 	});
+
+	it("honors standalone native retries and provider settings when fallback is off", async () => {
+		const faux = fauxProvider({ provider: "faux-native" });
+		const retries: (number | undefined)[] = [];
+		faux.setResponses([
+			(_, opts) => {
+				retries.push(opts?.maxRetries);
+				return fauxAssistantMessage([], { stopReason: "error", errorMessage: "503 service unavailable" });
+			},
+			fauxAssistantMessage("Recovered"),
+		]);
+		const result = await runSubHarness({ ...GENERAL_SUB_HARNESS, tier: undefined }, "Summarize", {
+			cwd,
+			agentDir,
+			modelRuntime: await createTestModelRuntime(faux, agentDir),
+			defaultModel: faux.getModel(),
+			settingsManager: SettingsManager.inMemory({
+				retry: { enabled: true, maxRetries: 1, baseDelayMs: 1, provider: { maxRetries: 4 } },
+			}),
+		});
+		expect(retries).toEqual([4]);
+		expect(result).toMatchObject({ kind: "completed", output: "Recovered" });
+	});
+
+	it.each([{ maxTotalTokens: 25000 }, { maxCostUsd: 0.025 }])(
+		"reserves shared replacement capacity across parallel children: %o",
+		async (budget) => {
+			const primary = fauxProvider({ provider: "faux-parallel-primary" });
+			const fallback = fauxProvider({
+				provider: "faux-parallel-fallback",
+				models: [{ id: "backup", cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } }],
+			});
+			const fail = fauxAssistantMessage([], { stopReason: "error", errorMessage: "503" });
+			primary.setResponses([fail, fail]);
+			fallback.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+			const modelRuntime = await createTestModelRuntime(primary, agentDir);
+			registerTestProvider(modelRuntime, fallback);
+			const runner = new SubHarnessRunner(new HarnessRegistry({ cwd, agentDir }));
+			const options = {
+				cwd,
+				agentDir,
+				modelRuntime,
+				defaultModel: primary.getModel(),
+				routing: {
+					policy: {
+						enabled: true,
+						allowPaid: true,
+						allowCrossProvider: true,
+						models: ["faux-parallel-fallback/backup"],
+					},
+					health: new ProviderHealthTracker(),
+					remaining: () => budget,
+					notify: () => {},
+				},
+			};
+			const task = { harnessId: "general", task: "Summarize" };
+			const outcome = await runner.execute({ kind: "parallel", tasks: [task, task] }, options);
+			expect(fallback.state.callCount).toBe(1);
+			expect(outcome.results.filter((result) => result.kind === "completed")).toHaveLength(1);
+			await runner.execute({ kind: "single", task }, options);
+			expect(fallback.state.callCount).toBe(2);
+		},
+	);
 
 	it("counts the failed provider's tokens against the live fallback budget", async () => {
 		const primary = fauxProvider({ provider: "faux-primary" });
 		const fallback = fauxProvider({ provider: "faux-fallback" });
-		// Each response alone fits, but together their output alone exceeds the cap.
+		// The failed response is billed, but there is not enough room left for the fallback.
 		const text = "x".repeat(4000);
-		primary.setResponses([fauxAssistantMessage(text, { stopReason: "error", errorMessage: "HTTP 429" })]);
+		primary.setResponses([fauxAssistantMessage([], { stopReason: "error", errorMessage: "HTTP 429" })]);
 		fallback.setResponses([fauxAssistantMessage(text)]);
 		const modelRuntime = await createTestModelRuntime(primary, agentDir);
 		registerTestProvider(modelRuntime, fallback);
-		const maxTotalTokens = 1800;
+		const maxTotalTokens = 100;
 		const result = await runSubHarness(
 			{ ...GENERAL_SUB_HARNESS, tier: undefined, tokenBudget: { maxTotalTokens } },
 			"Summarize",
-			{ cwd, agentDir, modelRuntime, defaultModel: primary.getModel(), providerHealth: new ProviderHealthTracker() },
+			{
+				cwd,
+				agentDir,
+				modelRuntime,
+				defaultModel: primary.getModel(),
+				fallbackPolicy: {
+					enabled: true,
+					allowPaid: true,
+					allowCrossProvider: true,
+					models: ["faux-fallback/faux-1"],
+				},
+			},
 		);
 
-		expect(fallback.state.callCount).toBe(1);
-		expect(result.usage.output).toBe(2000);
+		expect(fallback.state.callCount).toBe(0);
+		expect(result.usage.output).toBe(0);
 		expect(result.usage.peakPromptTokens).toBeGreaterThan(0);
 		expect(result).toMatchObject({
 			kind: "failed",
 			turns: 1,
 			error:
 				`Sub-harness "general": Token budget exceeded (${result.usage.totalTokens} > ${maxTotalTokens} tokens); ` +
-				`cumulative usage: input=${result.usage.input}, output=2000, cache reads=${result.usage.cacheRead}, ` +
+				`cumulative usage: input=${result.usage.input}, output=0, cache reads=${result.usage.cacheRead}, ` +
 				`cache writes=${result.usage.cacheWrite}, cost=$${result.usage.cost}; current attempt turns=1; ` +
 				`${formatContextProfile(result.usage)}. ${unfinishedWorkDisclosure()}`,
 		});
@@ -516,7 +594,7 @@ describe("SubHarnessRunner", () => {
 		expect(result.turns).toBe(0);
 	});
 
-	it("auto-selects a same-provider fast sibling model for tier: fast when LYRA_MODEL_FAST is unset", async () => {
+	it("does not auto-select a same-provider fast sibling model for tier: fast when LYRA_MODEL_FAST is unset", async () => {
 		const faux = fauxProvider({
 			provider: "faux-runner-fast-tier",
 			models: [
@@ -542,7 +620,7 @@ describe("SubHarnessRunner", () => {
 
 		expect(outcome.results[0].kind).toBe("completed");
 		if (outcome.results[0].kind === "completed") {
-			expect(outcome.results[0].model).toBe("faux-runner-fast-tier/pro-model-mini");
+			expect(outcome.results[0].model).toBe("faux-runner-fast-tier/pro-model");
 		}
 	});
 

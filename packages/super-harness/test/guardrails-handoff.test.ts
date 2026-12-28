@@ -412,10 +412,10 @@ describe("guardrails and phased handoffs", () => {
 		expect(seenToolResultText).toContain("Ask for a smaller part.");
 	});
 
-	it("retries failed phases in a fresh context when maxRetries > 0", async () => {
+	it("retries phases that fail before output in a fresh context when maxRetries > 0", async () => {
 		const faux = fauxProvider({ provider: "faux-phase-retry" });
 		faux.setResponses([
-			fauxAssistantMessage("boom", { stopReason: "error", errorMessage: "transient failure" }),
+			fauxAssistantMessage([], { stopReason: "error", errorMessage: "transient failure" }),
 			fauxAssistantMessage("Recovered on attempt 2\n<handoff_note>- Phase 1 recovered</handoff_note>"),
 		]);
 		const modelRuntime = await createTestModelRuntime(faux, agentDir);

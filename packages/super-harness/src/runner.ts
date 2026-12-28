@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import { type Api, isRetryableAssistantError, type Model, type Usage } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
@@ -19,7 +19,7 @@ import type { ToolActivityEvent } from "./activity.ts";
 import { appendAuditEntry } from "./audit.ts";
 import { unfinishedWorkDisclosure } from "./behavior-spec.ts";
 import { isFastFallbackDisabled } from "./factory.ts";
-import { type ProviderHealthTracker, resolveFailoverModel } from "./failover.ts";
+import { configuredModel, type FallbackPolicy, ProviderHealthTracker, resolveFailoverModel } from "./failover.ts";
 import {
 	checkTokenBudget,
 	createSubHarnessGuardrailsExtension,
@@ -36,7 +36,8 @@ import { citedSources, describeHandoffSources, type HandoffSources, observeHando
 import type { Performance } from "./performance.ts";
 import { reuseReadContext } from "./read-context.ts";
 import type { HarnessRegistry } from "./registry.ts";
-import { BUILTIN_READONLY_TOOLS, resolveToolLoadout } from "./schema.ts";
+import { type RequestRouting, routeRequests, unsafeFailure } from "./routing.ts";
+import { resolveToolLoadout } from "./schema.ts";
 import type {
 	ContextPolicySpec,
 	HarnessModelTier,
@@ -157,12 +158,16 @@ export interface RunSubHarnessOptions {
 	defaultModel?: Model<Api>;
 	/** Optional logical tier -> model ID mapping (`fast`, `balanced`, `deep`). */
 	modelTiers?: ModelTierMap;
-	/** Optional shared provider health tracker for automatic failover on 429/quota errors. */
+	/** Shared passive health tracker for standalone runs. */
 	providerHealth?: ProviderHealthTracker;
 	/** Session telemetry and optional fast-tier routing. */
 	performance?: Pick<Performance, "record" | "select">;
 	/** Optional explicit fallback model IDs (`provider/id` or `id`) tried in order on failover. */
 	fallbackModels?: readonly string[];
+	/** Explicit standalone consent; an order alone never grants permission. */
+	fallbackPolicy?: Omit<FallbackPolicy, "models"> & { models?: readonly string[] };
+	/** Parent session policy, limits, health and notifications. */
+	routing?: RequestRouting;
 	/** Default thinking level inherited from the parent when the sub-harness does not specify one. */
 	defaultThinkingLevel?: ThinkingLevel;
 	/** SettingsManager to share with the sub-harness session (overridden if spec defines contextPolicy). */
@@ -200,78 +205,66 @@ function resolveTierModelId(
 	}
 }
 
-const FAST_MODEL_NAME_RE = /(?:^|[-_./])(haiku|flash|mini|nano|lite)(?:$|[-_./])/i;
-
-function pickFastTierFallbackModel(
-	available: readonly Model<Api>[],
-	defaultModel: Model<Api> | undefined,
-): Model<Api> | undefined {
-	if (!defaultModel) return undefined;
-	if (FAST_MODEL_NAME_RE.test(defaultModel.id)) return defaultModel;
-
-	const sameProviderFast = available.filter(
-		(m) =>
-			m.provider === defaultModel.provider &&
-			m.id !== defaultModel.id &&
-			FAST_MODEL_NAME_RE.test(m.id) &&
-			(defaultModel.cost.input <= 0 || m.cost.input <= 0 || m.cost.input < defaultModel.cost.input),
-	);
-	if (sameProviderFast.length === 0) return defaultModel;
-
-	// Prefer the highest-capability (most expensive among fast models, i.e. flash over flash-lite) or first match.
-	sameProviderFast.sort((a, b) => b.cost.input - a.cost.input);
-	return sameProviderFast[0];
-}
-
 function resolveSpecModel(
 	spec: SubHarnessSpec,
 	task: string,
-	available: readonly Model<Api>[] | undefined,
 	options: RunSubHarnessOptions,
+	routing: RequestRouting,
 ): Model<Api> | undefined {
-	const { defaultModel } = options;
-	const requested = spec.model ?? resolveTierModelId(spec.tier, options.modelTiers);
-	if (!requested) {
-		if (spec.tier === "fast" && available && !isFastFallbackDisabled()) {
-			const baseline = pickFastTierFallbackModel(available, defaultModel);
-			return baseline && !options.sessionKey && options.performance
-				? options.performance.select(spec, task, available, baseline)
-				: baseline;
+	const baseline = options.defaultModel;
+	const tier = resolveTierModelId(spec.tier, options.modelTiers);
+	const requested = spec.model ?? tier;
+	const available = options.modelRuntime?.getAvailableSnapshot() ?? options.modelRegistry?.getAvailable() ?? [];
+	if (requested) {
+		const model = configuredModel(available, requested);
+		if (!model || model.api === "pi-virtual") return;
+		if (
+			routing.scopedModels?.length &&
+			!routing.scopedModels.some((item) => item.model.provider === model.provider && item.model.id === model.id)
+		)
+			return;
+		// A tool-created or project spec cannot authorize a new destination by naming it.
+		if (
+			spec.model &&
+			spec.source.kind !== "user" &&
+			spec.source.kind !== "builtin" &&
+			(model.provider !== baseline?.provider || model.id !== baseline.id) &&
+			(!tier || configuredModel(available, tier) !== model)
+		)
+			return;
+		return model;
+	}
+	if (!baseline || spec.tier !== "fast" || options.sessionKey || !options.performance || isFastFallbackDisabled())
+		return baseline;
+	const { policy, health } = routing;
+	const candidates: Model<Api>[] = [baseline];
+	if (policy.enabled && !routing.scopedModels?.length) {
+		for (const specifier of policy.models) {
+			const approved = resolveFailoverModel({
+				...policy,
+				failedModel: baseline,
+				availableModels: available,
+				health,
+				configuredFallbacks: [specifier],
+				allowCrossProvider: false,
+			});
+			if (approved) candidates.push(approved);
 		}
-		return defaultModel;
 	}
-	if (!available) return defaultModel;
-
-	const slashIndex = requested.indexOf("/");
-	if (slashIndex > 0) {
-		const provider = requested.slice(0, slashIndex);
-		const id = requested.slice(slashIndex + 1);
-		const exact = available.find((m) => m.provider === provider && m.id === id);
-		if (exact) return exact;
-	}
-	const byId = available.find((m) => m.id === requested);
-	return byId ?? defaultModel;
+	const selected = options.performance.select(spec, task, candidates, baseline);
+	return candidates.includes(selected) ? selected : baseline;
 }
 
 function buildSubHarnessSettingsManager(
 	baseSettings: SettingsManager | undefined,
 	contextPolicy: ContextPolicySpec | undefined,
-	disableAutoRetry = false,
 ): SettingsManager {
-	if (!contextPolicy && !disableAutoRetry) {
-		return baseSettings ?? SettingsManager.inMemory();
-	}
-	const initial: Record<string, unknown> = {};
-	if (contextPolicy?.compaction) {
-		initial.compaction = { ...contextPolicy.compaction };
-	}
-	if (contextPolicy?.cacheWarming !== undefined) {
-		initial.cacheWarming = contextPolicy.cacheWarming;
-	}
-	if (disableAutoRetry) {
-		initial.retry = { enabled: false };
-	}
-	return SettingsManager.inMemory(initial);
+	const base = baseSettings?.getSettings();
+	return SettingsManager.inMemory({
+		...base,
+		compaction: { ...base?.compaction, ...contextPolicy?.compaction },
+		cacheWarming: contextPolicy?.cacheWarming ?? base?.cacheWarming,
+	});
 }
 
 interface PooledSubHarnessSession {
@@ -391,7 +384,45 @@ export async function runSubHarness(
 	task: string,
 	options: RunSubHarnessOptions = {},
 ): Promise<SubHarnessRunResult> {
-	return runWithFailover(spec, task, options);
+	return withParentBudget(options, (child) => runRequest(spec, task, child));
+}
+
+// Session routing objects share the parent's remaining-budget callback. The parent
+// charges a whole invocation at once, so keep reservations through the last worker.
+const reservations = new WeakMap<RequestRouting["remaining"], Set<{ tokens: number; usd: number }>>();
+
+async function withParentBudget<T>(
+	options: RunSubHarnessOptions,
+	run: (child: RunSubHarnessOptions) => Promise<T>,
+): Promise<T> {
+	const parent = options.routing;
+	if (!parent) return run(options);
+	const pending = reservations.get(parent.remaining) ?? new Set<{ tokens: number; usd: number }>();
+	reservations.set(parent.remaining, pending);
+	const held = { tokens: 0, usd: 0 };
+	const routing: RequestRouting = {
+		...parent,
+		remaining() {
+			const budget = parent.remaining();
+			let maxTotalTokens = budget.maxTotalTokens ?? Infinity;
+			let maxCostUsd = budget.maxCostUsd ?? Infinity;
+			for (const entry of pending) {
+				maxTotalTokens -= entry.tokens;
+				maxCostUsd -= entry.usd;
+			}
+			return { maxTotalTokens, maxCostUsd };
+		},
+		reserve(tokens, usd) {
+			held.tokens += tokens;
+			held.usd += usd;
+			pending.add(held);
+		},
+	};
+	try {
+		return await run({ ...options, routing });
+	} finally {
+		pending.delete(held);
+	}
 }
 
 const MAX_CITATION_NOTE_CHARS = 4096;
@@ -409,7 +440,6 @@ interface PhaseSources {
 	sources: HandoffSources;
 }
 
-const readOnlyTools = new Set<string>(BUILTIN_READONLY_TOOLS);
 // Guardrail callbacks outlive the first prompt when a session is pooled.
 const policyBlocks = new WeakSet<AgentSession>();
 
@@ -423,77 +453,14 @@ interface PhaseHandoff {
 	completed?: PhaseSources;
 }
 
-async function runWithFailover(
+async function runRequest(
 	spec: SubHarnessSpec,
 	task: string,
 	options: RunSubHarnessOptions,
 	handoff?: PhaseHandoff,
 	recovery: Recovery = {},
 ): Promise<SubHarnessRunResult> {
-	const available = options.modelRuntime
-		? options.modelRuntime.getAvailableSnapshot()
-		: options.modelRegistry?.getAvailable();
-
-	const initialModel = resolveSpecModel(spec, task, available, options);
-
-	// If the chosen provider is already known to be in cooldown or exhausted, start directly on a healthy fallback.
-	let activeModel = initialModel;
-	if (
-		initialModel &&
-		options.providerHealth &&
-		available &&
-		!isFastFallbackDisabled() &&
-		!options.providerHealth.isAvailable(initialModel.provider)
-	) {
-		const preemptive = resolveFailoverModel({
-			failedModel: initialModel,
-			availableModels: available,
-			health: options.providerHealth,
-			configuredFallbacks: options.fallbackModels,
-			preferredTier: spec.tier,
-		});
-		if (preemptive) {
-			activeModel = preemptive;
-		}
-	}
-
-	const firstAttempt = await runSubHarnessAttempt(spec, task, options, activeModel, recovery, handoff);
-	if (
-		firstAttempt.kind === "failed" &&
-		activeModel &&
-		options.providerHealth &&
-		available &&
-		!isFastFallbackDisabled() &&
-		!options.signal?.aborted &&
-		!recovery.blocked
-	) {
-		const failure = options.providerHealth.recordError(activeModel.provider, firstAttempt.error);
-		if (failure.kind !== "none") {
-			const fallback = resolveFailoverModel({
-				failedModel: activeModel,
-				availableModels: available,
-				health: options.providerHealth,
-				configuredFallbacks: options.fallbackModels,
-				preferredTier: spec.tier,
-			});
-			if (fallback) {
-				// Carry the execution budget forward without mutating the first attempt's done event.
-				return runSubHarnessAttempt(spec, task, options, fallback, recovery, handoff, { ...firstAttempt.usage });
-			}
-		}
-	}
-	return firstAttempt;
-}
-
-async function runSubHarnessAttempt(
-	spec: SubHarnessSpec,
-	task: string,
-	options: RunSubHarnessOptions,
-	model: Model<Api> | undefined,
-	recovery: Recovery,
-	handoff: PhaseHandoff | undefined,
-	usage = recovery.priorUsage ? { ...recovery.priorUsage } : createEmptyUsage(),
-): Promise<SubHarnessRunResult> {
+	const usage = recovery.priorUsage ? { ...recovery.priorUsage } : createEmptyUsage();
 	if (options.signal?.aborted) {
 		const aborted: SubHarnessRunResult = {
 			kind: "aborted",
@@ -509,13 +476,38 @@ async function runSubHarnessAttempt(
 		return aborted;
 	}
 
+	const routing: RequestRouting = options.routing ?? {
+		policy: {
+			enabled: false,
+			allowPaid: false,
+			allowCrossProvider: false,
+			...options.fallbackPolicy,
+			models: options.fallbackPolicy?.models ?? options.fallbackModels ?? [],
+		},
+		health: options.providerHealth ?? new ProviderHealthTracker(),
+		remaining: () => ({}),
+		notify: () => {},
+	};
+	const model = resolveSpecModel(spec, task, options, routing);
+	if (!model) {
+		recovery.blocked = true;
+		const failed: SubHarnessRunResult = {
+			kind: "failed",
+			harnessId: spec.id,
+			phase: options.phase,
+			task,
+			error: "No approved model available for this harness. Check the selected model and explicit tier or model override.",
+			partialOutput: "",
+			handoffNote: "",
+			turns: 0,
+			usage,
+		};
+		options.onEvent?.({ kind: "done", result: failed });
+		return failed;
+	}
 	const cwd = options.cwd ?? process.cwd();
 	const agentDir = options.agentDir ?? getAgentDir();
-	const settingsManager = buildSubHarnessSettingsManager(
-		options.settingsManager,
-		spec.contextPolicy,
-		Boolean(options.providerHealth),
-	);
+	const settingsManager = buildSubHarnessSettingsManager(options.settingsManager, spec.contextPolicy);
 	const inherited = resolveThinkingLevel(spec, options.defaultThinkingLevel);
 	const adapted =
 		pinnedThinkingLevel() || spec.thinkingLevel ? { level: inherited, task } : adaptThinkingLevel(task, inherited);
@@ -526,7 +518,7 @@ async function runSubHarnessAttempt(
 		handoff && canCheckHandoffSources(spec, resolvedTools, cwd)
 			? { cwd: resolve(cwd), sources: new Map() }
 			: undefined;
-	const modelKey = model ? `${model.provider}/${model.id}` : "";
+	const modelKey = `${model.provider}/${model.id}`;
 	const usePool = Boolean(options.sessionKey && options.sessionPool);
 
 	let session: AgentSession | undefined =
@@ -635,7 +627,46 @@ async function runSubHarnessAttempt(
 	let maxTurnsExceeded = false;
 	let budgetError: string | undefined;
 	let lastErrorMessage: string | undefined;
-	let modelName = model ? `${model.provider}/${model.id}` : undefined;
+	let terminal = false;
+	let modelName = modelKey;
+	const charge = (delta: Usage) => {
+		const promptTokens = delta.input + delta.cacheRead + delta.cacheWrite;
+		addUsage(usage, { ...delta, cost: delta.cost.total, peakPromptTokens: promptTokens });
+	};
+	const registry = session.extensionRunner.getModelRegistry();
+	registry.sessionStream = routeRequests(
+		registry,
+		{
+			...routing,
+			remaining: () => {
+				const parent = routing.remaining();
+				return {
+					maxTotalTokens:
+						Math.min(parent.maxTotalTokens ?? Infinity, spec.tokenBudget?.maxTotalTokens ?? Infinity) -
+						usage.totalTokens,
+					maxCostUsd:
+						Math.min(parent.maxCostUsd ?? Infinity, spec.tokenBudget?.maxCostUsd ?? Infinity) - usage.cost,
+				};
+			},
+		},
+		{
+			charge,
+			blocked: () =>
+				Boolean(
+					recovery.blocked ||
+						turns ||
+						spec.model ||
+						resolveTierModelId(spec.tier, options.modelTiers) ||
+						policyBlocks.has(session) ||
+						options.signal?.aborted ||
+						model.api === "pi-virtual",
+				),
+			terminal: () => {
+				terminal = true;
+				recovery.blocked = true;
+			},
+		},
+	);
 
 	const onAbort = () => {
 		void session.abort();
@@ -656,7 +687,7 @@ async function runSubHarnessAttempt(
 				}
 				break;
 			case "tool_execution_start":
-				if (!readOnlyTools.has(event.toolName)) recovery.blocked = true;
+				recovery.blocked = true;
 				options.onActivity?.({
 					kind: "start",
 					id: `${activityRunId}:${event.toolCallId}`,
@@ -691,19 +722,15 @@ async function runSubHarnessAttempt(
 				turns += 1;
 				recordToolUsage(event, usage, readHistory, capture?.sources);
 				if (event.message.role === "assistant") {
-					const msgUsage = event.message.usage;
-					usage.input += msgUsage.input;
-					usage.output += msgUsage.output;
-					usage.cacheRead += msgUsage.cacheRead;
-					usage.cacheWrite += msgUsage.cacheWrite;
-					usage.cost += msgUsage.cost.total;
-					usage.totalTokens += msgUsage.totalTokens;
-					const promptTokens = msgUsage.input + msgUsage.cacheRead + msgUsage.cacheWrite;
-					if (promptTokens > (usage.peakPromptTokens ?? 0)) usage.peakPromptTokens = promptTokens;
+					charge(event.message.usage);
 					modelName = `${event.message.provider}/${event.message.model}`;
 					if (event.message.stopReason === "aborted") cancelled = true;
+					lastErrorMessage = undefined;
 					if (event.message.stopReason === "error") {
 						lastErrorMessage = event.message.errorMessage ?? "Model returned an error response";
+						// Disabled routing leaves SDK retries alone, but must not replay a chain after output.
+						if (!terminal && unsafeFailure(event.message)) recovery.blocked = true;
+						if (terminal && isRetryableAssistantError(event.message)) void session.abort();
 					}
 				}
 				options.onEvent?.({ kind: "turn_end", harnessId: spec.id, turn: turns });
@@ -842,7 +869,8 @@ async function runSubHarnessAttempt(
 			};
 		}
 	} finally {
-		if (policyBlocks.delete(session) || cancelled || budgetError !== undefined || maxTurnsExceeded) {
+		registry.sessionStream = undefined;
+		if (policyBlocks.delete(session) || partialOutput || cancelled || budgetError !== undefined || maxTurnsExceeded) {
 			recovery.blocked = true;
 		}
 		unsubscribe();
@@ -885,16 +913,18 @@ export class SubHarnessRunner {
 
 	/** Execute an InvokeHarnessRequest (single, parallel, or phased chain). */
 	async execute(request: InvokeHarnessRequest, options: RunSubHarnessOptions = {}): Promise<InvokeHarnessOutcome> {
-		switch (request.kind) {
-			case "single": {
-				const res = await this.runTask(request.task, options);
-				return { mode: "single", results: [res], usage: { ...res.usage } };
+		return withParentBudget(options, async (options): Promise<InvokeHarnessOutcome> => {
+			switch (request.kind) {
+				case "single": {
+					const res = await this.runTask(request.task, options);
+					return { mode: "single", results: [res], usage: { ...res.usage } };
+				}
+				case "parallel":
+					return this.runParallel(request.tasks, request.concurrency ?? DEFAULT_PARALLEL_CONCURRENCY, options);
+				case "chain":
+					return this.runChain(request.steps, options);
 			}
-			case "parallel":
-				return this.runParallel(request.tasks, request.concurrency ?? DEFAULT_PARALLEL_CONCURRENCY, options);
-			case "chain":
-				return this.runChain(request.steps, options);
-		}
+		});
 	}
 
 	private async runTask(task: SubHarnessTask, options: RunSubHarnessOptions): Promise<SubHarnessRunResult> {
@@ -927,7 +957,7 @@ export class SubHarnessRunner {
 			options.onEvent?.({ kind: "done", result: failed });
 			return failed;
 		}
-		return runWithFailover(
+		return runRequest(
 			spec,
 			task.task,
 			{

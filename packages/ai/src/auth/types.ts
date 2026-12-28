@@ -49,10 +49,9 @@ export interface AuthOperationOptions {
 
 /**
  * App-owned credential storage, keyed by `Provider.id`, one credential per
- * provider. `modify` is the only write path, so every mutation is a
- * serialized read-modify-write; `Models.getAuth()` runs OAuth refresh inside
- * `modify` so concurrent requests cannot double-refresh a rotated token. The
- * app persists a credential after login via
+ * provider. All mutations are serialized per provider. `Models.getAuth()`
+ * runs OAuth refresh inside `modify` so concurrent requests cannot double-refresh
+ * a rotated token. The app persists a credential after login via
  * `modify(provider.id, async () => credential)`. Login/logout orchestration
  * is app-owned.
  *
@@ -76,9 +75,8 @@ export interface CredentialStore {
 	list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]>;
 
 	/**
-	 * Serialized write — the only write path. `fn` sees the current credential
-	 * because correct writes (refresh, login-during-refresh) depend on it;
-	 * return the new credential, or undefined to leave the entry unchanged.
+	 * Serialized write. `fn` sees the raw stored credential without key resolution.
+	 * Return the new credential, or undefined to leave the entry unchanged.
 	 * Mutual exclusion per provider id, cross-process too where the backing
 	 * store supports it (e.g. a file lock). Resolves with the post-write
 	 * credential. Rejections from `fn` propagate.
@@ -91,6 +89,17 @@ export interface CredentialStore {
 
 	/** Remove a credential (logout). Implementations serialize this against `modify`. */
 	delete(providerId: string, options?: AuthOperationOptions): Promise<void>;
+
+	/**
+	 * Test the raw stored credential without resolving API keys or running commands.
+	 * Test and removal share one lock with `modify` and `delete`. Returns false
+	 * without writing if missing or unmatched. Never emulate with a separate delete.
+	 */
+	deleteIf?(
+		providerId: string,
+		matches: (current: Credential) => boolean,
+		options?: AuthOperationOptions,
+	): Promise<boolean>;
 }
 
 /** Environment access for auth resolution. Injectable for tests and browsers. */

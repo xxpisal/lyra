@@ -1,14 +1,18 @@
 # `@earendil-works/pi-super-harness` (Lyra)
 
-The core Super Harness package powering **Lyra** (`lyra` v1.0.10) — a top-level router and orchestrator built on [Pi](https://pi.dev) that dispatches tasks to specialized domain sub-harnesses or synthesizes new ones on demand.
+The core Super Harness package powering **Lyra** (`lyra` v1.1.0) — a top-level router and orchestrator built on [Pi](https://pi.dev) that dispatches tasks to specialized domain sub-harnesses or synthesizes new ones on demand.
 
-## Codex accounts
+## OAuth accounts
 
-Run `/accounts add personal` and complete the browser sign-in. Repeat with a different alias and browser account for each login. Signing in again with the same identity updates its credentials, not its priority. The first account activates the pool for Codex. Select Codex with `/model` if necessary.
+Open `/accounts` or choose **Sign in with an account** in `/login`. Choose **Add another account**, select an OAuth provider, give the login a unique name (1–32 letters, digits, `_` or `-`) and complete sign-in. Select an existing account to switch, rename, set priority, reauthenticate with the same identity or remove it. Use `/accounts list` to see the active account (`*`) per provider, ranks and cooldowns. Use `/model` to select a model separately.
 
-Use `/accounts auto on` to allow the same request and conversation to be sent to another account on a confirmed Codex usage limit. Only pool accounts authorized for the same project. `/accounts` shows the active alias (`*`), ranks and known cooldowns. `/accounts priority personal 1` sets a rank (lower first); `/accounts switch personal` selects manually. `/accounts auto off` stops automatic switching. `/accounts remove personal` removes a login; removing the last restores normal Pi authentication.
+The first login for a provider with no stored credential becomes Pi's shared `/login` credential. **Removing that entry removes it from both Pi and Lyra.** Remove an invalid login through the manager. A stored API key is not overwritten: keep it or explicitly remove it with `/logout` before signing in with OAuth. Lyra stores additional credentials as plaintext JSON under `lyra-accounts/` in the agent directory, not in an OS vault. Protect the directory and its backups.
 
-Lyra switches only before streaming starts and keeps the new account active. A reset makes an account eligible again; without a reported reset Lyra retries eligibility after one minute. If all accounts are limited, wait and ask Lyra to continue or choose another model. Credentials are stored as plaintext in the private `lyra-accounts/codex.json` under the agent directory. Protect that directory and its backups.
+### Codex account switching
+
+The direct commands `/accounts add personal`, `/accounts switch personal`, `/accounts priority personal 1` and `/accounts remove personal` target Codex. Automatic account switching is separate from model fallback and off by default. **Only enable `/accounts auto on` if every eligible account is authorized for this project's conversation.** This includes the current valid shared Codex login. If that login changes outside Lyra, enable auto again to include the replacement as a fallback. `/accounts auto off` stops automatic switching.
+
+On a confirmed Codex usage limit (HTTP 429 with `usage_limit_reached`) before output, Lyra can send the same request and conversation to another ready account, lower rank first. It keeps the new account active and skips paused accounts until reset (one minute if no usable reset was reported). If none are ready, wait or select another model.
 
 ## Features
 
@@ -64,10 +68,40 @@ export LYRA_PIN_THINKING=medium
 
 - `/memory add <fact>` saves a non-sensitive project fact, not an instruction. Use `/memory list`, `/memory forget <id>`, or `/memory clear`. Changes require confirmation. Lyra stores up to 32 facts (240 characters each) outside the checkout, keyed by working directory, and sends up to three topic matches to the model on ordinary turns.
 - `/performance` summarizes the last 128 sub-harness runs (outcomes, latency, tokens, cost, context and repeated reads) alongside the latest virtual benchmark. Completion does not imply correctness.
-- `/performance adaptive on|off` toggles routing advice for this session (default off). For routine, unpinned fast-tier tasks, Lyra may choose a compatible same-provider model after at least five comparable runs per model. The alternative must have completed every sampled run, averaged over 20% less time and cost no more.
+- `/performance adaptive on|off` toggles session routing advice (default off). For routine, unpinned fast-tier tasks, adaptive selection can only consider alternatives from an enabled fallback order on the same provider and endpoint. It does not authorize new destinations.
 - `/workspaces on|off` toggles separate Git checkouts for parallel workers this session (default off). Each starts at the same detached `HEAD`, without ignored files or initialized submodules. Setup requires a clean checkout, including no untracked files, and a temporary directory outside the repo. Failure stops dispatch rather than using the source checkout. These are not security sandboxes. Use `/workspaces list` before leaving the session; merge changes and remove retained directories manually.
 
-**Recovery:** Rate limits, overload or exhausted quota can trigger a fallback model. `/providers` shows provider health and fallback order. Chain phases may retry failures up to `maxRetries` (default zero). Usage carries forward. To avoid repeating side effects, Lyra skips both failover and retries once a tool outside the read-only set starts. Policy blocks, cancellation and budget or turn limits also stop recovery. `/undo` restores the latest available Git checkpoint and can delete newly created untracked files.
+## Model fallback and health
+
+`/fallback` shows this session's policy and order. Fallback is off by default. Set an explicit order using available physical models, replacing the placeholders below. Listing models grants no permissions.
+
+```text
+/fallback order <provider>/<id>,<provider>/<id>
+/fallback on
+/health
+```
+
+- `/fallback paid on` permits potentially billable targets. **All remote targets require this consent**, even if prices are unknown or listed as zero. Only loopback endpoints with all rates zero and no pricing tiers qualify without it.
+- `/fallback cross-provider on` permits a different provider **or base URL**, even under the same provider name. The destination receives the conversation, which may include project files and tool results, using its own authentication. Approve only trusted destinations. A remote provider change requires both permissions.
+- Use `off` instead of `on` to revoke either permission, or `/fallback off` to disable model fallback. Commands change the session only. `LYRA_DISABLE_FAST_FALLBACK=1` overrides enablement.
+
+For startup defaults, set `models` (an array of `provider/id` strings), `enabled`, `allowPaid` and `allowCrossProvider` in the agent directory's `failover.json`. Corresponding environment overrides are `LYRA_FALLBACK_MODELS` (comma-separated), `LYRA_FALLBACK_ENABLED`, `LYRA_FALLBACK_ALLOW_PAID` and `LYRA_FALLBACK_ALLOW_CROSS_PROVIDER` (`1` or `true` enables a flag).
+
+`/health` (also `/providers`) shows passive observations, reported remaining requests or tokens when available, model cooldowns, provider quota exhaustion and fallback order. It makes no probes; `ok` is not a connectivity guarantee. `/health reset` clears local health for available providers, not provider limits or account cooldowns.
+
+Lyra chooses the first eligible target on a known cooldown, exhausted quota, rate limit or transient failure. It allows **at most one replacement model for that request**, even when it skips the original model. It does not change `/model`, restart a tool sequence or try the next model if the replacement fails. No switch after text, reasoning or tool output, on tool continuations, or for cancellation, authentication errors, policy refusals or context overflow. Explicit child model and tier bindings stay pinned.
+
+Targets must fit the session's model scope, capabilities, context and remaining token and cost budgets. Lyra counts reported failed usage and estimates input plus the output allowance before switching. A finite USD budget can exclude unpriced remote models even with paid consent. **Estimates are not billing guarantees.**
+
+## Interrupted tools
+
+If a tool starts but its outcome is missing, Lyra blocks further potentially side-effecting calls on that session branch. For example, an interrupted shell command may already have pushed a commit.
+
+1. Run `/recovery`, `/recovery status` or `/recovery review` to see running and unresolved calls, their IDs and recent outcomes.
+2. Check the transcript and actual state (for example, the remote branch). A missing result does not mean the action failed.
+3. Once idle, run `/recovery ack <id>` for each verified call. Acknowledgement records your review; it **never replays or undoes** the call. The branch journal stores opaque IDs, tool labels and states, not arguments or results.
+
+Chain phases can retry eligible failures up to `maxRetries` (default zero). Usage carries forward. Tool execution, partial output, terminal routing failures, policy blocks, cancellation and budget or turn limits stop phase retries. `/undo` separately restores the latest available Git checkpoint and can delete newly created untracked files; it cannot reverse external effects.
 
 ## Benchmarks
 

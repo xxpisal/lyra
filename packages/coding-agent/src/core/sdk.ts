@@ -410,6 +410,17 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// shallow-copy the messages array or refresh the model object without changing
 			// the provider request, so top-level object identity is not a valid cache key.
 			if (options?.sessionId === sessionManager.getSessionId()) {
+				const wrap = extensionRunnerRef.current?.getModelRegistry().sessionStream;
+				if (wrap) {
+					return wrap(model, context, requestOptions, (target, attempt) => {
+						if (target.provider === model.provider && target.id === model.id) {
+							cacheWarmer.start({ model: target, context, options: attempt }, cacheContextIsCurrent(target));
+						} else {
+							cacheWarmer.cancel();
+						}
+						return modelRuntime.streamSimple(target, context, attempt);
+					});
+				}
 				cacheWarmer.start({ model, context, options: requestOptions }, cacheContextIsCurrent(model));
 			}
 			return modelRuntime.streamSimple(model, context, requestOptions);

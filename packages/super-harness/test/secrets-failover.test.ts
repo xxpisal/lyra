@@ -69,7 +69,7 @@ describe("ProviderHealthTracker & failover", () => {
 		expect(health.getState("anthropic", t0 + 31_000).kind).toBe("healthy");
 	});
 
-	it("picks configured fallback first, then auto-picks healthy provider matching tier", () => {
+	it("never infers consent from the authenticated catalog or a configured order", () => {
 		const fauxA = fauxProvider({
 			provider: "prov-a",
 			models: [{ id: "model-pro", cost: { input: 10, output: 30, cacheRead: 1, cacheWrite: 2 } }],
@@ -85,29 +85,19 @@ describe("ProviderHealthTracker & failover", () => {
 		const health = new ProviderHealthTracker();
 		health.recordError("prov-a", "429 rate limit exceeded");
 
-		const autoDeep = resolveFailoverModel({
-			failedModel: fauxA.getModel(),
-			availableModels: available,
-			health,
-			preferredTier: "deep",
-		});
-		expect(autoDeep?.id).toBe("model-b-pro");
-
-		const autoFast = resolveFailoverModel({
-			failedModel: fauxA.getModel(),
-			availableModels: available,
-			health,
-			preferredTier: "fast",
-		});
-		expect(autoFast?.id).toBe("model-b-mini");
-
-		const explicit = resolveFailoverModel({
-			failedModel: fauxA.getModel(),
-			availableModels: available,
-			health,
-			configuredFallbacks: ["prov-b/model-b-mini"],
-		});
-		expect(explicit?.id).toBe("model-b-mini");
+		const request = { failedModel: fauxA.getModel(), availableModels: available, health };
+		const order = { ...request, configuredFallbacks: ["prov-b/model-b-mini", "prov-b/model-b-pro"] };
+		expect(
+			resolveFailoverModel({ ...request, enabled: true, allowPaid: true, allowCrossProvider: true }),
+		).toBeUndefined();
+		expect(resolveFailoverModel(order)).toBeUndefined();
+		expect(resolveFailoverModel({ ...order, enabled: true, allowPaid: true })).toBeUndefined();
+		expect(resolveFailoverModel({ ...order, enabled: true, allowCrossProvider: true })).toBeUndefined();
+		const approved = { ...order, enabled: true, allowCrossProvider: true, allowPaid: true };
+		expect(resolveFailoverModel(approved)?.id).toBe("model-b-mini");
+		health.recordError("prov-b", "503", Date.now(), undefined, undefined, "model-b-mini");
+		expect(resolveFailoverModel(approved)?.id).toBe("model-b-pro");
+		health.markHealthy("prov-b");
 
 		const summary = formatProviderHealthSummary(available, health, fauxA.getModel(), []);
 		expect(summary).toContain("prov-a (active): cooldown");
@@ -149,13 +139,13 @@ describe("runSubHarness automatic provider failover", () => {
 		rmSync(tempRoot, { recursive: true, force: true });
 	});
 
-	it("automatically fails over to a healthy provider when primary returns 429 rate limit", async () => {
+	it("uses only an approved replacement when primary returns 429 rate limit", async () => {
 		const primary = fauxProvider({
 			provider: "primary-prov",
 			models: [{ id: "primary-mini", cost: { input: 1, output: 3, cacheRead: 0.1, cacheWrite: 0.2 } }],
 		});
 		primary.setResponses([
-			fauxAssistantMessage("", { stopReason: "error", errorMessage: "429 rate_limit_exceeded" }),
+			fauxAssistantMessage([], { stopReason: "error", errorMessage: "429 rate_limit_exceeded" }),
 		]);
 
 		const backup = fauxProvider({
@@ -195,6 +185,12 @@ describe("runSubHarness automatic provider failover", () => {
 			modelRuntime: runtime,
 			defaultModel: primary.getModel(),
 			providerHealth: health,
+			fallbackPolicy: {
+				enabled: true,
+				allowPaid: true,
+				allowCrossProvider: true,
+				models: ["backup-prov/backup-mini"],
+			},
 			settingsManager: SettingsManager.inMemory(),
 		});
 

@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-28
+
+### Added
+
+- `/fallback` configures an explicit session order for parent and sub-harness requests. `/health` (also `/providers`) shows passive limits, cooldowns and quota status without probing providers.
+- `/recovery review` lists interrupted tool calls on the current branch. Verify their effects, then use `/recovery ack <id>` while idle to clear each block without replay.
+
+### Changed
+
+- Model fallback is opt-in, with at most one replacement before output. Remote targets require paid consent; changing provider or endpoint also requires cross-provider consent to send the conversation. Budget checks use estimates, not guaranteed spending limits.
+- `/accounts` manages Pi's shared OAuth login alongside additional Lyra accounts and can remove invalid logins. Removing the shared login affects both Pi and Lyra. Codex account switching remains a separate opt-in. Additional credentials are stored in private plaintext files, not an OS vault.
+
 ## [1.0.10] - 2026-12-28
 
 ### Added

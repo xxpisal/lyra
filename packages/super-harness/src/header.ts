@@ -4,7 +4,7 @@ import { parseColor, styleText, truncateToWidth, visibleWidth } from "@earendil-
 import { formatFactoryMonthReadout } from "./ledger.ts";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.0.10";
+export const LYRA_VERSION = "1.1.0";
 
 export interface LyraHeaderState {
 	harnessCount: number;

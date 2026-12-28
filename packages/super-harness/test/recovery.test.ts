@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderHealthTracker } from "../src/failover.ts";
@@ -13,7 +13,7 @@ import type { SubHarnessEvent } from "../src/types.ts";
 const step = { harnessId: "recovery", task: "Check notes", maxRetries: 2 };
 const path = "notes.txt";
 const read = fauxAssistantMessage(fauxToolCall("read", { path }), { stopReason: "toolUse" });
-const rateLimited = fauxAssistantMessage("", { stopReason: "error", errorMessage: "HTTP 429" });
+const rateLimited = fauxAssistantMessage([], { stopReason: "error", errorMessage: "HTTP 429" });
 
 describe("SubHarnessRunner recovery", () => {
 	let cwd: string;
@@ -93,7 +93,12 @@ describe("SubHarnessRunner recovery", () => {
 			defaultModel: primary.getModel(),
 			settingsManager: SettingsManager.inMemory(),
 			providerHealth: new ProviderHealthTracker(),
-			fallbackModels: [`${fallback.getModel().provider}/${fallback.getModel().id}`],
+			fallbackPolicy: {
+				enabled: true,
+				allowPaid: true,
+				allowCrossProvider: true,
+				models: [`${fallback.getModel().provider}/${fallback.getModel().id}`],
+			},
 			performance,
 			confirm,
 			onEvent: (event: SubHarnessEvent) => events.push(event),
@@ -131,28 +136,39 @@ describe("SubHarnessRunner recovery", () => {
 		expect(fallback.state.callCount).toBe(0);
 	});
 
-	it("recovers after a read, billing each turn once across failover and chain retry", async () => {
+	it("charges a failed attempt and its replacement exactly once in the same turn", async () => {
 		const { primary, fallback, options, events, billed, run } = await setup();
-		primary.setResponses([read, rateLimited]);
-		fallback.setResponses([
-			fauxAssistantMessage("oops", { stopReason: "error", errorMessage: "Incomplete reply" }),
-			fauxAssistantMessage("Recovered"),
-		]);
+		primary.setResponses([rateLimited]);
+		fallback.setResponses([fauxAssistantMessage("Recovered")]);
 		const outcome = await run();
-		expect(outcome.results).toMatchObject([{ kind: "completed", attempts: 2, output: "Recovered" }]);
-		expect(billed).toHaveLength(4);
-		const [readTokens, limited, failed, recovered] = billed;
-		const firstAttempt = readTokens + limited + failed;
-		expect(events.filter((event) => event.kind === "done").map((event) => event.result.usage.totalTokens)).toEqual([
-			readTokens + limited,
-			firstAttempt,
-			firstAttempt + recovered,
-		]);
-		expect(outcome.usage).toMatchObject({ totalTokens: firstAttempt + recovered, readCalls: 1 });
+		expect(outcome.results).toMatchObject([{ kind: "completed", attempts: 1, turns: 1, output: "Recovered" }]);
+		expect(billed).toHaveLength(2);
+		expect(events.filter((event) => event.kind === "done")).toHaveLength(1);
+		expect(outcome.usage.totalTokens).toBe(billed[0] + billed[1]);
 		expect(outcome.results[0].usage).toEqual(outcome.usage);
 		expect(options.performance.record.mock.calls).toMatchObject([
-			[{ kind: "completed", attempts: 2, usage: outcome.usage }, expect.any(Number)],
+			[{ kind: "completed", attempts: 1, usage: outcome.usage }, expect.any(Number)],
 		]);
+	});
+
+	it("does not multiply the replacement by the chain retry count", async () => {
+		const { primary, fallback, billed, run } = await setup();
+		primary.setResponses([rateLimited]);
+		fallback.setResponses([rateLimited]);
+		const result = await run();
+		expect(result.results).toMatchObject([{ kind: "failed", attempts: 1, turns: 1 }]);
+		expect(billed).toHaveLength(2);
+		expect(result.usage.totalTokens).toBe(billed[0] + billed[1]);
+	});
+
+	it("never routes around an explicit tier override", async () => {
+		const { primary, fallback, run } = await setup();
+		vi.stubEnv("LYRA_MODEL_FAST", "faux-recovery-primary/faux-1");
+		primary.setResponses([rateLimited]);
+		const outcome = await run();
+		expect(outcome.results).toMatchObject([{ kind: "failed", attempts: 1 }]);
+		expect(primary.state.callCount).toBe(1);
+		expect(fallback.state.callCount).toBe(0);
 	});
 
 	it("records a retried routine phase once without admitting it to adaptive routing evidence", async () => {
@@ -173,12 +189,12 @@ describe("SubHarnessRunner recovery", () => {
 		const fastModel = fallback.getModel();
 		for (let i = 0; i < 5; i++) {
 			primary.setResponses([
-				fauxAssistantMessage("fail", { stopReason: "error", errorMessage: "Incomplete reply" }),
+				fauxAssistantMessage([], { stopReason: "error", errorMessage: "Incomplete reply" }),
 				fauxAssistantMessage("ok"),
 			]);
 			const outcome = await runner.execute(
 				{ kind: "chain", steps: [routineStep] },
-				{ ...options, performance, defaultModel: primary.getModel() },
+				{ ...options, fallbackPolicy: undefined, performance, defaultModel: primary.getModel() },
 			);
 			expect(outcome.results).toMatchObject([{ kind: "completed", attempts: 2 }]);
 		}
@@ -205,7 +221,34 @@ describe("SubHarnessRunner recovery", () => {
 		).toBe(primary.getModel());
 	});
 
-	it("enforces the cumulative token cap during a retry and stops before another attempt", async () => {
+	it("enforces the cumulative token cap after a pre-output failure before another retry", async () => {
+		const cap = 1800;
+		const { primary, billed, options } = await setup(cap);
+		const failure = fauxAssistantMessage([], { stopReason: "error", errorMessage: "Incomplete reply" });
+		primary.setResponses([failure, failure]);
+		const outcome = await runner.execute(
+			{ kind: "chain", steps: [{ ...step, task: "x".repeat(4000) }] },
+			{ ...options, fallbackPolicy: undefined },
+		);
+		expect(billed).toHaveLength(2);
+		expect(Math.max(...billed)).toBeLessThan(cap);
+		expect(outcome.usage.totalTokens).toBe(billed[0] + billed[1]);
+		expect(outcome.results).toMatchObject([
+			{ kind: "failed", attempts: 2, error: expect.stringContaining("Token budget exceeded") },
+		]);
+	});
+
+	it("keeps the chain replay guard for non-text output with routing disabled", async () => {
+		const { primary, options, run } = await setup();
+		options.fallbackPolicy.enabled = false;
+		primary.setResponses([
+			fauxAssistantMessage(fauxThinking("started"), { stopReason: "error", errorMessage: "Incomplete reply" }),
+		]);
+		const outcome = await run();
+		expect(outcome.results).toMatchObject([{ kind: "failed", attempts: 1, error: "Incomplete reply" }]);
+	});
+
+	it("does not replay partial output even when a chain requests retries", async () => {
 		const { primary, billed, run } = await setup(1800);
 		const text = "x".repeat(4000);
 		primary.setResponses([
@@ -213,26 +256,24 @@ describe("SubHarnessRunner recovery", () => {
 			fauxAssistantMessage(text),
 		]);
 		const outcome = await run();
-		expect(billed).toHaveLength(2);
-		expect(Math.max(...billed)).toBeLessThan(1800);
-		expect(outcome.usage.totalTokens).toBe(billed[0] + billed[1]);
-		expect(outcome.results).toMatchObject([
-			{ kind: "failed", attempts: 2, error: expect.stringContaining("Token budget exceeded") },
-		]);
+		expect(billed).toHaveLength(1);
+		expect(outcome.usage.totalTokens).toBe(billed[0]);
+		expect(outcome.results).toMatchObject([{ kind: "failed", attempts: 1, error: "Incomplete reply" }]);
 	});
 
-	it("uses the performance selection for an unpinned fast task and records its result", async () => {
+	it("does not allow performance selection to bypass the approved same-provider set", async () => {
 		const { primary, fallback, options, run } = await setup();
 		options.performance.select.mockReturnValue(fallback.getModel());
-		fallback.setResponses([fauxAssistantMessage("Selected")]);
+		primary.setResponses([fauxAssistantMessage("Selected")]);
 		const outcome = await run();
 		expect(options.performance.select).toHaveBeenCalledWith(
 			expect.objectContaining({ id: step.harnessId }),
 			step.task,
-			expect.arrayContaining([expect.objectContaining({ provider: fallback.getModel().provider })]),
+			[options.defaultModel],
 			options.defaultModel,
 		);
-		expect(primary.state.callCount).toBe(0);
+		expect(primary.state.callCount).toBe(1);
+		expect(fallback.state.callCount).toBe(0);
 		expect(outcome.results).toMatchObject([{ kind: "completed", output: "Selected", attempts: 1 }]);
 		expect(options.performance.record).toHaveBeenCalledTimes(1);
 		expect(options.performance.record.mock.calls[0][1]).toBeGreaterThanOrEqual(0);

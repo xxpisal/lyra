@@ -478,14 +478,23 @@ export class AuthStorage implements CredentialStore {
 	}
 
 	async delete(provider: string, options?: AuthOperationOptions): Promise<void> {
+		await this.deleteIf(provider, () => true, options);
+	}
+
+	async deleteIf(
+		provider: string,
+		matches: (current: Credential) => boolean,
+		options?: AuthOperationOptions,
+	): Promise<boolean> {
 		let latestData = this.readState.data;
-		await this.storage.withLockAsync(async (content) => {
-			const currentData = this.parseStorageData(content);
-			delete currentData[provider];
-			latestData = currentData;
-			return { result: undefined, next: JSON.stringify(currentData, null, 2) };
+		const removed = await this.storage.withLockAsync(async (content) => {
+			latestData = this.parseStorageData(content);
+			if (!Object.hasOwn(latestData, provider) || !matches(latestData[provider])) return { result: false };
+			delete latestData[provider];
+			return { result: true, next: JSON.stringify(latestData, null, 2) };
 		}, options);
 		this.updateReadState(latestData);
+		return removed;
 	}
 
 	/** List credential metadata without resolving configured key values. */
