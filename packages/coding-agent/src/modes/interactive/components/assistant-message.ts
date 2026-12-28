@@ -38,6 +38,8 @@ export class AssistantMessageComponent extends Container {
 	private lastMessage?: AssistantMessage;
 	private hasToolCalls = false;
 	private isStreaming = false;
+	private thinkingStartedAt?: number;
+	private thinkingDurationMs?: number;
 	private messageId?: string;
 	private timestamp?: string;
 	private thinkingVisibilityOverrides = new Map<number, boolean>();
@@ -48,7 +50,7 @@ export class AssistantMessageComponent extends Container {
 		message?: AssistantMessage,
 		hideThinkingBlock = false,
 		markdownTheme: MarkdownTheme = getMarkdownTheme(),
-		hiddenThinkingLabel = "Thinking...",
+		hiddenThinkingLabel = "✦ Thought",
 		outputPad = 1,
 		markdownTransformers: readonly MarkdownTransformer[] = [],
 		messageId?: string,
@@ -123,6 +125,7 @@ export class AssistantMessageComponent extends Container {
 	updateContent(message: AssistantMessage, isStreaming = this.isStreaming): void {
 		this.lastMessage = message;
 		this.isStreaming = isStreaming;
+		this.noteThinkingDuration(message, isStreaming);
 
 		// Clear content container
 		this.contentContainer.clear();
@@ -198,7 +201,7 @@ export class AssistantMessageComponent extends Container {
 				}
 				const thinking = thinkingBlocks.join("\n\n");
 				const thinkingComponent = hidden
-					? new Text(theme.italic(theme.fg("thinkingText", this.hiddenThinkingLabel)), this.outputPad, 0)
+					? new Text(theme.fg("thinkingText", this.hiddenThinkingText()), this.outputPad, 0)
 					: markdownBlock(
 							"thinking",
 							thinking,
@@ -260,6 +263,27 @@ export class AssistantMessageComponent extends Container {
 				this.contentContainer.addChild(new Spacer(1));
 				this.contentContainer.addChild(new Text(theme.fg("error", `Error: ${errorMsg}`), this.outputPad, 0));
 			}
+		}
+	}
+
+	private hiddenThinkingText(): string {
+		if (this.thinkingDurationMs === undefined) return this.hiddenThinkingLabel;
+		return `${this.hiddenThinkingLabel} for ${(this.thinkingDurationMs / 1000).toFixed(1)}s`;
+	}
+
+	private noteThinkingDuration(message: AssistantMessage, isStreaming: boolean): void {
+		const hasThinking = message.content.some((part) => part.type === "thinking" && part.thinking.trim());
+		if (!hasThinking) return;
+		if (isStreaming) {
+			this.thinkingStartedAt ??= Date.now();
+			return;
+		}
+		if (this.thinkingStartedAt !== undefined) {
+			this.thinkingDurationMs = Math.max(0, Date.now() - this.thinkingStartedAt);
+			return;
+		}
+		if (message.durationMs !== undefined) {
+			this.thinkingDurationMs = message.durationMs;
 		}
 	}
 }

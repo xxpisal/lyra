@@ -265,6 +265,10 @@ export interface EditorTheme {
 export interface EditorOptions {
 	paddingX?: number;
 	autocompleteMaxVisible?: number;
+	/** Draw a thin box around the prompt, with side borders and an optional bottom-right label. */
+	boxed?: boolean;
+	/** Prefix shown on the first prompt line, e.g. `› `. */
+	promptPrefix?: string;
 }
 
 const SLASH_COMMAND_SELECT_LIST_LAYOUT: SelectListLayoutOptions = {
@@ -350,6 +354,9 @@ export class Editor implements Component, Focusable {
 	protected tui: TUI;
 	private theme: EditorTheme;
 	private paddingX: number = 0;
+	private boxed = false;
+	private promptPrefix = "";
+	private bottomLabel = "";
 
 	// Store last render geometry for cursor navigation and mouse hit-testing.
 	private lastWidth: number = 80;
@@ -430,6 +437,12 @@ export class Editor implements Component, Focusable {
 		this.paddingX = Number.isFinite(paddingX) ? Math.max(0, Math.floor(paddingX)) : 0;
 		const maxVisible = options.autocompleteMaxVisible ?? 5;
 		this.autocompleteMaxVisible = Number.isFinite(maxVisible) ? Math.max(3, Math.min(20, Math.floor(maxVisible))) : 5;
+		this.boxed = options.boxed === true;
+		this.promptPrefix = options.promptPrefix ?? "";
+	}
+
+	setBottomLabel(label: string): void {
+		this.bottomLabel = label;
 	}
 
 	/** Set of currently valid paste IDs, for marker-aware segmentation. */
@@ -571,9 +584,13 @@ export class Editor implements Component, Focusable {
 	}
 
 	render(width: number): string[] {
-		const maxPadding = Math.max(0, Math.floor((width - 1) / 2));
+		const boxed = this.boxed && width >= 4;
+		const innerWidth = boxed ? width - 2 : width;
+		const prefix = boxed ? this.promptPrefix : "";
+		const prefixWidth = visibleWidth(prefix);
+		const maxPadding = Math.max(0, Math.floor((innerWidth - prefixWidth - 1) / 2));
 		const paddingX = Math.min(this.paddingX, maxPadding);
-		const contentWidth = Math.max(1, width - paddingX * 2);
+		const contentWidth = Math.max(1, innerWidth - prefixWidth - paddingX * 2);
 
 		// Layout width: with padding the cursor can overflow into it,
 		// without padding we reserve 1 column for the cursor.
@@ -617,7 +634,7 @@ export class Editor implements Component, Focusable {
 		const rightPadding = leftPadding;
 
 		// Render top border (with scroll indicator if scrolled down)
-		result.push(this.renderTopBorder(width, this.scrollOffset));
+		result.push(this.renderTopBorder(innerWidth, this.scrollOffset));
 
 		// Render each visible layout line
 		// Emit hardware cursor marker when focused so TUI can position the
@@ -664,12 +681,13 @@ export class Editor implements Component, Focusable {
 			const lineRightPadding = cursorInPadding ? rightPadding.slice(1) : rightPadding;
 
 			// Render the line (no side borders, just horizontal lines above and below)
-			result.push(`${leftPadding}${displayText}${padding}${lineRightPadding}`);
+			const lead = result.length === 1 ? prefix : " ".repeat(prefixWidth);
+			result.push(`${lead}${leftPadding}${displayText}${padding}${lineRightPadding}`);
 		}
 
 		// Render bottom border (with scroll indicator if more content below)
 		const linesBelow = rowCount - (this.scrollOffset + visibleLines.length);
-		result.push(this.renderBottomBorder(width, linesBelow));
+		result.push(this.renderBottomBorder(innerWidth, linesBelow));
 
 		// Add autocomplete list if active
 		this.renderedAutocompleteHeight = 0;
@@ -679,11 +697,43 @@ export class Editor implements Component, Focusable {
 			for (const line of autocompleteResult) {
 				const lineWidth = visibleWidth(line);
 				const linePadding = " ".repeat(Math.max(0, contentWidth - lineWidth));
-				result.push(`${leftPadding}${line}${linePadding}${rightPadding}`);
+				result.push(`${" ".repeat(prefixWidth)}${leftPadding}${line}${linePadding}${rightPadding}`);
 			}
 		}
 
-		return result;
+		if (!boxed) return result;
+		return this.wrapBoxedLines(result, innerWidth);
+	}
+
+	private wrapBoxedLines(lines: string[], innerWidth: number): string[] {
+		const wrapped: string[] = [];
+		const lastBorder = 1 + this.renderedVisibleLineCount;
+		for (let i = 0; i < lines.length; i++) {
+			const line = lines[i] ?? "";
+			if (i === 0) {
+				wrapped.push(`${this.borderColor("┌")}${line}${this.borderColor("┐")}`);
+				continue;
+			}
+			if (i === lastBorder) {
+				wrapped.push(this.renderBoxedBottom(innerWidth, line));
+				continue;
+			}
+			const pad = Math.max(0, innerWidth - visibleWidth(line));
+			wrapped.push(`${this.borderColor("│")}${line}${" ".repeat(pad)}${this.borderColor("│")}`);
+		}
+		return wrapped;
+	}
+
+	private renderBoxedBottom(innerWidth: number, fallback: string): string {
+		const label = this.bottomLabel.trim();
+		if (!label || fallback.includes("↓")) {
+			return `${this.borderColor("└")}${fallback}${this.borderColor("┘")}`;
+		}
+		const clipped =
+			visibleWidth(label) + 2 > innerWidth ? sliceByColumn(label, 0, Math.max(0, innerWidth - 2), true) : label;
+		const labelWidth = visibleWidth(clipped);
+		const fill = Math.max(0, innerWidth - labelWidth - 2);
+		return `${this.borderColor(`└${"─".repeat(fill)} `)}${clipped}${this.borderColor(" ┘")}`;
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {

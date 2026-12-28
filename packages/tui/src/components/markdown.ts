@@ -344,6 +344,8 @@ export interface DefaultTextStyle {
  */
 export interface MarkdownTheme {
 	heading: (text: string) => string;
+	/** Optional style for h2+ headings. Falls back to `heading` when omitted. */
+	headingSub?: (text: string) => string;
 	link: (text: string) => string;
 	linkUrl: (text: string) => string;
 	code: (text: string) => string;
@@ -689,7 +691,8 @@ export class Markdown implements Component {
 				if (headingLevel === 1) {
 					headingStyleFn = (text: string) => this.theme.heading(this.theme.bold(this.theme.underline(text)));
 				} else {
-					headingStyleFn = (text: string) => this.theme.heading(this.theme.bold(text));
+					const paint = this.theme.headingSub ?? this.theme.heading;
+					headingStyleFn = (text: string) => paint(this.theme.bold(text));
 				}
 
 				const headingStyleContext: InlineStyleContext = {
@@ -848,7 +851,7 @@ export class Markdown implements Component {
 			}
 
 			case "hr":
-				lines.push(this.theme.hr("─".repeat(Math.min(width, 80))));
+				lines.push(this.theme.hr("─".repeat(Math.min(width, 16))));
 				if (nextTokenType && nextTokenType !== "space") {
 					lines.push(""); // Add spacing after horizontal rules (unless space token follows)
 				}

@@ -14,7 +14,7 @@ import { CODING_PROMPT, CODING_SUITE, CODING_TASKS } from "../src/coding-evaluat
 import { EVALUATION_SUITE, formatCodingReminders, formatEvaluation } from "../src/evaluation.ts";
 import { loadEvaluations, saveEvaluation } from "../src/evaluation-store.ts";
 import { createSuperHarnessExtension, SUPER_HARNESS_SPEC_ENTRY } from "../src/extension.ts";
-import { LYRA_VERSION, renderLyraFooterLine, renderLyraFooterLines, renderLyraHeaderLines } from "../src/header.ts";
+import { LYRA_VERSION, renderLyraFooterLine, renderLyraHeaderLines } from "../src/header.ts";
 import { HarnessRegistry } from "../src/registry.ts";
 
 async function createTestModelRuntime(faux: ReturnType<typeof fauxProvider>, agentDir: string): Promise<ModelRuntime> {
@@ -711,7 +711,7 @@ return total;`,
 		}
 	});
 
-	it("renders the Editorial Ribbon ANSI Shadow LYRA v1.0.6 header and footer", () => {
+	it("renders the one-line status strip and shortcut footer", () => {
 		expect(LYRA_VERSION).toBe("1.0.6");
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
@@ -724,67 +724,27 @@ return total;`,
 			harnessCount: 4,
 			usage,
 			cwd: "/tmp/demo-repo",
+			contextTokens: 9500,
+			contextWindow: 500000,
+			monthReadout: "$12.40/$50",
 		});
-		const joined = lines.join("\n");
-		const plain = joined.replace(/\x1b\[[0-9;]*m/g, "");
-		expect(joined).not.toContain("\x1b_G");
-		expect(joined).not.toContain("\x1b]1337;");
-		expect(plain).not.toContain("▎");
-		expect(plain).toContain("██╗     ██╗   ██╗██████╗  █████╗");
-		expect(plain).toContain("Lyra v1.0.6 · by Pisal HENG");
-		expect(plain).toContain("[4 harnesses]");
-		expect(plain).toContain("75% cached");
-
-		const freshFooter = renderLyraFooterLine(fakeTheme, 120, {
-			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: 0 },
-			cwd: "/tmp/demo-repo",
-			gitBranch: "main",
-			gitDirtyCount: 0,
-			modelId: "gpt-6.2-sol",
-			thinkingLevel: "medium",
-			tick: 0,
-		}).replace(/\x1b\[[0-9;]*m/g, "");
-		expect(freshFooter).toContain("[✦·✧ lyra]");
-		expect(freshFooter).toContain("[demo-repo]");
-		expect(freshFooter).toContain("[main]");
-		expect(freshFooter).not.toContain("$0.00");
-		expect(freshFooter).toContain("[gpt-6.2-sol]");
+		expect(lines).toHaveLength(1);
+		const plain = lines[0]!.replace(/\x1b\[[0-9;]*m/g, "");
+		expect(plain).toContain("/tmp/demo-repo");
+		expect(plain).toContain("9.5K / 500K");
+		expect(plain).toContain("$12.40/$50");
+		expect(plain).not.toContain("██╗");
 
 		const footer = renderLyraFooterLine(fakeTheme, 120, {
-			usage: { ...usage, cost: 0.042 },
-			cwd: "/tmp/demo-repo",
-			gitBranch: "main",
-			gitDirtyCount: 0,
-			contextPercent: 18,
-			modelId: "gpt-6.2-sol",
-			thinkingLevel: "medium",
-			tick: 1,
-		}).replace(/\x1b\[[0-9;]*m/g, "");
-		expect(footer).toContain("[✧✦· lyra]");
-		expect(footer).toContain("[18% · $0.04]");
-		expect(footer).toContain("[gpt-6.2-sol]");
-
-		const workingLines = renderLyraFooterLines(fakeTheme, 120, {
 			usage,
 			cwd: "/tmp/demo-repo",
 			gitBranch: "main",
-			gitDirtyCount: 6,
 			modelId: "gpt-6.2-sol",
 			thinkingLevel: "medium",
-			isWorking: true,
-			activityText: "coding › edit src/cli.ts",
-			elapsedMs: 4200,
-			stepIndex: 2,
-			stepTotal: 3,
-			tick: 5,
-		}).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
-		expect(workingLines).toHaveLength(1);
-		expect(workingLines[0]).toContain("■");
-		expect(workingLines[0]).toContain("%]");
-		expect(workingLines[0]).toContain("[coding:edit (2/3)]");
-		expect(workingLines[0]).toContain("[demo-repo]");
-		expect(workingLines[0]).toContain("[main !6]");
-		expect(workingLines[0]).toContain("[4.2s]");
-		expect(workingLines[0]).toContain("[gpt-6.2-sol]");
+		}).replace(/\x1b\[[0-9;]*m/g, "");
+		expect(footer).toContain("mode");
+		expect(footer).toContain("cancel");
+		expect(footer).toContain("shortcuts");
+		expect(footer).not.toContain("[gpt-6.2-sol]");
 	});
 });

@@ -22,8 +22,13 @@
 [![License](https://img.shields.io/badge/license-MIT-495266?style=flat-square&labelColor=11131b)](LICENSE)
 
 ```text
-Idle     [✦·✧ lyra] [pi] [main !6]                       [18% · $0.04] [gpt-6.3-astra]
-Working  [■■■■▪▪ 68%] [coding:edit (2/3)] [pi] [main !6]        [4.2s] [gpt-6.3-astra]
+~/lyra                                              9.5K / 500K · $12.40/$50
+›  Restyle the interactive TUI                                      05:52 PM
+✦ Thought for 2.0s
+┌──────────────────────────────────────────────────────────────────────────┐
+│ › █                                                                      │
+└──────────────────────────────────────── Grok 4.7 (medium) · factory ─────┘
+  Shift+Tab:mode   Esc:cancel   Ctrl+O:shortcuts
 ```
 
 [Awakening (Install)](#01--awakening-installation) · [The Constellation](#02--the-constellation-built-in-sub-harnesses) · [Battle Formations](#03--battle-formations-slash-commands) · [Aegis Guardrails](#04--aegis-protocol-two-sided-guardrails) · [Grimoire (Config)](#05--grimoire-configuration--oauth)

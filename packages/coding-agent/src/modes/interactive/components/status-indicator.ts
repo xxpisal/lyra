@@ -116,8 +116,7 @@ export class IdleStatus implements Component {
 		// No cached state to invalidate.
 	}
 
-	render(width: number): string[] {
-		const emptyLine = " ".repeat(width);
-		return [emptyLine, emptyLine];
+	render(_width: number): string[] {
+		return [];
 	}
 }
