@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lyra · Edit activity</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0d10;color:#e0e4e9;font:15px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;--dim:#9ba5b2;--edge:#2a3038;--cyan:#87dcdf;--green:#97dfac;--red:#ffa5aa}main{height:100vh;height:100dvh;display:grid;grid-template-rows:auto auto 1fr auto;padding:0 clamp(14px,3vw,54px)}header,footer,.toolbar,.row,.actions{display:flex;align-items:center;gap:16px;flex-wrap:wrap}header,footer{padding:16px 0;color:var(--dim);font-size:13px}header{border-bottom:1px solid var(--edge)}header strong{font-size:17px;letter-spacing:2px;color:var(--cyan)}.right{margin-left:auto}button,select{font:inherit;color:inherit;background:transparent;border:0;cursor:pointer}button{padding:3px 6px}select{background:#14181e;padding:5px 9px;border-radius:5px;border:1px solid var(--edge)}button:hover,summary:hover,button[aria-pressed=true]{color:var(--cyan)}:focus-visible{outline:1px solid var(--cyan);outline-offset:3px}.toolbar{padding:18px 0;color:var(--dim);font-size:13px}.toolbar button[aria-pressed=true]{box-shadow:0 2px var(--cyan)}.actions{gap:8px}section{overflow:auto;scrollbar-color:#414953 transparent;padding:4px 8px 20px 0;overflow-wrap:anywhere}h1{font-size:1.1em;margin:0 0 20px;font-weight:500}h1 span,.cyan{color:var(--cyan)}.event{position:relative;border-left:1px solid #343b45;padding:0 0 22px 24px;margin-left:7px}.event.child{margin-left:clamp(21px,4vw,68px)}.event.child:before{content:'';position:absolute;top:12px;right:100%;width:clamp(14px,3vw,42px);border-top:1px solid #343b45}.event:after{content:'';position:absolute;left:-5px;top:8px;width:9px;height:9px;border-radius:50%;background:var(--tone);box-shadow:0 0 0 4px #0b0d10}.row{gap:8px 14px}.actor{color:var(--tone);font-weight:600}.dim,time,.meta{color:var(--dim);font-size:.88em}.meta{margin:4px 0 0}.plus{color:var(--green)}.minus{color:var(--red)}details{border:1px solid var(--edge);border-radius:7px;margin-top:9px;overflow:hidden}summary{cursor:pointer;background:#14181e;padding:9px 14px;font-size:.93em}summary .counts{float:right;margin-left:8px}code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:.93em;line-height:1.85;padding:0 12px}code i{display:inline-block;min-width:5ch;font-style:normal;opacity:.7;user-select:none}code.plus{background:#11251d}code.minus{background:#2d191d}footer{border-top:1px solid var(--edge)}#play{color:var(--cyan);min-width:7ch}input{min-width:70px;flex:1;accent-color:var(--cyan);cursor:pointer}#total{font-variant-numeric:tabular-nums}.sample{border:1px solid #404754;border-radius:4px;padding:1px 6px}.empty{color:var(--dim);padding:20px}body:fullscreen{overflow:hidden}@media(max-width:650px){body{font-size:13px}header,footer,.toolbar{padding:10px 0;gap:8px}.toolbar .actions{margin-left:0}.path{display:none}.event{padding-left:14px}.event.child{margin-left:18px}summary{padding:8px}time{font-size:11px}code{padding:2px 6px}.meta{font-size:12px}#total{width:100%}header strong{font-size:14px}.row{gap:5px 8px}}
+main{grid-template-rows:auto auto auto minmax(0,1fr) auto}
+nav{display:flex;gap:clamp(10px,2vw,32px);overflow:auto;scrollbar-width:thin;color:var(--dim);font-size:13px;padding-top:10px}
+nav button{white-space:nowrap;padding:6px 0}nav button[aria-pressed=true]{border-bottom:1px solid currentColor}
+nav small{color:#7c8692;margin-right:7px}body{--cyan:#cbdde0;background:#0c0e10}.event:after{box-shadow:0 0 0 4px #0c0e10}
+#feed{max-width:1260px}.event{--tone:#c8d6da}.event.child{--tone:#a9b7bf}details{max-width:1000px}summary{font-weight:400}details:not([open]){border-color:transparent}details:not([open]) summary{background:transparent;padding:3px 0}details:not([open]) summary:hover{background:#171a1e}
+/* Stream: chronological, one compact text row per action. */
+.stream .event,.stream .event.child{margin:0;border:0;padding:8px 0}.stream .event:before,.stream .event:after,.stream .row .dim,.stream .meta{display:none}.stream .actor{min-width:10ch}.stream .row{flex-wrap:nowrap;align-items:baseline}.stream .event:has(details){display:grid;grid-template-columns:19ch minmax(0,1fr);align-items:baseline}.stream details{margin:0}.stream details:not([open]) summary{padding:0}.stream .row time{min-width:6ch}.stream .event:not(:has(details)) .row span:last-child{color:#bbc3ca}
+/* Paper: changed lines first, with a quiet margin for authors. */
+.paper{background:#f6f5f0;color:#242622;--edge:#d8d8cf;--dim:#61655d;--cyan:#245744;--green:#215f3e;--red:#993a34;color-scheme:light}.paper select,.paper summary,.paper details:not([open]) summary:hover{background:#eeeee7}.paper .event,.paper .event.child{border:0;margin:0;padding:14px 0;border-top:1px solid var(--edge);--tone:#315b4d}.paper .event:before,.paper .event:after{display:none}.paper code.plus{background:#e0eee2}.paper code.minus{background:#f6e4de}.paper .event:has(details){display:grid;grid-template-columns:minmax(165px,22%) minmax(0,1fr);column-gap:20px}.paper .event:has(details) .row{align-content:start;gap:4px 12px}.paper .event:has(details) .dim{display:none}.paper .event:has(details) .meta{grid-column:1}.paper details{grid-column:2;grid-row:1/4;margin-top:0;border-radius:2px}.paper .sample{border-color:var(--edge)}
+#theme{display:none}.paper #theme{display:inline-block;color:var(--cyan)}
+.paper[data-paper="dark"]{background:#141514;color:#e5e5dd;--edge:#333631;--dim:#a6aca2;--cyan:#aad6bf;--green:#abdfb9;--red:#f0b0a7;color-scheme:dark}
+.paper[data-paper="dark"] :is(select,summary,details:not([open]) summary:hover){background:#20221f}
+.paper[data-paper="dark"] .event{--tone:#aad6bf}
+.paper[data-paper="dark"] code.plus{background:#1a3024}
+.paper[data-paper="dark"] code.minus{background:#352222}
+.paper nav small{color:var(--dim)}
+/* Ledger: group each agent’s actions under one heading. */
+.ledger #feed{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:26px 40px}.ledger .group{min-width:0}.group h2{font-size:1em;font-weight:500;margin:0 0 12px;border-bottom:1px solid var(--edge);padding-bottom:8px;display:flex;justify-content:space-between;align-items:baseline}.ledger .event,.ledger .event.child{margin:0;border:0;padding:4px 0 10px}.ledger .event:after,.ledger .event:before,.ledger .row .actor,.ledger .row .dim{display:none}.ledger .event:has(details) .row{float:right;margin-left:8px}.ledger details{clear:both}.ledger .row{gap:10px}.ledger .meta{font-size:.85em}
+/* Focus: a single event with a scrubber and adjacent-step controls. */
+.focus section{display:flex;flex-direction:column;width:min(100%,920px);margin-inline:auto}.focus h1{font-size:.9em;color:var(--dim)}.focus #feed{margin-block:auto;padding-block:12px}.focus .event,.focus .event.child{margin:0;padding:0;border:0}.focus .event:before,.focus .event:after{display:none}.focus .meta{font-size:clamp(17px,2.2vw,28px);margin:16px 0 24px;line-height:1.4;color:#eef0f2;letter-spacing:-.035em}.focus .actor{color:#e6d4b8}.focus{--cyan:#e6d4b8}.stepper{display:none}.focus .stepper{display:flex;gap:10px}button:disabled{opacity:.35;cursor:default}
+@media(max-width:720px){.ledger #feed{grid-template-columns:1fr;gap:16px}.paper .event:has(details),.stream .event:has(details){display:block}.paper details,.stream details{margin-top:6px}.stream .row{flex-wrap:wrap;gap:6px 10px}.stream .actor{min-width:0}.stream .event:not(:has(details)) .row span:last-child{flex-basis:100%}nav{padding-top:4px;gap:16px}nav small{margin-right:4px}.toolbar .actions{gap:2px}.toolbar button,select{font-size:12px}footer{gap:5px}.focus .stepper{gap:1px}.focus #time{font-size:11px}}
+</style>
+</head>
+<body data-paper="dark">
+<main>
+<header><strong>◈ LYRA</strong><span class="path">~/personal/pi &nbsp; / &nbsp; main</span><span class="right sample">Simulated run</span><button id="theme">Light mode</button><button id="full" aria-label="Toggle fullscreen">⛶</button></header>
+<nav aria-label="Activity layout"></nav>
+<div class="toolbar"><select id="who" aria-label="Filter by harness"><option value="">All harnesses</option><option>Lyra</option><option>research</option><option>coding</option><option>verify</option><option>reviewer</option></select><div class="actions"><button id="all" aria-pressed="true">All activity</button><button id="edits" aria-pressed="false">Edits only</button></div><div class="actions right"><button id="expand">Expand diffs</button><button id="collapse">Collapse</button></div></div>
+<section aria-label="Harness activity" tabindex="0"><h1><span>❯</span> Add automatic Codex account switching</h1><div id="feed"></div></section>
+<footer><div class="stepper"><button id="prev" aria-label="Previous event">←</button><button id="next" aria-label="Next event">→</button></div><button id="play">Replay</button><input id="step" aria-label="Timeline position" type="range" min="1" value="9" max="9"><span id="time"></span><span id="total" aria-live="polite"></span></footer>
+</main>
+<script>
+const events=[
+ {at:0,who:'Lyra',action:'Delegated to research',note:'Find where Codex reports account limits.'},
+ {at:2,who:'research',action:'Read src/failover.ts and src/runner.ts',note:'Provider health is tracked by provider, not by account.'},
+ {at:4,who:'Lyra',action:'Edited src/extension.ts',line:611,before:['const recall = registerMemory(pi);'],after:['const accountProvider = registerAccounts(pi, options.agentDir, () => runner.disposeSessions());','const recall = registerMemory(pi);'],note:'Register account commands in the main harness.'},
+ {at:5,who:'Lyra',action:'Delegated to coding',note:'Track account cooldowns and retry only confirmed quota failures.'},
+ {at:9,who:'coding',action:'Edited src/accounts.ts',line:211,before:['account.until = until;'],after:['account.until = Math.max(account.until, until);'],note:'Keep the later reset time when requests overlap.'},
+ {at:12,who:'coding',action:'Edited src/codex-provider.ts',line:31,before:['return response;'],after:['if (response.status !== 429) return response;','const until = await usageReset(response);','if (until === undefined) return response;','await pool.limited(accountId, until);'],note:'Leave unrelated rate limits untouched.'},
+ {at:14,who:'Lyra',action:'Delegated to verify and reviewer',note:'Check the request path and concurrent credential refresh.'},
+ {at:17,who:'verify',action:'Ran focused tests',note:'53 passed · 0 failed · mocked provider'},
+ {at:19,who:'reviewer',action:'Requested changes',note:'Check whether a stale lock can be replaced during credential rotation.'}
+];
+const $=id=>document.getElementById(id);
+const layouts=['Thread','Stream','Paper','Ledger','Focus'];
+const nav=document.querySelector('nav');
+let layout='thread';
+function selectLayout(index){
+ stop();layout=layouts[index].toLowerCase();document.body.className=layout;
+ Array.from(nav.children).forEach((button,i)=>button.setAttribute('aria-pressed',String(i===index)));
+ nav.children[index].scrollIntoView({block:'nearest',inline:'nearest'});
+ if(layout==='paper'||layout==='focus')events.forEach((event,i)=>{if(event.after)opened.add(i)});
+ if(layout==='focus'&&Number($('step').value)===events.length){$('step').value=6;stop()}
+ document.querySelector('section').scrollTop=0;draw();
+}
+layouts.forEach((title,i)=>{const button=document.createElement('button');button.innerHTML=`<small>0${i+1}</small>${title}`;button.onclick=()=>selectLayout(i);nav.append(button)});
+document.addEventListener('keydown',event=>{if(event.target.matches('input,select')||event.altKey||event.metaKey||event.ctrlKey)return;if(/^[1-5]$/.test(event.key))selectLayout(Number(event.key)-1)});
+const opened=new Set([4,5]);let editsOnly=false,timer;
+const stamp=seconds=>'00:'+String(seconds).padStart(2,'0');
+function draw(follow=false){
+ const current=events.slice(0,Number($('step').value));
+ const matching=current.filter(e=>(!$('who').value||e.who===$('who').value)&&(!editsOnly||e.after));
+ const visible=layout==='focus'?matching.slice(-1):matching;
+ $('prev').disabled=Number($('step').value)<=1;$('next').disabled=current.length===events.length;
+ const groups=new Map();
+ const changes=visible.filter(e=>e.after);
+ const count=key=>changes.reduce((n,e)=>n+e[key].length,0);
+ $('total').innerHTML=`${changes.length} visible edits &nbsp; <span class="plus">+${count('after')}</span> <span class="minus">−${count('before')}</span>`;
+ $('time').textContent=stamp(current.at(-1).at)+' / '+stamp(events.at(-1).at);
+ $('all').setAttribute('aria-pressed',String(!editsOnly));$('edits').setAttribute('aria-pressed',String(editsOnly));
+ $('feed').replaceChildren();
+ for(const e of visible){
+  const idx=events.indexOf(e), root=e.who==='Lyra';
+  const node=document.createElement('article');node.className='event'+(root?'':' child');
+  node.innerHTML=`<div class="row"><time>${stamp(e.at)}</time><span class="actor">${e.who}</span><span class="dim">${root?'main harness':'sub-harness'}</span>${e.after?'':`<span>${e.action}</span>`}</div><p class="meta">${e.note}</p>`;
+  if(e.after){
+   const diff=document.createElement('details');diff.open=opened.has(idx);
+   diff.innerHTML=`<summary><span class="counts"><span class="plus">+${e.after.length}</span> <span class="minus">−${e.before.length}</span></span>${e.action}:${e.line}</summary>`;
+   for(const [key,style,sign] of [['before','minus','−'],['after','plus','+']])e[key].forEach((text,n)=>{
+    const row=document.createElement('code');row.className=style;const line=document.createElement('i');line.textContent=e.line+n;row.append(line,sign+' '+text);diff.append(row);
+   });
+   diff.ontoggle=()=>{if(diff.isConnected){if(diff.open)opened.add(idx);else opened.delete(idx)}};node.append(diff);
+  }
+  if(layout==='ledger'){
+   if(!groups.has(e.who)){
+    const group=document.createElement('div');group.className='group';
+    const count=visible.filter(item=>item.who===e.who&&item.after).length;
+    group.innerHTML=`<h2><span>${root?'Lyra / main':`↳ ${e.who}`}</span><span class="dim">${count} ${count===1?'edit':'edits'}</span></h2>`;
+    groups.set(e.who,group);$('feed').append(group);
+   }
+   groups.get(e.who).append(node);
+  }else $('feed').append(node);
+ }
+ if(!visible.length)$('feed').innerHTML='<p class="empty">No matching events at this point. Advance the timeline or change the filter.</p>';
+ if(follow)$('feed').lastElementChild?.scrollIntoView({block:'nearest'});
+}
+function stop(){clearInterval(timer);timer=undefined;$('play').textContent=Number($('step').value)===events.length?'Replay':'Play'}
+$('play').onclick=()=>{if(timer)return stop();if(Number($('step').value)===events.length){$('step').value=1;draw(true)}$('play').textContent='Pause';timer=setInterval(()=>{$('step').stepUp();draw(true);if(Number($('step').value)===events.length)stop()},1450)};
+$('step').oninput=()=>{stop();draw(true)};
+$('prev').onclick=()=>{$('step').stepDown();stop();draw()};
+$('next').onclick=()=>{$('step').stepUp();stop();draw()};
+$('who').onchange=()=>draw();$('edits').onclick=()=>{editsOnly=true;draw()};$('all').onclick=()=>{editsOnly=false;draw()};
+$('expand').onclick=()=>{events.forEach((e,i)=>{if(e.after)opened.add(i)});draw()};$('collapse').onclick=()=>{opened.clear();draw()};
+$('full').hidden=!document.fullscreenEnabled;
+$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+$('theme').onclick=()=>{
+ const dark=document.body.dataset.paper!=='dark';
+ document.body.dataset.paper=dark?'dark':'light';
+ $('theme').textContent=dark?'Light mode':'Dark mode';
+};
+selectLayout(2);
+</script>
+</body>
+</html>
