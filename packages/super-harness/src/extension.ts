@@ -45,7 +45,7 @@ import {
 } from "./failover.ts";
 import { formatFeatureMapForPrompt, loadFeatureMap } from "./feature-map.ts";
 import { evaluatePermissionGate, evaluateQualityGate } from "./guardrails.ts";
-import { LYRA_VERSION, renderLyraFooterLines, renderLyraHeaderLines } from "./header.ts";
+import { LYRA_VERSION, renderLyraFooterLines, renderLyraHeaderLines, renderLyraIdleLogoLines } from "./header.ts";
 import {
 	appendFactoryLedger,
 	monthlyFactoryCapMessage,
@@ -778,6 +778,16 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 								contextTokens: context?.tokens ?? null,
 								contextWindow: context?.contextWindow ?? ctx.model?.contextWindow,
 							});
+						},
+						invalidate() {},
+					};
+				});
+				ctx.ui.setIdleSplash((_tui, theme) => {
+					return {
+						render(width: number): string[] {
+							const model = ctx.model?.name || ctx.model?.id || "Grok 4.7";
+							const thinking = pi.getThinkingLevel();
+							return renderLyraIdleLogoLines(theme, width, `v${LYRA_VERSION} · ${model} ${thinking}`);
 						},
 						invalidate() {},
 					};

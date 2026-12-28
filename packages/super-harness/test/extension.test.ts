@@ -14,7 +14,7 @@ import { CODING_PROMPT, CODING_SUITE, CODING_TASKS } from "../src/coding-evaluat
 import { EVALUATION_SUITE, formatCodingReminders, formatEvaluation } from "../src/evaluation.ts";
 import { loadEvaluations, saveEvaluation } from "../src/evaluation-store.ts";
 import { createSuperHarnessExtension, SUPER_HARNESS_SPEC_ENTRY } from "../src/extension.ts";
-import { LYRA_VERSION, renderLyraFooterLine, renderLyraHeaderLines } from "../src/header.ts";
+import { LYRA_VERSION, renderLyraFooterLine, renderLyraHeaderLines, renderLyraIdleLogoLines } from "../src/header.ts";
 import { HarnessRegistry } from "../src/registry.ts";
 
 async function createTestModelRuntime(faux: ReturnType<typeof fauxProvider>, agentDir: string): Promise<ModelRuntime> {
@@ -746,5 +746,34 @@ return total;`,
 		expect(footer).toContain("cancel");
 		expect(footer).toContain("shortcuts");
 		expect(footer).not.toContain("[gpt-6.2-sol]");
+	});
+
+	it("renders a centered idle LYRA wordmark and keeps it off the status strip", () => {
+		const fakeTheme = {
+			getColorMode: () => "truecolor" as const,
+			fg: (_token: string, text: string) => text,
+			bold: (text: string) => text,
+		} as unknown as Parameters<typeof renderLyraIdleLogoLines>[0];
+
+		const idle = renderLyraIdleLogoLines(fakeTheme, 80, `v${LYRA_VERSION} · Grok 4.7 medium`).map((line) =>
+			line.replace(/\x1b\[[0-9;]*m/g, ""),
+		);
+		expect(idle).toHaveLength(5);
+		expect(idle.some((line) => line.includes("█▀▀▄"))).toBe(true);
+		expect(idle.some((line) => line.includes("██╗"))).toBe(false);
+		expect(idle.at(-1)).toContain(`v${LYRA_VERSION} · Grok 4.7 medium`);
+		const wordmark = idle.find((line) => line.includes("█▀▀▄")) ?? "";
+		expect(wordmark.startsWith(" ")).toBe(true);
+		expect(wordmark.trim()).toBe("█  ▀▄ ▄▀ █▀▀▄ ▄▀█");
+		expect(idle.some((line) => line.includes("█▀▀  █▀█"))).toBe(true);
+		expect(idle.filter((line) => /[█▀▄]/.test(line))).toHaveLength(3);
+
+		const header = renderLyraHeaderLines(fakeTheme, 80, {
+			harnessCount: 4,
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: 0 },
+			cwd: "/tmp/demo-repo",
+		});
+		expect(header).toHaveLength(1);
+		expect(header[0]).not.toContain("█▀▀▄");
 	});
 });

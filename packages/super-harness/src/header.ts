@@ -37,12 +37,57 @@ export interface LyraFooterState {
 	tick?: number;
 }
 
+// Compact 3-row LYRA wordmark. Fill is off-white; half-blocks stay in the same monochrome face.
+const LYRA_WORDMARK: readonly string[] = ["█  ▀▄ ▄▀ █▀▀▄ ▄▀█", "█   ▀█▀  █▀▀  █▀█", "▀▀▀  █   ▀ ▀  ▀ ▀"];
+
+const LYRA_WORDMARK_WIDTH = 17;
+
 function formatCwd(cwd: string): string {
 	const home = homedir();
 	if (home && cwd.startsWith(home)) {
 		return `~${cwd.slice(home.length) || ""}`;
 	}
 	return cwd;
+}
+
+function centerLine(line: string, width: number): string {
+	if (width <= 0) return line;
+	const pad = Math.max(0, Math.floor((width - visibleWidth(line)) / 2));
+	return `${" ".repeat(pad)}${line}`;
+}
+
+function colorizeWordmarkLine(line: string, theme: Theme): string {
+	let out = "";
+	let i = 0;
+	while (i < line.length) {
+		const ch = line[i]!;
+		if (ch === " ") {
+			let j = i + 1;
+			while (j < line.length && line[j] === " ") j++;
+			out += line.slice(i, j);
+			i = j;
+			continue;
+		}
+		const fill = ch === "█" || ch === "▀" || ch === "▄";
+		let j = i + 1;
+		while (j < line.length && line[j] !== " " && (line[j] === "█" || line[j] === "▀" || line[j] === "▄") === fill)
+			j++;
+		out += theme.fg(fill ? "text" : "muted", line.slice(i, j));
+		i = j;
+	}
+	return out;
+}
+
+/** Centered idle wordmark for the empty startup canvas. */
+export function renderLyraIdleLogoLines(theme: Theme, width: number, subtitle: string): string[] {
+	const rows =
+		width > 0 && width < LYRA_WORDMARK_WIDTH
+			? [theme.bold(theme.fg("text", "LYRA")), theme.fg("dim", subtitle)]
+			: [...LYRA_WORDMARK.map((line) => colorizeWordmarkLine(line, theme)), "", theme.fg("dim", subtitle)];
+	return rows.map((line) => {
+		const centered = centerLine(line, width);
+		return width > 0 ? truncateToWidth(centered, width) : centered;
+	});
 }
 
 function formatCompactTokens(count: number): string {
