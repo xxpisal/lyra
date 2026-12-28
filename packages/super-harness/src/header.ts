@@ -64,7 +64,12 @@ function centerLine(line: string, width: number): string {
 }
 
 /** Centered idle wordmark for the empty startup canvas. */
-export function renderLyraIdleLogoLines(theme: Theme, width: number, subtitle: string): string[] {
+export function renderLyraIdleLogoLines(
+	theme: Theme,
+	width: number,
+	subtitle: string,
+	updateNotice?: string,
+): string[] {
 	const art = [LYRA_WORDMARK, COMPACT_WORDMARK, ["LYRA"]].find(
 		(lines) => width <= 0 || lines.every((line) => visibleWidth(line) <= width),
 	) ?? ["LYRA"];
@@ -75,6 +80,7 @@ export function renderLyraIdleLogoLines(theme: Theme, width: number, subtitle: s
 	});
 	if (art.length > 1) rows.push("");
 	rows.push(centerLine(theme.fg("dim", subtitle), width));
+	if (updateNotice) rows.push(centerLine(theme.fg("dim", updateNotice), width));
 	return width > 0 ? rows.map((line) => truncateToWidth(line, width)) : rows;
 }
 
