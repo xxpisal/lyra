@@ -1,6 +1,6 @@
 {
 	"name": "@earendil-works/pi-super-harness",
-	"version": "1.1.0",
+	"version": "1.1.1",
 	"description": "Super harness orchestrator that routes tasks to specialized sub-harnesses or synthesizes new ones on demand",
 	"type": "module",
 	"bin": {
@@ -27,7 +27,7 @@
 	],
 	"scripts": {
 		"clean": "node ../../scripts/package-files.mjs clean dist",
-		"build": "tsc -p tsconfig.build.json && node ../../scripts/package-files.mjs executable dist/cli.js",
+		"build": "tsc -p tsconfig.build.json && node ../../scripts/package-files.mjs copy \"src/themes/*.json\" dist/themes && node ../../scripts/package-files.mjs executable dist/cli.js",
 		"test": "vitest --run",
 		"prepublishOnly": "npm run clean && npm run build"
 	},

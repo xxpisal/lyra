@@ -245,8 +245,8 @@ export const STATECHART_SUB_HARNESS: SubHarnessSpec = {
 	source: { kind: "builtin" },
 };
 
-/** Default built-in sub-harnesses registered in every HarnessRegistry. */
-export const BUILTIN_SUB_HARNESSES: readonly SubHarnessSpec[] = [
+/** Only native specialists can participate in virtual benchmark replays. */
+export const NATIVE_SUB_HARNESSES: readonly SubHarnessSpec[] = [
 	CODING_SUB_HARNESS,
 	GENERAL_SUB_HARNESS,
 	RESEARCH_SUB_HARNESS,
@@ -257,3 +257,19 @@ export const BUILTIN_SUB_HARNESSES: readonly SubHarnessSpec[] = [
 	STATECHART_SUB_HARNESS,
 	TRIAGE_SUB_HARNESS,
 ];
+
+/** External execution is bound to this exact preset, never a serialized harness definition. */
+export const AGY_SUB_HARNESS: SubHarnessSpec = {
+	id: "agy",
+	name: "Antigravity CLI (external)",
+	description:
+		"External coding specialist. May execute commands and change files. Requires user approval, not a read-only role.",
+	domains: ["external", "coding"],
+	systemPrompt: "Only the explicitly approved task is sent to AGY.",
+	tools: { kind: "preset", preset: "none" },
+	permissionGate: { kind: "ask_first", tools: ["agy"] },
+	inputFirewall: { enabled: true, mode: "block" },
+	source: { kind: "builtin" },
+};
+
+export const BUILTIN_SUB_HARNESSES = [...NATIVE_SUB_HARNESSES, AGY_SUB_HARNESS] as const;

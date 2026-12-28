@@ -2,13 +2,25 @@
 
 ## [Unreleased]
 
-### Changed
-
-- Interactive TUI uses a full-screen dark chrome: one-line top status, shaded user prompt bands, compact thinking labels, boxed prompt with model/mode label, and a shortcut strip.
-
 ### Added
 
-- Extensions can set idle startup content for the empty transcript. It stays hidden once messages appear.
+- Lyra’s `/` menu groups commands by category. Use Left and Right to switch groups or type to search across all commands.
+
+- Extensions can set idle startup content for the empty transcript. It stays hidden once messages appear ([#4](https://github.com/xxpisal/lyra/pull/4)).
+- Extensions can integrate an [OAuth account manager](../super-harness/README.md#oauth-accounts) with `/login` and select credentials per session. Adding an account no longer overwrites the default login.
+- Extensions can use `ModelRegistry.sessionStream` to route agent requests before authentication, enabling [opt-in model fallback](../super-harness/README.md#model-fallback-and-health) without rerouting summaries or direct model calls.
+
+### Changed
+
+- The streaming status sits directly above the prompt, with the action on the left and timing on the right. The normal prompt border is bright white.
+- MCP startup alerts list servers that require sign-in and group connection and configuration problems.
+
+- Interactive TUI uses a full-screen dark chrome: one-line top status, shaded user prompt bands, compact thinking labels, boxed prompt with model/mode label, and a shortcut strip. The prompt label no longer repeats the thinking level.
+- Markdown uses the primary heading color for level-one headings and supports a separate color for subheadings. Horizontal rules render as short dividers.
+
+### Fixed
+
+- Account managers can use `AuthStorage.deleteIf()` to remove a saved login only if it still matches, protecting credentials replaced by a concurrent sign-in.
 
 ## [1.12.0] - 2026-12-25
 

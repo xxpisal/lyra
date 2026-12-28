@@ -5,7 +5,7 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { evaluatePermissionGate, evaluateQualityGate, fitToolResult, screenToolResult } from "../guardrails.ts";
 import { extractHandoffNote, HANDOFF_NOTE_INSTRUCTION } from "../handoff.ts";
-import { BUILTIN_SUB_HARNESSES, CODING_SUB_HARNESS } from "../presets.ts";
+import { CODING_SUB_HARNESS, NATIVE_SUB_HARNESSES } from "../presets.ts";
 import { resolveToolLoadout } from "../schema.ts";
 import { redactSecrets } from "../secrets.ts";
 import type { SubHarnessSpec } from "../types.ts";
@@ -23,7 +23,7 @@ const capabilities = new Map([
 
 const invoke = {
 	name: "invoke_harness",
-	description: `Delegate one task in the same virtual workspace. Available specialists: ${BUILTIN_SUB_HARNESSES.map(
+	description: `Delegate one task in the same virtual workspace. Available specialists: ${NATIVE_SUB_HARNESSES.map(
 		(spec) => spec.id,
 	).join(", ")}.`,
 	parameters: Type.Object({ harnessId: Type.String(), task: Type.String({ minLength: 1 }) }),
@@ -92,7 +92,7 @@ export async function runAgent(
 	async function delegate(call: ToolCall): Promise<Result> {
 		const args = call.arguments;
 		if (call.argumentsError || !Check(invoke.parameters, args)) return failure("Expected harnessId and task");
-		const spec = BUILTIN_SUB_HARNESSES.find((entry) => entry.id === args.harnessId);
+		const spec = NATIVE_SUB_HARNESSES.find((entry) => entry.id === args.harnessId);
 		if (!spec) return failure("Unknown built-in specialist");
 		const allowed = resolveToolLoadout(spec.tools);
 		const available = workspace.filter((tool) => allowed.includes(capabilities.get(tool.name) ?? ""));

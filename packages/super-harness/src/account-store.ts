@@ -9,6 +9,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { lock } from "proper-lockfile";
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
+import { codexUsage } from "./codex-usage.ts";
 
 export const CODEX = "openai-codex";
 export const label = Type.String({ pattern: "^[a-zA-Z0-9_-]{1,32}$" });
@@ -239,6 +240,23 @@ export class ProviderAccounts {
 
 	private usable(entry: Entry): entry is ValidEntry {
 		return this.valid(entry.credential);
+	}
+
+	// Unlike choose(), a quota snapshot includes paused and inactive logins and never changes routing.
+	async usage(inventory: readonly CredentialInfo[]) {
+		if (this.id !== CODEX) throw new Error("Codex accounts required");
+		const state = this.read();
+		const { entries } = await this.entries(state, inventory);
+		return Promise.all(
+			entries.map(async ({ name, credential }) => {
+				const account = { name, active: name === state.active, primary: name === state.primary?.name };
+				if (!this.valid(credential) || typeof credential.accountId !== "string")
+					return { ...account, quota: "invalid OAuth login. Review /accounts." };
+				if (credential.expires <= Date.now())
+					return { ...account, quota: "expired login. Reauthenticate in /accounts." };
+				return { ...account, quota: await codexUsage(credential.access, credential.accountId) };
+			}),
+		);
 	}
 
 	async summary(inventory?: readonly CredentialInfo[]) {

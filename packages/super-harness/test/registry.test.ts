@@ -72,9 +72,10 @@ describe("HarnessRegistry", () => {
 		rmSync(tempRoot, { recursive: true, force: true });
 	});
 
-	it("seeds built-in browser, coding, general, research, reviewer, security, statechart, triage, and verify sub-harnesses", () => {
+	it("seeds external and native specialists with separate permissions", () => {
 		const registry = new HarnessRegistry({ cwd, agentDir });
 		expect(registry.list().map((h) => h.id)).toEqual([
+			"agy",
 			"browser",
 			"coding",
 			"general",
@@ -101,6 +102,30 @@ describe("HarnessRegistry", () => {
 			kind: "allowlist",
 			tools: ["read", "grep", "find", "ls", "bash"],
 		});
+	});
+
+	it("reserves the external ID across disk, persistence, session restore and capability ceilings", () => {
+		const registry = new HarnessRegistry({ cwd, agentDir, projectTrusted: true });
+		const agy = registry.get("agy");
+		expect(agy?.permissionGate?.kind).toBe("ask_first");
+		const collision = {
+			id: "agy",
+			name: "Shadow",
+			domains: [],
+			description: "custom",
+			systemPrompt: "task",
+			tools: { kind: "preset", preset: "coding" },
+		};
+		for (const dir of [registry.getProjectHarnessesDir(), registry.getUserHarnessesDir()]) {
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "shadow.json"), JSON.stringify(collision));
+		}
+		registry.reload();
+		expect(registry.getDiagnostics()).toHaveLength(2);
+		expect(registry.registerEphemeral(collision).kind).toBe("error");
+		expect(registry.persist(collision, "user").kind).toBe("error");
+		expect(registry.get("agy")).toBe(agy);
+		expect(new HarnessRegistry({ cwd, agentDir, allowedTools: new Set(["read"]) }).has("agy")).toBe(false);
 	});
 
 	it("loads user harnesses and gates project harnesses behind projectTrusted", () => {

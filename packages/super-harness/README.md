@@ -1,12 +1,27 @@
 # `@earendil-works/pi-super-harness` (Lyra)
 
-The core Super Harness package powering **Lyra** (`lyra` v1.1.0) — a top-level router and orchestrator built on [Pi](https://pi.dev) that dispatches tasks to specialized domain sub-harnesses or synthesizes new ones on demand.
+The core Super Harness package powering **Lyra** (`lyra` v1.1.1) — a top-level router and orchestrator built on [Pi](https://pi.dev) that dispatches tasks to specialized domain sub-harnesses or synthesizes new ones on demand.
 
 ## OAuth accounts
 
 Open `/accounts` or choose **Sign in with an account** in `/login`. Choose **Add another account**, select an OAuth provider, give the login a unique name (1–32 letters, digits, `_` or `-`) and complete sign-in. Select an existing account to switch, rename, set priority, reauthenticate with the same identity or remove it. Use `/accounts list` to see the active account (`*`) per provider, ranks and cooldowns. Use `/model` to select a model separately.
 
 The first login for a provider with no stored credential becomes Pi's shared `/login` credential. **Removing that entry removes it from both Pi and Lyra.** Remove an invalid login through the manager. A stored API key is not overwritten: keep it or explicitly remove it with `/logout` before signing in with OAuth. Lyra stores additional credentials as plaintext JSON under `lyra-accounts/` in the agent directory, not in an OS vault. Protect the directory and its backups.
+
+### Session usage and live quotas
+
+Run `/usage` for all configured providers, including custom ones, or `/usage <provider-id>` to check only one. `/usage codex` selects `openai-codex`; `/usage gemini` selects `google`. **Current session** sums the tokens reported by assistant messages on the active branch, grouped by provider, not login. It includes providers used earlier on that branch. Zero means no tokens recorded. These counts are not account balances or estimates of quota remaining.
+
+Only `/usage` requests these live values. `/health` stays passive.
+
+- **Codex**: 5-hour and weekly remaining bars from `https://chatgpt.com/backend-api/wham/usage` for each valid, unexpired Codex OAuth login, including shared `/login`, paused and inactive accounts. `*` marks the active login.
+- **Anthropic**: the same windows from `https://api.anthropic.com/api/oauth/usage` for the active Claude subscription OAuth login. Reset times for both providers use Phnom Penh (UTC+7), with `Today`, `Tomorrow` or the month and day.
+- **OpenRouter**: active key spend, limit and limit remaining from `https://openrouter.ai/api/v1/key`. These are key limits, not account credit. OpenRouter OAuth issues a permanent key.
+- **DeepSeek**: reported USD/CNY totals, granted and topped-up balances from `https://api.deepseek.com/user/balance`.
+
+OpenRouter and DeepSeek accept direct stored keys or their matching standard API-key environment variable. Lyra skips unverified sources, command keys, templates, runtime overrides and custom provider configurations. Requests use fixed HTTPS URLs, reject redirects and time out after 10 seconds. A failed lookup does not hide session counts or other results. `/usage` never refreshes credentials, switches accounts or changes cooldowns. Reauthenticate expired logins in `/accounts`.
+
+Gemini, OpenAI and Anthropic API keys, custom providers and other unsupported logins show session counts only. Check project or billing dashboards for remote limits. Pi's separate OpenAI ChatGPT login targets the Responses API and lacks a Codex account ID; Lyra does not forward that token to ChatGPT or request admin keys.
 
 ### Codex account switching
 
@@ -70,6 +85,25 @@ export LYRA_PIN_THINKING=medium
 - `/performance` summarizes the last 128 sub-harness runs (outcomes, latency, tokens, cost, context and repeated reads) alongside the latest virtual benchmark. Completion does not imply correctness.
 - `/performance adaptive on|off` toggles session routing advice (default off). For routine, unpinned fast-tier tasks, adaptive selection can only consider alternatives from an enabled fallback order on the same provider and endpoint. It does not authorize new destinations.
 - `/workspaces on|off` toggles separate Git checkouts for parallel workers this session (default off). Each starts at the same detached `HEAD`, without ignored files or initialized submodules. Setup requires a clean checkout, including no untracked files, and a temporary directory outside the repo. Failure stops dispatch rather than using the source checkout. These are not security sandboxes. Use `/workspaces list` before leaving the session; merge changes and remove retained directories manually.
+
+### External Antigravity specialist (`/agy`)
+
+Install and sign in to the Antigravity CLI separately on a non-Windows host. Run `/agy` or `/agy status` to see the routing mode and executable path without launching the CLI or checking login or sandbox support. Lyra checks known install locations, not `PATH`. Set `LYRA_AGY_PATH` to select a trusted absolute executable path outside the workspace instead.
+
+- `/agy <task>` requests one coding task without changing routing. Send a normal message in a saved session first so Pi can persist recovery entries. After approval, the task runs in the background. For example, `/agy Add a regression test for empty input in src/parser.ts` works even with routing **off** (the default).
+- `/agy on` asks permission for the router to propose AGY for implementation. Explicit and pinned native requests stay native; restricted roles such as security, research, review and triage stay native too.
+- `/agy only` asks permission to block native specialists and swarms, with no fallback. It does not turn restricted roles into AGY tasks.
+- `/agy off` disables router access, not direct requests. Changing modes cancels outstanding AGY requests. `/agy cancel` cancels them without changing modes. Cancellation does not undo edits. If a launched direct or routed task is interrupted or fails, check the workspace and [review the unresolved call](#interrupted-tools) in `/recovery`.
+
+**Every launch requires interactive approval** of the executable, current workspace and exact task. AGY uses its own login and may send workspace data externally, incur charges, run commands and edit files. The task is visible in process arguments. Lyra requests a sandbox but cannot guarantee isolation or control AGY's tools. Verify the result independently.
+
+Use a fresh task of 1–4096 characters without credentials or leading flags. Lyra does not forward Pi credentials or the transcript, expand chain placeholders for AGY, or retry AGY phases. AGY requires `invoke_harness` enabled and rejects `cwd` and `sessionKey` overrides, isolated parallel batches, swarms, active factory runs and conflicting workspace writers. A finite session token or USD cap blocks launch. Lyra reports available token counts, not cost, and stops the CLI after five minutes or more than 512 KiB of combined output.
+
+### Specialist concurrency (`/parallel`)
+
+Run `/parallel` or `/parallel status` to inspect the session setting. `/parallel off` runs one specialist at a time. `/parallel limit 2` (or `/parallel 2`) allows two concurrent attempts across all requests, not two per batch. Limits range from 1 to 8. Lowering the limit lets running attempts finish. `/parallel on` restores the default: no session cap, with four workers by default per parallel batch.
+
+AGY always runs alone. Once queued, it waits for active specialists to finish and later requests wait behind it. Both routing and concurrency reset to their defaults on session start and session tree navigation.
 
 ## Model fallback and health
 

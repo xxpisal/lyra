@@ -712,7 +712,7 @@ return total;`,
 	});
 
 	it("renders the one-line status strip and shortcut footer", () => {
-		expect(LYRA_VERSION).toBe("1.1.0");
+		expect(LYRA_VERSION).toBe("1.1.1");
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,
@@ -757,15 +757,17 @@ return total;`,
 			}) as unknown as Parameters<typeof renderLyraIdleLogoLines>[0];
 		const fakeTheme = themeFor("truecolor");
 		const colored = renderLyraIdleLogoLines(fakeTheme, 80, `v${LYRA_VERSION} · Grok 4.7 medium`);
-		expect(colored[0]).toContain("\x1b[38;2;255;133;128m");
-		expect(colored[5]).toContain("\x1b[38;2;189;16;41m");
+		expect(colored[0]).toContain("\x1b[38;2;103;212;232m");
+		expect(colored[5]).toContain("\x1b[38;2;103;212;232m");
 		expect(renderLyraIdleLogoLines(themeFor("256color"), 80, "v")[0]).toContain("\x1b[38;5;");
 
 		const idle = colored.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
-		expect(idle).toHaveLength(8);
-		expect(idle[0]?.trim()).toBe("▓▓      ▒▒    ██ ▓▓▓▓██    ▓▓▓██");
+		expect(idle).toHaveLength(10);
+		expect(idle[7]?.trim()).toBe("Personal AI Engineering Agent");
+		expect(idle[8]?.trim()).toBe("Created by Pisal HENG");
+		expect(idle[0]?.trim()).toBe("██╗  ██╗   ██╗██████╗  █████╗");
 		expect(idle[0]?.startsWith(" ")).toBe(true);
-		expect(idle.filter((line) => /[▓▒█]/.test(line))).toHaveLength(6);
+		expect(idle[5]?.trim()).toBe("╚══════╝╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝");
 		expect(idle.at(-1)).toContain(`v${LYRA_VERSION} · Grok 4.7 medium`);
 
 		const compact = renderLyraIdleLogoLines(fakeTheme, 20, "compact").map((line) =>
@@ -781,6 +783,6 @@ return total;`,
 			cwd: "/tmp/demo-repo",
 		});
 		expect(header).toHaveLength(1);
-		expect(header[0]).not.toContain("▓▓▓▓██");
+		expect(header[0]).not.toContain("██╗");
 	});
 });

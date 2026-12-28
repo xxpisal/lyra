@@ -1,0 +1,157 @@
+import {
+	type AutocompleteItem,
+	type AutocompleteProvider,
+	type SelectItem,
+	truncateToWidth,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
+
+import { iconPrefix } from "./icons.ts";
+
+// Declaration order is the display order for bare /, not a ranking for typed searches.
+const commandGroups = {
+	Session: {
+		new: "Start a new session",
+		resume: "Resume a saved session",
+		session: "Show session details and statistics",
+		name: "Rename the current session",
+		tree: "Navigate session branches",
+		fork: "Branch from an earlier message",
+		clone: "Duplicate the current session",
+		compact: "Summarize earlier context",
+		undo: "Restore the last harness checkpoint",
+		quit: "Exit Lyra",
+	},
+	"Models & Providers": {
+		model: "Select a model",
+		thinking: "Set the reasoning level",
+		providers: "View providers and fallback order",
+		accounts: "Manage provider accounts",
+		fallback: "Configure session fallback models",
+		health: "Check provider health and limits",
+		usage: "View token usage and provider quotas",
+		budget: "View or set spending and token limits",
+		"scoped-models": "Choose models for quick switching",
+		login: "Sign in to a provider",
+		logout: "Remove provider credentials",
+	},
+	"Agents & Workflows": {
+		harnesses: "List available harnesses",
+		harness: "Pin a harness or restore auto-routing",
+		agy: "Manage the Antigravity specialist",
+		parallel: "Set specialist concurrency",
+		factory: "Run implementation, review and fixes",
+		swarm: "Investigate and triage across agents",
+		phased: "Scout, implement and verify a task",
+		prototype: "Build a quick prototype",
+		promote: "Save a temporary harness to disk",
+	},
+	Workspace: {
+		workspaces: "Manage parallel Git workspaces",
+		features: "Show the project feature map",
+		decisions: "View project decisions",
+		pstack: "Model and validate a statechart",
+		performance: "View performance and tune routing",
+	},
+	"Memory & Intelligence": {
+		memory: "Manage private project facts",
+		learn: "Save a project convention",
+		lessons: "Review recurring failures and fixes",
+		insights: "Summarize saved evaluations",
+		evaluate: "Run harness checks",
+		benchmark: "Review or run benchmarks",
+		improve: "Suggest or verify harness improvements",
+	},
+	"Security & Recovery": {
+		recovery: "Review interrupted tool calls",
+		trust: "Save the project trust decision",
+		"high-trust": "Run a task with verification and fixes",
+		audit: "Check for overlapping harness roles",
+	},
+	"Settings & Utilities": {
+		settings: "Open settings",
+		hotkeys: "Show keyboard shortcuts",
+		reload: "Reload extensions and configuration",
+		copy: "Copy the last agent reply",
+		export: "Export the session as HTML or JSONL",
+		import: "Import a JSONL session",
+		share: "Share the current session",
+		changelog: "View release notes",
+		bug: "Report a bug to the Pi developers",
+	},
+};
+
+type CommandRow = NonNullable<SelectItem["renderRow"]>;
+const commands = new Map<string, { group: string; rank: number; renderRow: CommandRow }>();
+for (const [group, actions] of Object.entries(commandGroups)) {
+	for (const [name, action] of Object.entries(actions)) {
+		commands.set(name, { group, rank: commands.size, renderRow: (context) => renderCommandRow(context, action) });
+	}
+}
+
+export function withLyraCommandMenu(current: AutocompleteProvider): AutocompleteProvider {
+	return {
+		triggerCharacters: current.triggerCharacters,
+		shouldTriggerFileCompletion: current.shouldTriggerFileCompletion?.bind(current),
+		applyCompletion: current.applyCompletion.bind(current),
+		async getSuggestions(lines, line, col, options) {
+			const result = await current.getSuggestions(lines, line, col, options);
+			// Arguments and forced path completions can also have a slash-prefixed replacement token.
+			if (
+				!result ||
+				options.force ||
+				!/^\/\S*$/.test(result.prefix) ||
+				lines[line].slice(0, col).trimStart() !== result.prefix
+			) {
+				return result;
+			}
+			return { ...result, maxVisible: 10, items: commandItems(result.items, result.prefix) };
+		},
+	};
+}
+
+function commandItems(items: AutocompleteItem[], prefix: string): SelectItem[] {
+	const grouped = prefix === "/";
+	const ordered = grouped ? items.toSorted((a, b) => commandRank(a) - commandRank(b)) : items;
+	return ordered.map((item) => {
+		const command = commands.get(item.value);
+		const group = command?.group ?? "Extensions";
+		return {
+			...item,
+			...(grouped && { group: iconPrefix(group) + group, groupDivider: true, categoryNavigation: true }),
+			renderRow: command?.renderRow ?? renderCommandRow,
+		};
+	});
+}
+
+function commandRank(item: AutocompleteItem): number {
+	// Stable sorting keeps unrecognized commands in provider order.
+	return commands.get(item.value)?.rank ?? commands.size;
+}
+
+function renderCommandRow(
+	{ label, description, isSelected, width, primaryColumnWidth, theme }: Parameters<CommandRow>[0],
+	action?: string,
+): string {
+	// CombinedAutocompleteProvider folds the argument hint into the description before rendering.
+	if (action) {
+		const hint = description?.match(/^(.+?) — |^(<[^>]+>|\[[^\]]+\])$/);
+		description = hint ? `${hint[1] ?? hint[2]} — ${action}` : action;
+	}
+	// The list measures bare names and includes a two-cell gap. Reserve the marker and slash separately.
+	const descriptionStart = primaryColumnWidth + 3;
+	const remaining = width - descriptionStart;
+	const shownDescription = remaining >= 12 ? description : undefined;
+	const name = truncateToWidth(
+		`${isSelected ? "›" : " "} /${label}`,
+		shownDescription ? descriptionStart - 2 : width,
+		"…",
+	);
+	const heading = isSelected ? theme.selectedText(name) : name;
+	if (!shownDescription) return heading;
+	return (
+		heading +
+		" ".repeat(descriptionStart - visibleWidth(name)) +
+		theme.description(truncateToWidth(shownDescription, remaining, "…"))
+	);
+}

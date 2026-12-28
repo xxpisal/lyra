@@ -16,6 +16,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { ToolActivityEvent } from "./activity.ts";
+import { AGY_MISSING, AGY_NOTICE, checkAgyTask, findAgy, runAgy } from "./agy.ts";
 import { appendAuditEntry } from "./audit.ts";
 import { unfinishedWorkDisclosure } from "./behavior-spec.ts";
 import { isFastFallbackDisabled } from "./factory.ts";
@@ -34,10 +35,12 @@ import {
 } from "./handoff.ts";
 import { citedSources, describeHandoffSources, type HandoffSources, observeHandoffRead } from "./handoff-sources.ts";
 import type { Performance } from "./performance.ts";
+import { AGY_SUB_HARNESS } from "./presets.ts";
 import { reuseReadContext } from "./read-context.ts";
 import type { HarnessRegistry } from "./registry.ts";
 import { type RequestRouting, routeRequests, unsafeFailure } from "./routing.ts";
 import { resolveToolLoadout } from "./schema.ts";
+import { ONLY_MESSAGE, SpecialistSession } from "./specialists.ts";
 import type {
 	ContextPolicySpec,
 	HarnessModelTier,
@@ -178,6 +181,12 @@ export interface RunSubHarnessOptions {
 	sessionKey?: string;
 	/** Pool holding warm resumable sub-harness sessions. */
 	sessionPool?: SubHarnessSessionPool;
+	/** Trusted host authorization. Never populated from model arguments. */
+	agy?: {
+		origin: "direct" | "router";
+		check: () => string | undefined;
+		confirm: (title: string, message: string, signal: AbortSignal) => Promise<boolean>;
+	};
 	/** Interactive confirmation callback used by `ask_first` permission gates. */
 	confirm?: (title: string, message: string) => Promise<boolean>;
 	/** Abort signal propagated from the parent session / user Ctrl+C. */
@@ -186,6 +195,11 @@ export interface RunSubHarnessOptions {
 	onEvent?: (event: SubHarnessEvent) => void;
 	/** In-process tool activity with raw arguments and results. */
 	onActivity?: (event: ToolActivityEvent) => void;
+}
+
+interface InvocationOptions extends RunSubHarnessOptions {
+	signal: AbortSignal;
+	agySignal: AbortSignal;
 }
 
 function resolveTierModelId(
@@ -384,6 +398,7 @@ export async function runSubHarness(
 	task: string,
 	options: RunSubHarnessOptions = {},
 ): Promise<SubHarnessRunResult> {
+	if (spec.id === "agy") return stopped({ harnessId: spec.id, task }, options, "Use the session runner for AGY.");
 	return withParentBudget(options, (child) => runRequest(spec, task, child));
 }
 
@@ -750,6 +765,7 @@ async function runRequest(
 
 	options.onEvent?.({
 		kind: "start",
+		...(activityRunId && { activityRunId }),
 		harnessId: spec.id,
 		task,
 		...(options.phase ? { phase: options.phase } : {}),
@@ -891,19 +907,35 @@ async function runRequest(
 		const sources = citedSources(capture.sources, result.handoffNote);
 		if (sources.size) handoff.completed = { cwd: capture.cwd, sources };
 	}
+	options.onEvent?.({ kind: "done", result, ...(activityRunId && { activityRunId }) });
+	return result;
+}
+
+function stopped(task: SubHarnessTask, options: RunSubHarnessOptions, error?: string): SubHarnessRunResult {
+	const base = {
+		harnessId: task.harnessId,
+		phase: task.phase,
+		task: task.harnessId === "agy" ? "[external task]" : task.task,
+		turns: 0,
+		usage: createEmptyUsage(),
+		partialOutput: "",
+		handoffNote: "",
+	};
+	const result: SubHarnessRunResult = error ? { ...base, kind: "failed", error } : { ...base, kind: "aborted" };
 	options.onEvent?.({ kind: "done", result });
 	return result;
 }
 
-/**
- * Orchestrates single, parallel, and phased-handoff chain sub-harness invocations backed by a HarnessRegistry.
- */
+/** Orchestrates single, parallel and phased-handoff invocations backed by a HarnessRegistry. */
 export class SubHarnessRunner {
 	private readonly registry: HarnessRegistry;
 	private readonly sessionPool = new SubHarnessSessionPool();
 
-	constructor(registry: HarnessRegistry) {
+	private readonly specialists: SpecialistSession;
+
+	constructor(registry: HarnessRegistry, specialists = new SpecialistSession()) {
 		this.registry = registry;
+		this.specialists = specialists;
 	}
 
 	/** Dispose all warm resumable sub-harness sessions held by this runner. */
@@ -913,7 +945,12 @@ export class SubHarnessRunner {
 
 	/** Execute an InvokeHarnessRequest (single, parallel, or phased chain). */
 	async execute(request: InvokeHarnessRequest, options: RunSubHarnessOptions = {}): Promise<InvokeHarnessOutcome> {
-		return withParentBudget(options, async (options): Promise<InvokeHarnessOutcome> => {
+		const signals = [this.specialists.signal];
+		if (options.signal) signals.push(options.signal);
+		// Capture the cancellation scope before workers start, including AGY tasks not yet queued.
+		const agySignal = this.specialists.agySignal;
+		return withParentBudget(options, async (child): Promise<InvokeHarnessOutcome> => {
+			const options = { ...child, signal: AbortSignal.any(signals), agySignal };
 			switch (request.kind) {
 				case "single": {
 					const res = await this.runTask(request.task, options);
@@ -927,7 +964,7 @@ export class SubHarnessRunner {
 		});
 	}
 
-	private async runTask(task: SubHarnessTask, options: RunSubHarnessOptions): Promise<SubHarnessRunResult> {
+	private async runTask(task: SubHarnessTask, options: InvocationOptions): Promise<SubHarnessRunResult> {
 		const started = Date.now();
 		const result = await this.executeTask(task, options);
 		options.performance?.record(result, Date.now() - started);
@@ -935,47 +972,106 @@ export class SubHarnessRunner {
 	}
 
 	private async executeTask(
-		task: SubHarnessTask,
-		options: RunSubHarnessOptions,
+		request: SubHarnessTask,
+		options: InvocationOptions,
 		handoff?: PhaseHandoff,
 		recovery: Recovery = {},
 	): Promise<SubHarnessRunResult> {
-		const spec = this.registry.get(task.harnessId);
-		if (!spec) {
-			recovery.blocked = true;
-			const failed: SubHarnessRunResult = {
-				kind: "failed",
-				harnessId: task.harnessId,
-				...(task.phase ? { phase: task.phase } : {}),
-				task: task.task,
-				error: `Unknown sub-harness "${task.harnessId}". Call list_harnesses to see available harnesses or create_harness to define one.`,
-				partialOutput: "",
-				handoffNote: "",
-				turns: 0,
-				usage: createEmptyUsage(),
+		// Keep the admitted harness and approved text fixed across queue and confirmation waits.
+		const task = { ...request };
+		const signal = task.harnessId === "agy" ? AbortSignal.any([options.signal, options.agySignal]) : options.signal;
+		const release = await this.specialists.acquire(task.harnessId, signal);
+		try {
+			const reject = (error?: string) => {
+				recovery.blocked = true;
+				return stopped(task, options, error);
 			};
-			options.onEvent?.({ kind: "done", result: failed });
-			return failed;
+			if (signal.aborted) return reject();
+			const spec = this.registry.get(task.harnessId);
+			if (task.harnessId === "agy") {
+				recovery.blocked = true;
+				if (spec !== AGY_SUB_HARNESS) return reject("External AGY is unavailable in this registry.");
+				return await this.executeAgy(task, options, signal);
+			}
+			if (this.specialists.mode === "only") return reject(ONLY_MESSAGE);
+			if (!spec)
+				return reject(
+					`Unknown sub-harness "${task.harnessId}". Call list_harnesses to see available harnesses or create_harness to define one.`,
+				);
+			return await runRequest(
+				spec,
+				task.task,
+				{
+					...options,
+					cwd: task.cwd ?? options.cwd,
+					phase: task.phase ?? options.phase,
+					sessionKey: task.sessionKey ?? options.sessionKey,
+					sessionPool: options.sessionPool ?? this.sessionPool,
+				},
+				handoff,
+				recovery,
+			);
+		} finally {
+			release?.();
 		}
-		return runRequest(
-			spec,
-			task.task,
-			{
-				...options,
-				cwd: task.cwd ?? options.cwd,
-				phase: task.phase ?? options.phase,
-				sessionKey: task.sessionKey ?? options.sessionKey,
-				sessionPool: options.sessionPool ?? this.sessionPool,
-			},
-			handoff,
-			recovery,
-		);
+	}
+
+	private async executeAgy(
+		task: SubHarnessTask,
+		options: RunSubHarnessOptions,
+		signal: AbortSignal,
+	): Promise<SubHarnessRunResult> {
+		const { agy, cwd } = options;
+		const reject = (error?: string) => stopped(task, options, error);
+		if (!agy || !cwd) return reject("AGY requires explicit authorization via /agy and invoke_harness.");
+		if (task.cwd !== undefined || task.sessionKey !== undefined || options.sessionKey !== undefined) {
+			return reject("AGY only accepts a fresh task in the current workspace. Omit cwd and sessionKey.");
+		}
+		const check = () => {
+			if (agy.origin === "router" && this.specialists.mode === "off")
+				return "AGY routing is off. Only the user can enable /agy on or /agy only.";
+			const budget = options.routing?.remaining();
+			if ((budget?.maxCostUsd ?? Infinity) !== Infinity || (budget?.maxTotalTokens ?? Infinity) !== Infinity) {
+				return "AGY cannot enforce a finite session token or USD budget. No task sent.";
+			}
+			return agy.check();
+		};
+		const blocked = check() ?? checkAgyTask(task.task);
+		if (blocked) return reject(blocked);
+		const executable = findAgy(cwd);
+		if (!executable) return reject(AGY_MISSING);
+		try {
+			const approved = await agy.confirm(
+				"Run this external AGY task?",
+				`${AGY_NOTICE}\nExecutable: ${executable}\nWorkspace: ${cwd}\nExact task:\n${task.task}`,
+				signal,
+			);
+			if (signal.aborted) return reject();
+			if (!approved) return reject("AGY permission denied. Stop; do not retry or substitute another specialist.");
+			const reason = check();
+			if (reason || findAgy(cwd) !== executable) return reject(reason ?? AGY_MISSING);
+			const usage = createEmptyUsage();
+			const base = { harnessId: "agy", task: task.task, phase: task.phase };
+			const activityRunId = options.onActivity ? randomUUID() : undefined;
+			options.onEvent?.({ kind: "start", ...base, ...(activityRunId && { activityRunId }) });
+			const reply = await runAgy(executable, cwd, task.task, signal, usage);
+			const details = { ...base, model: "external/agy", usage, turns: reply.turns ?? 0 };
+			const result: SubHarnessRunResult = signal.aborted
+				? { ...details, kind: "aborted", partialOutput: "", handoffNote: "" }
+				: reply.kind === "failed"
+					? { ...details, kind: "failed", partialOutput: "", handoffNote: "", error: reply.error }
+					: { ...details, kind: "completed", output: reply.output, handoffNote: extractHandoffNote(reply.output) };
+			options.onEvent?.({ kind: "done", result, ...(activityRunId && { activityRunId }) });
+			return result;
+		} catch {
+			return reject(signal.aborted ? undefined : "AGY execution failed. Check the workspace before trying again.");
+		}
 	}
 
 	private async runParallel(
 		tasks: SubHarnessTask[],
 		concurrency: number,
-		options: RunSubHarnessOptions,
+		options: InvocationOptions,
 	): Promise<InvokeHarnessOutcome> {
 		const limit = Math.max(1, Math.min(concurrency, tasks.length || 1));
 		const results = new Array<SubHarnessRunResult>(tasks.length);
@@ -999,7 +1095,7 @@ export class SubHarnessRunner {
 		return { mode: "parallel", results, usage: totalUsage };
 	}
 
-	private async runChain(steps: SubHarnessTask[], options: RunSubHarnessOptions): Promise<InvokeHarnessOutcome> {
+	private async runChain(steps: SubHarnessTask[], options: InvocationOptions): Promise<InvokeHarnessOutcome> {
 		const results: SubHarnessRunResult[] = [];
 		const handoffHistory: Array<{ index: number; phase?: string; harnessId: string; handoffNote: string }> = [];
 		const totalUsage = createEmptyUsage();
@@ -1010,12 +1106,11 @@ export class SubHarnessRunner {
 		for (let i = 0; i < steps.length; i++) {
 			const step = steps[i];
 			const allNotes = formatPhaseHandoffHistory(handoffHistory);
-			const { task, includesPreviousNote } = resolvePhaseTask(
-				step.task,
-				previousHandoff,
-				previousFullOutput,
-				allNotes,
-			);
+			// Never implicitly export earlier phase notes or expand placeholders into an external task.
+			const { task, includesPreviousNote } =
+				step.harnessId === "agy"
+					? { task: step.task, includesPreviousNote: false }
+					: resolvePhaseTask(step.task, previousHandoff, previousFullOutput, allNotes);
 			const handoff: PhaseHandoff = { previous: includesPreviousNote ? previousSources : undefined };
 
 			const phaseStarted = Date.now();

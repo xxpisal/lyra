@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-29
+
+### Added
+
+- Type `/` in the native editor to browse commands by category. Use the arrow keys to switch categories, type to search across them, or press Tab to insert a command. Nested menus support filtering and Escape to go back.
+- The Lyra CLI bundles five themes: Catppuccin Mocha, GitHub Dark, Min Dark, Monokai and Tokyo Night. The idle logo follows the selected Lyra theme.
+- Menus and tool activity use Nerd Font icons automatically in direct WezTerm and Ghostty sessions. Other terminals, tmux and screen default to Unicode. Set `LYRA_ICONS=nerd`, `unicode` or `off` to override.
+
+- `/usage [provider]` shows active-branch token totals for all configured providers, including custom ones. On demand it checks Codex accounts and Claude subscription windows, OpenRouter key spending and limits, and DeepSeek balances. `/health` remains passive.
+- `/agy <task>` requests a one-off Antigravity CLI task. Router access is off by default; `/agy on` and `/agy only` opt in for the session. Every launch requires interactive approval. `/agy cancel` stops outstanding requests.
+- `/parallel off`, `/parallel limit <1-8>` and `/parallel on` control specialist concurrency across the session. AGY always runs exclusively.
+
+### Changed
+
+- The streaming status line shows the current action before its animation, with elapsed time, token count and the stop hint on the right. Waiting and running specialists animate independently. Set `LYRA_REDUCED_MOTION=1` to reduce motion.
+- MCP alerts group servers that need sign-in and list configuration and connection failures separately.
+
 ## [1.1.0] - 2026-12-28
 
 ### Added

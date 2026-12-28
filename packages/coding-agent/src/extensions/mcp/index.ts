@@ -710,11 +710,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		 * that connected later.
 		 */
 		const reportProblems = (ctx: ExtensionContext, only?: readonly McpServer[]) => {
-			const lines = only ? [] : configErrors.map((error) => `config: ${error}`);
+			const signIn: string[] = [];
+			const lines = only ? [] : configErrors.map((error) => `Config: ${error}`);
 			for (const server of only ?? servers) {
 				const state = server.connection?.state;
-				if (state === "needs-auth" || state === "failed")
-					lines.push(`${server.entry.name}: ${describeState(server)}`);
+				if (state === "needs-auth" && isEnabled(server)) signIn.push(server.entry.name);
+				else if (state === "failed") lines.push(`${server.entry.name}: ${describeState(server)}`);
 				const demoted = (server.connection?.tools ?? []).filter((tool) => isDemoted(server.entry, tool));
 				if (demoted.length > 0) {
 					lines.push(
@@ -722,11 +723,11 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					);
 				}
 			}
-			if (lines.length === 0) return;
-			ctx.ui.notify(
-				`MCP servers need attention:\n${lines.map((line) => `  ${line}`).join("\n")}\nRun /mcp to fix.`,
-				"warning",
-			);
+			const items = signIn.length
+				? [...signIn, signIn.length === 1 ? "MCP Server" : "MCP Servers", "Sign-in required"]
+				: [];
+			items.push(...lines.map((line) => `MCP · ${line}`));
+			if (items.length) ctx.ui.notify(`ALERT\n  • ${items.join("\n  • ")}`, "warning");
 		};
 
 		/**

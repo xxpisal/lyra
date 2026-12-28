@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { main } from "@earendil-works/pi-coding-agent";
+import { withLyraCommandMenu } from "./command-menu.ts";
 import { createSuperHarnessExtension } from "./extension.ts";
 import { isVerifyGateDisabled, rewriteFactoryCliArgs } from "./factory.ts";
 import { parseFactoryIssueArgs, runFactoryIssuePr } from "./factory-pr.ts";
@@ -92,11 +94,17 @@ const cliArgs = hasExplicitToolFlag
 	? rawArgs
 	: ["--no-builtin-tools", "--tools", "+read,+grep,+find,+ls,+edit,+write", ...rawArgs];
 
-await main(cliArgs, {
+const themes = fileURLToPath(new URL("./themes/", import.meta.url));
+await main(cliArgs.includes("--no-themes") ? cliArgs : ["--theme", themes, ...cliArgs], {
 	extensionFactories: [
 		{
 			name: "lyra",
-			factory: createSuperHarnessExtension(),
+			factory(pi) {
+				pi.on("session_start", (_event, ctx) => {
+					if (ctx.mode === "tui") ctx.ui.addAutocompleteProvider(withLyraCommandMenu);
+				});
+				return createSuperHarnessExtension({ commandMenus: true })(pi);
+			},
 		},
 	],
 });

@@ -1,5 +1,5 @@
 // Branch-local recovery for potentially side-effecting Pi tool calls. Never replay a call.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { BUILTIN_READONLY_TOOLS } from "./schema.ts";
 
@@ -18,6 +18,7 @@ const knownTools = new Set([
 	"bash",
 	"powershell",
 	"invoke_harness",
+	"agy",
 	"run_swarm",
 	"create_harness",
 	"delete_harness",
@@ -31,11 +32,13 @@ type Outcome = "completed" | "failed" | "skipped" | "acknowledged";
 type RecordEntry = { id: string; state: "started"; tool: string } | { id: string; state: Outcome };
 
 /** Register after permission checks so rejected requests are not journaled as attempts. */
-export function registerRecovery(pi: ExtensionAPI): void {
+export function registerRecovery(pi: ExtensionAPI) {
 	const pending = new Map<string, { tool: string; started: number }>();
 	const recent = new Map<string, { tool: string; state: Outcome }>();
 	// Only calls admitted in this run can finish. A rejected duplicate also emits an execution end.
 	const running = new Map<string, number>();
+	const uncertain = new Set<string>();
+	let directId: string | undefined;
 
 	function apply(record: RecordEntry, started: number): void {
 		const { id, state } = record;
@@ -65,6 +68,8 @@ export function registerRecovery(pi: ExtensionAPI): void {
 	function restore(ctx: ExtensionContext): void {
 		pending.clear();
 		recent.clear();
+		uncertain.clear();
+		directId = undefined;
 		running.clear();
 		for (const entry of ctx.sessionManager.getBranch()) {
 			if (entry.type !== "custom" || entry.customType !== entryType) continue;
@@ -120,14 +125,16 @@ export function registerRecovery(pi: ExtensionAPI): void {
 		running.delete(id);
 		// An abort or failed journal write leaves the durable start unresolved. Warn once per batch.
 		const state = skipped ? "skipped" : event.isError ? "failed" : "completed";
-		if (ctx.signal?.aborted || !record({ id, state })) {
+		if (uncertain.delete(id) || ctx.signal?.aborted || !record({ id, state })) {
 			if (pending.size === running.size + 1) ctx.ui.notify(warning, "warning");
 		}
 	});
 
 	pi.on("agent_end", (_, ctx) => {
-		if (!running.size) return;
-		running.clear();
+		// A background slash command outlives unrelated agent turns.
+		if (running.size === (directId ? 1 : 0)) return;
+		for (const id of running.keys()) if (id !== directId) running.delete(id);
+		uncertain.clear();
 		ctx.ui.notify(warning, "warning");
 	});
 
@@ -167,6 +174,31 @@ export function registerRecovery(pi: ExtensionAPI): void {
 			ctx.ui.notify(lines.join("\n"), unresolved ? "warning" : "info");
 		},
 	});
+
+	// Slash commands do not emit tool_call or tool_execution_end. Journal direct AGY explicitly.
+	function beginDirectAgy(ctx: ExtensionContext) {
+		if (pending.size > running.size) throw new Error(warning);
+		const id = callKey(randomUUID());
+		if (pending.size >= limit || !record({ id, tool: "agy", state: "started" })) {
+			throw new Error("Cannot journal AGY. Check /recovery and session storage.");
+		}
+		running.set(id, 0);
+		directId = id;
+		return (state: "completed" | "failed" | "aborted") => {
+			if (!running.delete(id)) return;
+			directId = undefined;
+			if (state !== "completed" || !record({ id, state })) ctx.ui.notify(warning, "warning");
+		};
+	}
+
+	return {
+		beginDirectAgy,
+		// A successful parent tool can still contain an interrupted external writer.
+		requireReview(toolCallId: string) {
+			const id = callKey(toolCallId);
+			if (running.has(id)) uncertain.add(id);
+		},
+	};
 }
 
 // Provider identifiers and custom tool names may contain arbitrary text. Keep only opaque keys and fixed labels.

@@ -12,7 +12,7 @@ interface Row {
 	id: string;
 	harnessId: string;
 	tool: string;
-	label: string;
+	name: string;
 	path: string | null;
 	started: number;
 	end?: { elapsed: number; isError: boolean; diff: string[] };
@@ -22,8 +22,23 @@ const MAX_ROWS = 20;
 const COLLAPSED_ROWS = 3;
 const FILE_TOOLS = new Set(["read", "edit", "write", "ls", "grep", "find"]);
 
+// Classify only the leading command, never arbitrary words in arguments or shell output.
+export function activityName(tool: string, args: unknown): string {
+	if (/^(?:mcp(?:__|_|$)|(?:list|read)_mcp_)/.test(tool)) return "MCP";
+	if (/^(?:browser|playwright)(?:_|$)/.test(tool)) return "Browser";
+	if (tool === "run_swarm") return "Swarm";
+	if (tool === "check_statechart") return "Analyze";
+	if (tool !== "bash" || !args || typeof args !== "object" || !("command" in args) || typeof args.command !== "string")
+		return tool;
+	const command = args.command.trimStart();
+	if (/^(?:npm[ \t]+(?:run[ \t]+)?test|node[ \t]+--test|cargo[ \t]+test)(?:\s|$)/.test(command)) return "Test";
+	if (/^(?:npm[ \t]+run[ \t]+build|cargo[ \t]+build)(?:\s|$)/.test(command)) return "Build";
+	if (/^(?:npm[ \t]+run[ \t]+bench(?:mark)?|cargo[ \t]+bench)(?:\s|$)/.test(command)) return "Benchmark";
+	return tool;
+}
+
 export class ToolActivity {
-	private readonly rows: Row[] = [];
+	protected readonly rows: Row[] = [];
 
 	record(event: ToolActivityEvent): void {
 		const { id, harnessId, tool } = event;
@@ -32,8 +47,8 @@ export class ToolActivity {
 		if (event.kind === "start") {
 			if (row) return;
 			if (this.rows.length === MAX_ROWS) this.rows.shift();
-			const label = `${safeText(harnessId, 32)} › ${safeText(tool, 32)}`;
-			this.rows.push({ id, harnessId, tool, label, path: safePath(tool, event.args), started: Date.now() });
+			const name = activityName(tool, event.args);
+			this.rows.push({ id, harnessId, tool, name, path: safePath(tool, event.args), started: Date.now() });
 		} else if (row && !row.end) {
 			row.end = {
 				elapsed: Date.now() - row.started,
@@ -73,14 +88,15 @@ export class ToolActivity {
 			const duration = elapsed < 1000 ? `${elapsed}ms` : `${(elapsed / 1000).toFixed(1)}s`;
 			const path = row.path ? ` ${theme.fg("muted", row.path)}` : "";
 			const timing = finished && !end ? "" : ` ${theme.fg("dim", duration)}`;
-			lines.push(`  ${theme.fg("toolTitle", row.label)}${path}  ${status}${timing}`);
-			if (expanded && end) {
-				for (const line of end.diff) {
-					lines.push(`    ${theme.fg(line.startsWith("+") ? "toolDiffAdded" : "toolDiffRemoved", line)}`);
-				}
-			}
+			const label = `${safeText(row.harnessId, 32)} › ${safeText(row.name, 32)}`;
+			lines.push(`  ${theme.fg("toolTitle", label)}${path}  ${status}${timing}`);
+			if (expanded && end) lines.push(...this.diffLines(theme, end.diff));
 		}
 		return lines.join("\n");
+	}
+
+	protected diffLines(theme: Theme, diff: string[]): string[] {
+		return diff.map((line) => `    ${theme.fg(line.startsWith("+") ? "toolDiffAdded" : "toolDiffRemoved", line)}`);
 	}
 }
 

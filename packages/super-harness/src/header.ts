@@ -4,7 +4,7 @@ import { parseColor, styleText, truncateToWidth, visibleWidth } from "@earendil-
 import { formatFactoryMonthReadout } from "./ledger.ts";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.1.0";
+export const LYRA_VERSION = "1.1.1";
 
 export interface LyraHeaderState {
 	harnessCount: number;
@@ -39,15 +39,15 @@ export interface LyraFooterState {
 
 // Each row shares the same left edge so the stepped strokes stay aligned.
 const LYRA_WORDMARK = [
-	"▓▓      ▒▒    ██ ▓▓▓▓██    ▓▓▓██",
-	"▒▒       ▒▒  ▓█   ▓▓  ██  ▒▓  ▓██",
-	"▒▒        ▒▓▓▓    ▒▓  ▓█ ▒▓     ██",
-	"▒▒         ▒▒     ▒▒▓▓▓  ▒▒▓▓▓▓▓▓█",
-	"██    ▓█   ▒▒     ▒▒  ▓▓ ██    ▓▓",
-	" ███▓▓▓    ██    ██    ▓▓ ██   ▒▒",
+	"██╗  ██╗   ██╗██████╗  █████╗",
+	"██║  ╚██╗ ██╔╝██╔══██╗██╔══██╗",
+	"██║   ╚████╔╝ ██████╔╝███████║",
+	"██║    ╚██╔╝  ██╔══██╗██╔══██║",
+	"███████╗██║   ██║  ██║██║  ██║",
+	"╚══════╝╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝",
 ];
 const COMPACT_WORDMARK = ["█  ▀▄ ▄▀ █▀▀▄ ▄▀█", "█   ▀█▀  █▀▀  █▀█", "▀▀▀  █   ▀ ▀  ▀ ▀"];
-const RED_GRADIENT = ["#ff8580", "#ff6059", "#ff4039", "#f22a30", "#db182b", "#bd1029"].map(parseColor);
+const SIGNATURE_CYAN = parseColor("#67d4e8");
 
 function formatCwd(cwd: string): string {
 	const home = homedir();
@@ -74,11 +74,23 @@ export function renderLyraIdleLogoLines(
 		(lines) => width <= 0 || lines.every((line) => visibleWidth(line) <= width),
 	) ?? ["LYRA"];
 	const padding = " ".repeat(Math.max(0, Math.floor((width - Math.max(...art.map(visibleWidth))) / 2)));
-	const rows = art.map((line, i) => {
-		const index = art.length === 1 ? 2 : Math.round((i * (RED_GRADIENT.length - 1)) / (art.length - 1));
-		return padding + styleText(line, { fg: RED_GRADIENT[index] }, theme.getColorMode());
-	});
+	const themed = theme.name?.startsWith("lyra-");
+	const rows = art.map(
+		(line) =>
+			padding + (themed ? theme.fg("accent", line) : styleText(line, { fg: SIGNATURE_CYAN }, theme.getColorMode())),
+	);
 	if (art.length > 1) rows.push("");
+	if (art === LYRA_WORDMARK) {
+		rows.push(centerLine(theme.fg("muted", "Personal AI Engineering Agent"), width));
+		rows.push(
+			centerLine(
+				themed
+					? theme.fg("text", "Created by Pisal HENG")
+					: styleText("Created by Pisal HENG", { fg: parseColor("#ffffff") }, theme.getColorMode()),
+				width,
+			),
+		);
+	}
 	rows.push(centerLine(theme.fg("dim", subtitle), width));
 	if (updateNotice) rows.push(centerLine(theme.fg("dim", updateNotice), width));
 	return width > 0 ? rows.map((line) => truncateToWidth(line, width)) : rows;

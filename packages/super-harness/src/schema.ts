@@ -199,6 +199,7 @@ export function validateSubHarnessDefinition(
 	const def = input as SubHarnessDefinition;
 	const errors: string[] = [];
 
+	if (def.id === "agy") errors.push("id: agy is reserved for the external Antigravity CLI.");
 	if (!HARNESS_ID_PATTERN.test(def.id)) {
 		errors.push(`id: must match ${HARNESS_ID_PATTERN.source} (lowercase letters, digits, hyphens)`);
 	}

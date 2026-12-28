@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Autocomplete providers can set a per-list row limit. Select lists support custom rows, category navigation and nonselectable group headings.
+
 ### Changed
 
 - Markdown h1 uses the primary heading color and h2+ can use `headingSub`. Horizontal rules render as short dividers.

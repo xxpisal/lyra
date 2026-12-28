@@ -196,14 +196,14 @@ export interface SubHarnessUsage {
 
 /** Streaming lifecycle events emitted while a sub-harness executes. */
 export type SubHarnessEvent =
-	| { kind: "start"; harnessId: string; task: string; phase?: string }
+	| { kind: "start"; harnessId: string; task: string; phase?: string; activityRunId?: string }
 	| { kind: "text_delta"; harnessId: string; delta: string }
 	| { kind: "tool_start"; harnessId: string; toolName: string; args: Record<string, unknown> }
 	| { kind: "tool_blocked"; harnessId: string; toolName: string; reason: string }
 	| { kind: "tool_injection_flagged"; harnessId: string; toolName: string; mode: InputFirewallMode; matches: string[] }
 	| { kind: "tool_end"; harnessId: string; toolName: string; isError: boolean }
 	| { kind: "turn_end"; harnessId: string; turn: number }
-	| { kind: "done"; result: SubHarnessRunResult };
+	| { kind: "done"; result: SubHarnessRunResult; activityRunId?: string };
 
 /** Outcome of running a single sub-harness. */
 export type SubHarnessRunResult =

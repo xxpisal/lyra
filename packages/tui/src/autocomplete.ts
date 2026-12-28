@@ -282,6 +282,8 @@ export interface SlashCommand {
 }
 
 export interface AutocompleteSuggestions {
+	/** Override the editor row limit for this suggestion list only. */
+	maxVisible?: number;
 	items: AutocompleteItem[];
 	prefix: string; // What we're matching against (e.g., "/" or "src/")
 }

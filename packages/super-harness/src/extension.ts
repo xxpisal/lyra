@@ -10,7 +10,7 @@ import type {
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { registerAccounts } from "./accounts.ts";
-import { ToolActivity } from "./activity.ts";
+import { activityName, type ToolActivity } from "./activity.ts";
 import { appendAuditEntry } from "./audit.ts";
 import { formatBehaviorSpecForPrompt } from "./behavior-spec.ts";
 import { registerBenchmark } from "./benchmark/command.ts";
@@ -42,6 +42,7 @@ import {
 import { formatFeatureMapForPrompt, loadFeatureMap } from "./feature-map.ts";
 import { evaluatePermissionGate, evaluateQualityGate } from "./guardrails.ts";
 import { LYRA_VERSION, renderLyraFooterLines, renderLyraHeaderLines, renderLyraIdleLogoLines } from "./header.ts";
+import { InvocationDisplay, invocationSummary, invocationTitle } from "./invocation-display.ts";
 import {
 	appendFactoryLedger,
 	monthlyFactoryCapMessage,
@@ -53,16 +54,26 @@ import {
 	writeSavedMonthlyBudgetUsd,
 } from "./ledger.ts";
 import { registerMemory } from "./memory.ts";
+import { safeLabel, workingFrames } from "./motion.ts";
 import { loadOAuthProvidersFile, registerGenericOAuthProviders } from "./oauth-provider.ts";
 import { registerPerformance } from "./performance.ts";
-import { BUILTIN_SUB_HARNESSES, CODING_SUB_HARNESS } from "./presets.ts";
+import { AGY_SUB_HARNESS, CODING_SUB_HARNESS, NATIVE_SUB_HARNESSES } from "./presets.ts";
 import { registerRecovery } from "./recovery.ts";
 import { formatCatalogForPrompt, HarnessRegistry, type HarnessRegistryOptions } from "./registry.ts";
-import { addUsage, createEmptyUsage, formatContextProfile, SubHarnessRunner } from "./runner.ts";
+import {
+	addUsage,
+	createEmptyUsage,
+	formatContextProfile,
+	type RunSubHarnessOptions,
+	SubHarnessRunner,
+} from "./runner.ts";
 import { formatToolLoadout } from "./schema.ts";
 import { redactSecrets } from "./secrets.ts";
 import { registerSessionRouting } from "./session-routing.ts";
+import { registerSpecialistCommands, specialistGuidance } from "./specialist-commands.ts";
+import { ONLY_MESSAGE, SpecialistSession } from "./specialists.ts";
 import { formatStatechartReport, validateStatechart } from "./statechart.ts";
+import { withSubcommandMenus } from "./subcommand-view.ts";
 import { auditHarnesses, formatHarnessAudit, runSwarm, type SwarmRunOutcome } from "./swarm.ts";
 import type {
 	ContextPolicySpec,
@@ -101,6 +112,8 @@ export const SUPER_HARNESS_SPEC_ENTRY = "super-harness:spec";
 export const SUPER_HARNESS_DELETED_ENTRY = "super-harness:deleted";
 
 export interface SuperHarnessExtensionOptions extends HarnessRegistryOptions {
+	/** Enable Lyra's interactive menus for bare multi-action commands. */
+	commandMenus?: boolean;
 	/** Optional pre-configured registry (takes precedence over registry options). */
 	registry?: HarnessRegistry;
 	/** Optional shared ModelRuntime passed into sub-harness sessions. */
@@ -425,7 +438,7 @@ function buildLyraSystemPrompt(
 	const lines = [
 		`You are **Lyra** (v${LYRA_VERSION}), a personal Super Harness AI assistant developed by **Pisal HENG**, built on top of **Pi** (by Mario Zechner / Earendil Works, https://pi.dev).`,
 		"You act as the top-level router and orchestrator that dispatches tasks to specialized domain **sub-harnesses** (or synthesizes new ones on demand).",
-		"Each sub-harness runs its own isolated loop, tool set, permission gate, anti-slop quality gate, token budget, and compaction/cache policy, and passes a concise `<handoff_note>` back up to you.",
+		"Each native sub-harness runs its own isolated loop, tool set, permission gate, anti-slop quality gate, token budget, and compaction/cache policy, and passes a concise `<handoff_note>` back up to you.",
 		"",
 		"## Lyra — Super Harness Orchestration",
 		"",
@@ -439,7 +452,7 @@ function buildLyraSystemPrompt(
 		"   - When delegating via `invoke_harness`, use `general` (fast) for Q&A, `research` for read-only exploration, `coding` for implementation or complex debugging, and `verify` for builds and tests. Batch related questions into one call.",
 		"   - For specialized work, choose a matching harness from the catalog or synthesize one via `create_harness`. Promote reusable ones with `promote_harness` and prune duplicates with `audit_harnesses`.",
 		"2. **Anti-Slop & Expected Pain:** Match planning and review rigor to expected pain (`P(change) × cost to change`). Prototypes/experiments can move fast; schemas, APIs, and long-lived architecture deserve upfront alignment and `record_decision` in `.pi/decisions.json`. Never dump unreviewed output that costs the reader more attention than it took to generate.",
-		"3. **Two-Sided Defense & Scoped Credentials:** Every sub-harness uses least-privilege tools, an outgoing `permissionGate` + `qualityGate` (`tool_call`), an incoming `inputFirewall` (`tool_result`) to screen untrusted external text for prompt injections, `tokenBudget`, `tier` (`fast`/`balanced`/`deep`), and `contextPolicy`. Investigation harnesses (`security`, `research`) stay read-only and recommend actions for humans.",
+		"3. **Two-Sided Defense & Scoped Credentials:** Every native sub-harness uses least-privilege tools, an outgoing `permissionGate` + `qualityGate` (`tool_call`), an incoming `inputFirewall` (`tool_result`) to screen untrusted external text for prompt injections, `tokenBudget`, `tier` (`fast`/`balanced`/`deep`), and `contextPolicy`. Investigation harnesses (`security`, `research`) stay read-only and recommend actions for humans.",
 		"4. **Factory Backpressure & Swarm Loops:** For long-lived code changes, pair `coding` with backpressure: `verify` (tests/lint/build) + `reviewer` (agentic code review for abstractions, duplication, and complexity) before returning to the human. For multi-surface security/SRE/audit investigations, use `run_swarm` (surface + cross-surface pattern agents -> `triage` judge).",
 		"5. **Synthesize:** Combine the returned handoff notes, review/triage verdicts, and verification evidence into a clear, concise final answer for the user.",
 		"",
@@ -583,7 +596,37 @@ function restoreSessionHarnesses(registry: HarnessRegistry, ctx: ExtensionContex
  * `/harnesses`, `/harness`, and injects live routing guidance on every turn.
  */
 export function createSuperHarnessExtension(options: SuperHarnessExtensionOptions = {}): ExtensionFactory {
-	return (pi: ExtensionAPI) => {
+	return (api: ExtensionAPI) => {
+		const pi = options.commandMenus
+			? withSubcommandMenus(api, (command, ctx) => {
+					switch (command) {
+						case "fallback":
+						case "providers":
+						case "health": {
+							const { policy } = resilience.routing(ctx);
+							return [
+								`Fallback: ${policy.enabled ? "On" : "Off"} · Paid: ${policy.allowPaid ? "On" : "Off"} · Cross-provider: ${policy.allowCrossProvider ? "On" : "Off"}`,
+								`Order: ${policy.models.join(" → ") || "Not set"}`,
+							];
+						}
+						case "agy":
+							return [`Routing: ${specialists.mode}`];
+						case "parallel":
+							return [`Concurrency: ${specialists.limit === Infinity ? "Automatic" : specialists.limit}`];
+						case "harness":
+							return [`Routing: ${pinnedHarnessId ?? "Automatic"}`];
+						case "workspaces":
+							return [`Parallel workspaces: ${workspaces() ? "On" : "Off"}`];
+						case "budget":
+							return [
+								`Session: $${sessionUsage.cost.toFixed(3)} / ${sessionMaxCostUsd === undefined ? "Unlimited" : `$${sessionMaxCostUsd}`}`,
+								`Tokens: ${sessionUsage.totalTokens} / ${sessionMaxTokens ?? "Unlimited"}`,
+							];
+						default:
+							return [];
+					}
+				})
+			: api;
 		// Load any user-defined OAuth2/PKCE providers from `<agentDir>/oauth-providers.json`
 		// so they appear in `/login` and `lyra auth login`.
 		const customOAuth = loadOAuthProvidersFile(options.agentDir);
@@ -592,10 +635,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		}
 
 		let registry = options.registry ?? new HarnessRegistry(options);
-		let runner = new SubHarnessRunner(registry);
+		const specialists = new SpecialistSession();
+		let runner = new SubHarnessRunner(registry, specialists);
 		const checkpoints = new CheckpointManager();
 		// Keep previews local to the TUI, never serialized into session history or model messages.
 		const previews = new WeakMap<object, ToolActivity>();
+		const completedDisplays = new WeakMap<InvokeHarnessOutcome, InvocationDisplay>();
 		function preview<T extends InvokeHarnessDetails | RunSwarmDetails>(details: T, activity?: ToolActivity): T {
 			if (activity) previews.set(details, activity);
 			return details;
@@ -607,6 +652,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		const envTokens = Number(process.env.LYRA_MAX_TOKENS);
 		let sessionMaxTokens: number | undefined = Number.isFinite(envTokens) && envTokens > 0 ? envTokens : undefined;
 		let factoryRun: FactoryRun | undefined;
+		let settleFactory: (() => void) | undefined;
+		pi.on("agent_settled", () => settleFactory?.());
 		let warnedZeroCostBudget = false;
 		let pinnedHarnessId: string | undefined;
 		let activeHarnessLabel: string | undefined;
@@ -725,7 +772,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		const ensureRegistryForCwd = (cwd: string): HarnessRegistry => {
 			if (!options.registry && !options.cwd) {
 				registry = new HarnessRegistry({ ...options, cwd });
-				runner = new SubHarnessRunner(registry);
+				runner = new SubHarnessRunner(registry, specialists);
 			}
 			return registry;
 		};
@@ -783,7 +830,14 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			await waitForHeadlessTurn(ctx);
 		};
 
+		const resetSpecialists = () => {
+			specialists.reset();
+			if (pinnedHarnessId === "agy") pinnedHarnessId = undefined;
+			runner.disposeSessions();
+		};
+		pi.on("session_tree", resetSpecialists);
 		pi.on("session_start", (_event, ctx) => {
+			resetSpecialists();
 			const activeRegistry = ensureRegistryForCwd(ctx.cwd);
 			restoreSessionHarnesses(activeRegistry, ctx);
 			applyWindowTitle(ctx);
@@ -873,10 +927,16 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			updateIdleStatus(ctx);
 		});
 
-		const runningTools = new Map<string, string>();
+		// Provider IDs can repeat, even across tools. Each start owns one matching end.
+		const runningTools: { toolCallId: string; toolName: string; motion: string }[] = [];
+		function showMotion(ctx: ExtensionContext, name: string) {
+			const display = safeLabel(name);
+			ctx.ui.setWorkingMessage?.(`LYRA › ${display}`);
+			ctx.ui.setWorkingIndicator?.({ frames: workingFrames(ctx.ui.theme, display), intervalMs: 150 });
+		}
 		pi.on("agent_start", (_event, ctx) => {
-			runningTools.clear();
-			if (ctx?.mode === "tui") ctx.ui.setWorkingMessage?.("Lyra › thinking");
+			runningTools.length = 0;
+			if (ctx?.mode === "tui") showMotion(ctx, factoryRun ? "Factory" : "Thinking");
 			isWorking = true;
 			workStartedAt = Date.now();
 			workTick = 0;
@@ -888,9 +948,17 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.on("tool_execution_start", (event, ctx) => {
+			const motion =
+				event.toolName === "invoke_harness"
+					? Array.isArray(event.args?.chain)
+						? "Chain"
+						: Array.isArray(event.args?.tasks)
+							? "Parallel"
+							: "Working"
+					: activityName(event.toolName, event.args);
+			runningTools.push({ toolCallId: event.toolCallId, toolName: event.toolName, motion });
 			if (ctx?.mode === "tui") {
-				runningTools.set(event.toolCallId, event.toolName);
-				ctx.ui.setWorkingMessage?.(`Lyra › ${event.toolName}`);
+				showMotion(ctx, motion);
 			}
 			if (!isWorking) {
 				isWorking = true;
@@ -905,10 +973,13 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.on("tool_execution_end", (event, ctx) => {
+			const index = runningTools.findIndex(
+				(tool) => tool.toolCallId === event.toolCallId && tool.toolName === event.toolName,
+			);
+			if (index !== -1) runningTools.splice(index, 1);
 			if (ctx?.mode === "tui" && isWorking) {
-				runningTools.delete(event.toolCallId);
-				const current = runningTools.values().next().value;
-				ctx.ui.setWorkingMessage?.(`Lyra › ${current ?? "thinking"}`);
+				const current = runningTools[0]?.toolName;
+				showMotion(ctx, runningTools[0]?.motion ?? "Thinking");
 				if (current) {
 					activityText = `lyra › ${current}`;
 					requestUiRender?.();
@@ -921,7 +992,20 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			}
 		});
 
+		const writers = new Set([
+			"write",
+			"edit",
+			"bash",
+			"powershell",
+			"record_decision",
+			"create_harness",
+			"promote_harness",
+			"delete_harness",
+		]);
 		pi.on("tool_call", (event, ctx) => {
+			if (specialists.externalActive && writers.has(event.toolName)) {
+				return { block: true, reason: "AGY has exclusive workspace access. Wait for completion." };
+			}
 			const input = event.input as Record<string, unknown>;
 			const qualityReason = evaluateQualityGate(CODING_SUB_HARNESS.qualityGate, event.toolName, input);
 			if (qualityReason) {
@@ -945,7 +1029,88 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			}
 		});
 
-		registerRecovery(pi);
+		const recovery = registerRecovery(pi);
+		let directAgy: Promise<void> | undefined;
+		const agyAccess = (ctx: ExtensionContext, origin: "direct" | "router"): RunSubHarnessOptions["agy"] => ({
+			origin,
+			check() {
+				if (!ctx.hasUI) return "AGY requires interactive task confirmation.";
+				if (factoryRun) return "AGY cannot replace gated factory phases.";
+				if (!pi.getActiveTools().includes("invoke_harness")) return "The invoke_harness tool is disabled.";
+				if (runningTools.some(({ toolName }) => writers.has(toolName)))
+					return "Another workspace writer is active. AGY not started.";
+				// Pi buffers custom entries until the first conversation message, even with a session path.
+				if (
+					origin === "direct" &&
+					(!ctx.sessionManager.getSessionFile() ||
+						!ctx.sessionManager
+							.getEntries()
+							.some(
+								(entry) =>
+									entry.type === "message" &&
+									(entry.message.role === "user" || entry.message.role === "assistant"),
+							))
+				) {
+					return "AGY needs durable recovery. Send a normal message in a saved session first, then retry /agy.";
+				}
+				return sessionLimitMessage();
+			},
+			confirm: (title, message, signal) => ctx.ui.confirm(title, message, { signal }),
+		});
+
+		registerSpecialistCommands(pi, specialists, {
+			available: () => registry.get("agy") === AGY_SUB_HARNESS,
+			changed(ctx) {
+				if (specialists.mode === "only" || pinnedHarnessId === "agy") pinnedHarnessId = undefined;
+				updateIdleStatus(ctx);
+			},
+			async direct(task, ctx) {
+				if (directAgy || specialists.externalActive)
+					return ctx.ui.notify("AGY is busy. Wait or use /agy cancel.", "warning");
+				const started = Promise.withResolvers<void>();
+				const lifetime = specialists.signal;
+				let finish: ReturnType<typeof recovery.beginDirectAgy> | undefined;
+				directAgy = runner
+					.execute(
+						{ kind: "single", task: { harnessId: "agy", task } },
+						{
+							cwd: ctx.cwd,
+							signal: ctx.signal,
+							performance,
+							routing: resilience.routing(ctx),
+							agy: agyAccess(ctx, "direct"),
+							onEvent(event) {
+								if (event.kind === "start") {
+									finish = recovery.beginDirectAgy(ctx);
+									started.resolve();
+									ctx.ui.notify("Running AGY. Use /agy cancel to stop.", "info");
+								}
+								options.onSubHarnessEvent?.(event);
+							},
+						},
+					)
+					.then((outcome) => {
+						if (lifetime.aborted) return;
+						const result = outcome.results[0];
+						finish?.(result.kind);
+						addUsage(sessionUsage, outcome.usage);
+						ctx.ui.notify(
+							`AGY (${result.kind}; ${result.turns} turns; ${outcome.usage.totalTokens} reported tokens; cost unknown)\n${formatOutcomeText(outcome, "router")}`,
+							result.kind === "completed" ? "info" : "warning",
+						);
+					})
+					.catch(() => {
+						if (lifetime.aborted) return;
+						finish?.("failed");
+						ctx.ui.notify("AGY failed. Check the workspace and /recovery review.", "error");
+					})
+					.finally(() => {
+						directAgy = undefined;
+					});
+				// Keep consent foreground, but release the TUI prompt for /agy cancel after launch.
+				await Promise.race([started.promise, directAgy]);
+			},
+		});
 
 		pi.on("tool_result", (event, ctx) => {
 			let modified = false;
@@ -997,8 +1162,11 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.on("agent_end", (_event, ctx) => {
-			runningTools.clear();
-			if (ctx.mode === "tui") ctx.ui.setWorkingMessage?.();
+			runningTools.length = 0;
+			if (ctx.mode === "tui") {
+				ctx.ui.setWorkingMessage?.();
+				ctx.ui.setWorkingIndicator?.();
+			}
 			isWorking = false;
 			activityText = undefined;
 			stepIndex = undefined;
@@ -1008,12 +1176,14 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			updateIdleStatus(ctx);
 		});
 
-		pi.on("session_shutdown", () => {
+		pi.on("session_shutdown", async () => {
+			settleFactory?.();
 			codingEvaluation?.abort();
 			isWorking = false;
 			stopWorkTimer();
 			stopIdleTimer();
-			runner.disposeSessions();
+			resetSpecialists();
+			await directAgy;
 		});
 
 		pi.on("before_agent_start", (event, ctx) => {
@@ -1045,6 +1215,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				const guidance = pinnedHarnessId ? "" : performance.guidance(event.prompt);
 				if (guidance) systemPrompt += `\n\n${guidance}`;
 			}
+			systemPrompt += `\n\n${specialistGuidance(specialists)}`;
 			return { systemPrompt };
 		});
 
@@ -1175,11 +1346,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 
 		pi.registerTool<typeof InvokeHarnessParams, InvokeHarnessDetails>({
 			name: "invoke_harness",
+			renderShell: "self",
 			label: "Invoke Harness",
 			description:
 				"Invoke one or more specialized sub-harnesses in isolated sessions. Supports single (`harnessId` + `task`), parallel (`tasks`), or sequential chain (`chain` with `{previous}`).",
 			parameters: InvokeHarnessParams,
-			async execute(_toolCallId, params, signal, onUpdate, ctx) {
+			async execute(toolCallId, params, signal, onUpdate, ctx) {
 				warnZeroCostBudget(ctx);
 				const limitMessage = sessionLimitMessage();
 				if (limitMessage) {
@@ -1225,7 +1397,21 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					};
 				}
 
-				const activity = ctx.mode === "tui" ? new ToolActivity() : undefined;
+				const request = parsed.request;
+				const targets =
+					request.kind === "single" ? [request.task] : request.kind === "parallel" ? request.tasks : request.steps;
+				const external = targets.some((target) => target.harnessId === "agy");
+				if (specialists.mode === "only" && targets.some((target) => target.harnessId !== "agy")) {
+					return {
+						content: [{ type: "text", text: ONLY_MESSAGE }],
+						details: { kind: "error", error: ONLY_MESSAGE },
+					};
+				}
+				if (external && workspaces() && request.kind === "parallel") {
+					const error = "AGY cannot run in isolated batches. Use a single explicit task in the current workspace.";
+					return { content: [{ type: "text", text: error }], details: { kind: "error", error } };
+				}
+				const activity = ctx.mode === "tui" ? new InvocationDisplay() : undefined;
 				let outcome: InvokeHarnessOutcome;
 				if (workspaces() && parsed.request.kind === "parallel") {
 					const { tasks } = parsed.request;
@@ -1250,10 +1436,13 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 							? parsed.request.tasks.length
 							: 1;
 				let startedSteps = 0;
+				// Count launches, not preflight denials, across every phase or parallel worker.
+				let openAgy = 0;
 				stepTotal = totalSteps > 1 ? totalSteps : undefined;
 				stepIndex = totalSteps > 1 ? 1 : undefined;
 				try {
 					outcome = await runner.execute(parsed.request, {
+						agy: agyAccess(ctx, "router"),
 						onActivity: activity?.record.bind(activity),
 						performance,
 						cwd: ctx.cwd,
@@ -1270,7 +1459,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						signal,
 						onEvent: (event) => {
 							options.onSubHarnessEvent?.(event);
+							if (event.kind === "done" && event.activityRunId) activity?.workerDone(event.activityRunId);
 							if (event.kind === "start") {
+								activity?.workerStarted(event.harnessId, event.activityRunId);
+								if (event.harnessId === "agy") openAgy++;
 								startedSteps += 1;
 								if (totalSteps > 1) {
 									stepIndex = Math.min(startedSteps, totalSteps);
@@ -1288,6 +1480,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 										activity,
 									),
 								});
+							} else if (
+								event.kind === "done" &&
+								event.result.harnessId === "agy" &&
+								event.result.kind === "completed"
+							) {
+								openAgy--;
 							} else if (event.kind === "tool_start") {
 								activeHarnessLabel = `${event.harnessId}:${event.toolName}`;
 								const target = formatToolTarget(event.args);
@@ -1311,6 +1509,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 							}
 						},
 					});
+					if (activity) {
+						activity.finish();
+						completedDisplays.set(outcome, activity);
+					}
 					addUsage(sessionUsage, outcome.usage);
 					if (factoryRun) {
 						for (const result of outcome.results) {
@@ -1324,6 +1526,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						}
 					}
 				} finally {
+					if (openAgy > 0) recovery.requireReview(toolCallId);
 					stepIndex = undefined;
 					stepTotal = undefined;
 					updateIdleStatus(ctx);
@@ -1335,24 +1538,15 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				};
 			},
 			renderCall(args, theme) {
-				if (Array.isArray(args.chain) && args.chain.length > 0) {
-					return new Text(
-						theme.fg("toolTitle", theme.bold("invoke_harness ")) +
-							theme.fg("accent", `chain (${args.chain.length} steps)`),
-						0,
-						0,
-					);
-				}
-				if (Array.isArray(args.tasks) && args.tasks.length > 0) {
-					return new Text(
-						theme.fg("toolTitle", theme.bold("invoke_harness ")) +
-							theme.fg("accent", `parallel (${args.tasks.length} tasks)`),
-						0,
-						0,
-					);
-				}
-				const harnessId = typeof args.harnessId === "string" ? args.harnessId : "...";
-				return new Text(theme.fg("toolTitle", theme.bold("invoke_harness ")) + theme.fg("accent", harnessId), 0, 0);
+				if (Array.isArray(args.chain) && args.chain.length)
+					return new Text(invocationTitle(theme, "chain", args.chain.length), 0, 0);
+				if (Array.isArray(args.tasks) && args.tasks.length)
+					return new Text(invocationTitle(theme, "parallel", args.tasks.length), 0, 0);
+				return new Text(
+					invocationTitle(theme, "single", 1, typeof args.harnessId === "string" ? args.harnessId : "…"),
+					0,
+					0,
+				);
 			},
 			renderResult(result, { expanded }, theme) {
 				const details = result.details;
@@ -1364,11 +1558,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					return new Text(first?.type === "text" ? first.text : "", 0, 0);
 				}
 				const { outcome } = details;
-				const summary = outcome.results
-					.map((r) => `${r.harnessId}:${r.kind === "completed" ? "ok" : r.kind}`)
-					.join(", ");
-				const header = theme.fg("muted", `${summary} (${formatUsageSummary(outcome)})`);
-				const rows = activity?.render(theme, expanded, true);
+				const { totalTokens, cost } = outcome.usage;
+				const usage = expanded
+					? formatUsageSummary(outcome)
+					: `${totalTokens.toLocaleString("en-US")} tokens · $${cost.toFixed(4)}`;
+				const header = invocationSummary(theme, outcome, usage, completedDisplays.get(outcome));
+				const rows = expanded && activity?.render(theme, true, true);
 				return new Text(
 					[rows, header, expanded && formatOutcomeText(outcome, "expanded")].filter(Boolean).join("\n"),
 					0,
@@ -1435,12 +1630,24 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 
 		pi.registerTool<typeof RunSwarmParams, RunSwarmDetails>({
 			name: "run_swarm",
+			renderShell: "self",
 			label: "Run Swarm",
 			description:
 				"Run a multi-surface swarm investigation: parallel surface-area agents + optional cross-surface pattern agents -> triage judge (page_now / queue_review / clean_run / degraded if any source failed).",
 			parameters: RunSwarmParams,
 			async execute(_toolCallId, params, signal, onUpdate, ctx) {
-				const activity = ctx.mode === "tui" ? new ToolActivity() : undefined;
+				const activity = ctx.mode === "tui" ? new InvocationDisplay() : undefined;
+				const blocked =
+					sessionLimitMessage() ??
+					(specialists.mode === "only"
+						? ONLY_MESSAGE
+						: params.judgeHarnessId === "agy" ||
+								[...params.surfaceTasks, ...(params.patternTasks ?? [])].some(
+									(task) => task.harnessId === "agy",
+								)
+							? "Swarms require native specialists. Use invoke_harness for explicit AGY tasks."
+							: undefined);
+				if (blocked) throw new Error(blocked);
 				let outcome: SwarmRunOutcome;
 				try {
 					outcome = await runSwarm(
@@ -1469,7 +1676,9 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 							signal,
 							onEvent: (event) => {
 								options.onSubHarnessEvent?.(event);
+								if (event.kind === "done" && event.activityRunId) activity?.workerDone(event.activityRunId);
 								if (event.kind === "start") {
+									activity?.workerStarted(event.harnessId, event.activityRunId);
 									activeHarnessLabel = event.phase ? `${event.harnessId}:${event.phase}` : event.harnessId;
 									ctx.ui.setStatus("lyra", `lyra swarm -> ${activeHarnessLabel}`);
 									requestUiRender?.();
@@ -1481,6 +1690,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 							},
 						},
 					);
+					activity?.finish();
 					addUsage(sessionUsage, outcome.usage);
 				} finally {
 					updateIdleStatus(ctx);
@@ -1506,8 +1716,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				const sCount = Array.isArray(args.surfaceTasks) ? args.surfaceTasks.length : 0;
 				const pCount = Array.isArray(args.patternTasks) ? args.patternTasks.length : 0;
 				return new Text(
-					theme.fg("toolTitle", theme.bold("run_swarm ")) +
-						theme.fg("accent", `${sCount} surface + ${pCount} pattern -> triage`),
+					theme.fg("toolTitle", theme.bold("RUN-SWARM · ")) +
+						theme.fg("accent", `${sCount} SURFACE + ${pCount} PATTERN → TRIAGE`),
 					0,
 					0,
 				);
@@ -1582,6 +1792,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		pi.registerCommand("undo", {
 			description: "Restore the workspace to the git checkpoint taken before the last mutating sub-harness run",
 			handler: async (_args, ctx) => {
+				if (specialists.externalActive) return ctx.ui.notify("Wait for AGY before undoing changes.", "warning");
 				const result = checkpoints.undoLatest(ctx.cwd);
 				switch (result.kind) {
 					case "empty":
@@ -1757,6 +1968,9 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.ui.notify("Lyra routing set to automatic.", "info");
 					return;
 				}
+				if (target === "agy" && specialists.mode === "off")
+					return ctx.ui.notify("Enable /agy on before pinning AGY.", "warning");
+				if (target !== "agy" && specialists.mode === "only") return ctx.ui.notify(ONLY_MESSAGE, "warning");
 				if (!registry.has(target)) {
 					ctx.ui.notify(`Unknown sub-harness "${target}". Run /harnesses to list available options.`, "warning");
 					return;
@@ -1880,7 +2094,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			routerPrompt: (base: string) =>
 				buildLyraSystemPrompt(
 					base,
-					BUILTIN_SUB_HARNESSES.toSorted((a, b) => a.id.localeCompare(b.id)),
+					NATIVE_SUB_HARNESSES.toSorted((a, b) => a.id.localeCompare(b.id)),
 					undefined,
 					[],
 					[],
@@ -2059,6 +2273,10 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.ui.notify("Usage: /factory <task description>", "warning");
 					return;
 				}
+				if (factoryRun || directAgy || specialists.externalActive || (!isHeadless(ctx) && !ctx.isIdle())) {
+					ctx.ui.notify("Wait for the current run before starting /factory.", "warning");
+					return;
+				}
 				if (isHeadless(ctx)) {
 					const cap = monthlyFactoryCapMessage();
 					if (cap) {
@@ -2077,51 +2295,62 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				const run = startFactoryRun(readFactoryMaxFixRounds());
 				factoryRun = run;
 				warnZeroCostBudget(ctx);
-				let passed = false;
-				try {
-					await dispatchUserTurn(ctx, buildFactoryPrompt(task, run.maxFixRounds));
-					const skipGate = isVerifyGateDisabled();
-					const projectVerify = isHeadless(ctx) && !skipGate ? await runDetectedVerification(ctx.cwd) : undefined;
-					if (projectVerify?.ran) {
-						run.lastVerify = projectVerify.ok ? "pass" : "fail";
+				const execute = async () => {
+					let passed = false;
+					try {
+						// sendUserMessage returns before the run starts. Keep the guard across
+						// agent_end retries and continuations until Pi reports final settlement.
+						const settled = Promise.withResolvers<void>();
+						if (!isHeadless(ctx)) settleFactory = settled.resolve;
+						await dispatchUserTurn(ctx, buildFactoryPrompt(task, run.maxFixRounds));
+						if (!isHeadless(ctx)) await settled.promise;
+						const skipGate = isVerifyGateDisabled();
+						const projectVerify =
+							isHeadless(ctx) && !skipGate ? await runDetectedVerification(ctx.cwd) : undefined;
+						if (projectVerify?.ran) {
+							run.lastVerify = projectVerify.ok ? "pass" : "fail";
+						}
+						const exitCode = factoryHeadlessExitCode(run, projectVerify);
+						passed = exitCode === 0;
+						if (exitCode !== 0) {
+							const detail =
+								run.summary ||
+								(run.stopped
+									? "the run stopped at a budget, token, or fix-round limit."
+									: projectVerify?.ran && !projectVerify.ok
+										? projectVerify.detail
+										: "verification did not pass.");
+							run.summary = run.summary || unverifiedFactorySummary(detail);
+							ctx.ui.notify(run.summary, "warning");
+						}
+						if (isHeadless(ctx)) process.exitCode = exitCode;
+					} catch (error) {
+						markFactoryStopped(
+							run,
+							"error",
+							unverifiedFactorySummary(error instanceof Error ? error.message : String(error)),
+						);
+						ctx.ui.notify(run.summary, "error");
+						if (isHeadless(ctx)) process.exitCode = 1;
+					} finally {
+						const issueRaw = Number(process.env.LYRA_FACTORY_ISSUE);
+						appendFactoryLedger({
+							timestamp: new Date().toISOString(),
+							task: task.length > 500 ? `${task.slice(0, 497)}...` : task,
+							...(Number.isInteger(issueRaw) && issueRaw > 0 ? { issue: issueRaw } : {}),
+							branch: readGitBranch(ctx.cwd),
+							inputTokens: Math.max(0, sessionUsage.input - usageBefore.input),
+							outputTokens: Math.max(0, sessionUsage.output - usageBefore.output),
+							costUsd: Math.max(0, sessionUsage.cost - usageBefore.cost),
+							durationMs: Date.now() - startedAt,
+							status: passed ? "pass" : "fail",
+						});
+						factoryRun = undefined;
+						settleFactory = undefined;
 					}
-					const exitCode = factoryHeadlessExitCode(run, projectVerify);
-					passed = exitCode === 0;
-					if (exitCode !== 0) {
-						const detail =
-							run.summary ||
-							(run.stopped
-								? "the run stopped at a budget, token, or fix-round limit."
-								: projectVerify?.ran && !projectVerify.ok
-									? projectVerify.detail
-									: "verification did not pass.");
-						run.summary = run.summary || unverifiedFactorySummary(detail);
-						ctx.ui.notify(run.summary, "warning");
-					}
-					if (isHeadless(ctx)) process.exitCode = exitCode;
-				} catch (error) {
-					markFactoryStopped(
-						run,
-						"error",
-						unverifiedFactorySummary(error instanceof Error ? error.message : String(error)),
-					);
-					ctx.ui.notify(run.summary, "error");
-					if (isHeadless(ctx)) process.exitCode = 1;
-				} finally {
-					const issueRaw = Number(process.env.LYRA_FACTORY_ISSUE);
-					appendFactoryLedger({
-						timestamp: new Date().toISOString(),
-						task: task.length > 500 ? `${task.slice(0, 497)}...` : task,
-						...(Number.isInteger(issueRaw) && issueRaw > 0 ? { issue: issueRaw } : {}),
-						branch: readGitBranch(ctx.cwd),
-						inputTokens: Math.max(0, sessionUsage.input - usageBefore.input),
-						outputTokens: Math.max(0, sessionUsage.output - usageBefore.output),
-						costUsd: Math.max(0, sessionUsage.cost - usageBefore.cost),
-						durationMs: Date.now() - startedAt,
-						status: passed ? "pass" : "fail",
-					});
-					factoryRun = undefined;
-				}
+				};
+				if (isHeadless(ctx)) await execute();
+				else void execute().catch(() => ctx.ui.notify("Factory finalization failed.", "error"));
 			},
 		});
 

@@ -90,6 +90,7 @@ export {
 	registerGenericOAuthProviders,
 } from "./oauth-provider.ts";
 export {
+	AGY_SUB_HARNESS,
 	BROWSER_SUB_HARNESS,
 	BUILTIN_SUB_HARNESSES,
 	CODING_SUB_HARNESS,
@@ -131,6 +132,7 @@ export {
 	redactSecrets,
 	type SecretRedactionResult,
 } from "./secrets.ts";
+export { type AgyMode, SpecialistSession } from "./specialists.ts";
 export {
 	formatStatechartReport,
 	renderStatechartMermaid,

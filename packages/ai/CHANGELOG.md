@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added optional `CredentialStore.deleteIf()` to check and remove a stored credential under the same lock without resolving API keys or running commands.
+
 ## [1.12.0] - 2026-12-25
 
 ### Added

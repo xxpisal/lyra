@@ -1149,8 +1149,8 @@ export class InteractiveMode {
 			this.headerContainer,
 			this.documentContainer,
 			this.pendingMessagesContainer,
-			this.statusContainer,
 			this.widgetContainerAbove,
+			this.statusContainer,
 			this.editorContainer,
 			this.widgetContainerBelow,
 			this.footerContainer,
@@ -4859,12 +4859,7 @@ export class InteractiveMode {
 	}
 
 	private updateEditorBorderColor(): void {
-		if (this.isBashMode) {
-			this.editor.borderColor = theme.getBashModeBorderColor();
-		} else {
-			const level = this.session.thinkingLevel || "off";
-			this.editor.borderColor = theme.getThinkingBorderColor(level);
-		}
+		this.editor.borderColor = this.isBashMode ? theme.getBashModeBorderColor() : chalk.whiteBright;
 		this.updateEditorChromeLabel();
 		this.activeStatusIndicator?.invalidate();
 		this.ui.requestRender();
@@ -4987,7 +4982,8 @@ export class InteractiveMode {
 
 	showWarning(warningMessage: string): void {
 		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `Warning: ${warningMessage}`), 1, 0));
+		const text = warningMessage.startsWith("ALERT\n  • ") ? warningMessage : `Warning: ${warningMessage}`;
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", text), 1, 0));
 		this.ui.requestRender();
 	}
 

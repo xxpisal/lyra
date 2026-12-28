@@ -336,6 +336,10 @@ function createScrollBorder(direction: "↑" | "↓", hiddenLineCount: number, w
 	return sliceByColumn(indicator, 0, indicatorWidth, true) + ellipsis;
 }
 
+function normalizeAutocompleteLimit(maxVisible: number): number {
+	return Number.isFinite(maxVisible) ? Math.max(3, Math.min(20, Math.floor(maxVisible))) : 5;
+}
+
 export class Editor implements Component, Focusable {
 	private state: EditorState = {
 		lines: [""],
@@ -436,7 +440,7 @@ export class Editor implements Component, Focusable {
 		const paddingX = options.paddingX ?? 0;
 		this.paddingX = Number.isFinite(paddingX) ? Math.max(0, Math.floor(paddingX)) : 0;
 		const maxVisible = options.autocompleteMaxVisible ?? 5;
-		this.autocompleteMaxVisible = Number.isFinite(maxVisible) ? Math.max(3, Math.min(20, Math.floor(maxVisible))) : 5;
+		this.autocompleteMaxVisible = normalizeAutocompleteLimit(maxVisible);
 		this.boxed = options.boxed === true;
 		this.promptPrefix = options.promptPrefix ?? "";
 	}
@@ -472,7 +476,7 @@ export class Editor implements Component, Focusable {
 	}
 
 	setAutocompleteMaxVisible(maxVisible: number): void {
-		const newMaxVisible = Number.isFinite(maxVisible) ? Math.max(3, Math.min(20, Math.floor(maxVisible))) : 5;
+		const newMaxVisible = normalizeAutocompleteLimit(maxVisible);
 		if (this.autocompleteMaxVisible !== newMaxVisible) {
 			this.autocompleteMaxVisible = newMaxVisible;
 			this.tui.requestRender();
@@ -866,6 +870,9 @@ export class Editor implements Component, Focusable {
 				this.cancelAutocomplete();
 				return;
 			}
+
+			if (kb.matches(data, "tui.editor.cursorLeft") && this.autocompleteList.moveCategory(-1)) return;
+			if (kb.matches(data, "tui.editor.cursorRight") && this.autocompleteList.moveCategory(1)) return;
 
 			if (
 				kb.matches(data, "tui.select.up") ||
@@ -2244,12 +2251,13 @@ export class Editor implements Component, Focusable {
 		return firstPrefixIndex;
 	}
 
-	private createAutocompleteList(
-		prefix: string,
-		items: Array<{ value: string; label: string; description?: string }>,
-	): SelectList {
+	private createAutocompleteList({
+		prefix,
+		items,
+		maxVisible = this.autocompleteMaxVisible,
+	}: AutocompleteSuggestions): SelectList {
 		const layout = prefix.startsWith("/") ? SLASH_COMMAND_SELECT_LIST_LAYOUT : undefined;
-		const list = new SelectList(items, this.autocompleteMaxVisible, this.theme.selectList, layout);
+		const list = new SelectList(items, normalizeAutocompleteLimit(maxVisible), this.theme.selectList, layout);
 		list.onSelect = (selected) => {
 			if (!this.autocompleteProvider) return;
 			const prefix = this.currentAutocompletePrefix();
@@ -2521,7 +2529,7 @@ export class Editor implements Component, Focusable {
 			text: line.slice(start, view.cursorCol),
 			prefix: suggestions.prefix,
 		};
-		this.autocompleteList = this.createAutocompleteList(suggestions.prefix, suggestions.items);
+		this.autocompleteList = this.createAutocompleteList(suggestions);
 
 		const bestMatchIndex = this.getBestAutocompleteMatchIndex(suggestions.items, suggestions.prefix);
 		if (bestMatchIndex >= 0) {

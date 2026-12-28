@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import {
 	type AgentToolResult,
 	DefaultResourceLoader,
@@ -46,13 +47,17 @@ it("restores the remaining parallel tool's TUI working message before returning 
 	const read = { toolCallId: "read-1", toolName: "read" };
 	const grep = { toolCallId: "grep-1", toolName: "grep" };
 	await start({ type: "tool_execution_start", ...read, args: { path: "src/index.ts" } }, ctx);
-	expect(setWorkingMessage).toHaveBeenLastCalledWith("Lyra › read");
+	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › READ");
 	await start({ type: "tool_execution_start", ...grep, args: { pattern: "export" } }, ctx);
-	expect(setWorkingMessage).toHaveBeenLastCalledWith("Lyra › grep");
+	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › GREP");
 	await end({ type: "tool_execution_end", ...grep, result: { content: [] }, isError: false }, ctx);
-	expect(setWorkingMessage).toHaveBeenLastCalledWith("Lyra › read");
+	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › READ");
 	await end({ type: "tool_execution_end", ...read, result: { content: [] }, isError: false }, ctx);
-	expect(setWorkingMessage).toHaveBeenLastCalledWith("Lyra › thinking");
+	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › THINKING");
+	await start({ type: "tool_execution_start", toolCallId: "missing", toolName: "invoke_harness", args: null }, ctx);
+	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › WORKING");
+	await start({ type: "tool_execution_start", toolCallId: "bad", toolName: "read\x1b[2J\n", args: {} }, ctx);
+	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › READ");
 });
 
 it("renders bounded live and final invoke_harness edits without serializing previews", async () => {
@@ -60,7 +65,7 @@ it("renders bounded live and final invoke_harness edits without serializing prev
 	const tool = extension.tools.get("invoke_harness")?.definition;
 	if (!tool?.renderResult) throw new Error("Missing invoke_harness renderer");
 	const renderResult = tool.renderResult;
-	const theme = { fg: (_color: string, text: string) => text } as Theme;
+	const theme = { getColorMode: () => "truecolor", fg: (_color: string, text: string) => text } as Theme;
 	const ctx = { cwd, mode: "tui", hasUI: true, ui: { setStatus: vi.fn() } } as unknown as ExtensionToolContext;
 	const params = { harnessId: "coding", task: "Apply change" };
 	const updates: AgentToolResult<unknown>[] = [];
@@ -76,13 +81,17 @@ it("renders bounded live and final invoke_harness edits without serializing prev
 		onEvent?.({ kind: "start", ...params });
 		const live = render(updates[0], true);
 		// Only the footer should spin while the specialist works.
-		expect(live.render(160).join("\n").trim()).toBe("coding › working");
+		expect(stripVTControlCharacters(live.render(160).join("\n")).trim()).toMatch(
+			/^CODING » CODING +[‹›/]+ +RUNNING$/u,
+		);
 		const edit = { harnessId: params.harnessId, id: "edit-1", tool: "edit" };
 		const args = { path: "src/preview.ts", newText: "raw-input" };
 		onActivity?.({ kind: "start", ...edit, args });
 		onEvent?.({ kind: "tool_start", harnessId: edit.harnessId, toolName: edit.tool, args });
 		const progress = render(updates[1], true);
-		expect(progress.render(160).join("\n")).toMatch(/coding › edit src\/preview.ts +running/);
+		expect(stripVTControlCharacters(progress.render(160).join("\n"))).toMatch(
+			/CODING » EDIT src\/preview.ts +.+ RUNNING/,
+		);
 		const diff = "-1 before-edit\n+1 after-edit\n+2 two\n+3 three\n+4 four\n+5 five\n+6 overflow";
 		onActivity?.({ kind: "end", ...edit, isError: false, result: { details: { diff } } });
 		// Tool completion repaints the existing component without another progress update.
@@ -106,7 +115,7 @@ it("renders bounded live and final invoke_harness edits without serializing prev
 
 function expectPreview(lines: readonly string[]) {
 	const text = lines.join("\n");
-	expect(text).toMatch(/coding › edit src\/preview.ts +done/);
+	expect(stripVTControlCharacters(text)).toMatch(/CODING » EDIT src\/preview.ts +✓ DONE/);
 	expect(text).toContain("-1 before-edit");
 	expect(text).toContain("+1 after-edit");
 	expect(text).toContain("+5 five");

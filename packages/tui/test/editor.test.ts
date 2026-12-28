@@ -2161,6 +2161,29 @@ describe("Editor component", () => {
 	});
 
 	describe("Autocomplete", () => {
+		it("limits visible rows per suggestion list without changing the editor setting", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme, { autocompleteMaxVisible: 4 });
+			const items = Array.from({ length: 12 }, (_, i) => ({ value: `item-${i}`, label: `item-${i}` }));
+			let maxVisible: number | undefined = 10;
+			editor.setAutocompleteProvider({
+				getSuggestions: async () => ({ items, prefix: "/", maxVisible }),
+				applyCompletion,
+			});
+
+			for (const [limit, expected] of [
+				[10, 10],
+				[undefined, 4],
+				[0, 3],
+			] as const) {
+				maxVisible = limit;
+				editor.handleInput("/");
+				await flushAutocomplete();
+				assert.strictEqual(editor.render(80).filter((row) => row.includes("item-")).length, expected);
+				editor.handleInput("\x1b");
+				editor.setText("");
+			}
+		});
+
 		it("moves the autocomplete selection with selection page keys (#7629)", async () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			let submitted = "";

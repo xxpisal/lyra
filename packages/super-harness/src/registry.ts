@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { BUILTIN_SUB_HARNESSES } from "./presets.ts";
+import { AGY_SUB_HARNESS, BUILTIN_SUB_HARNESSES } from "./presets.ts";
 import {
 	applyBestPracticeDefaults,
 	formatPermissionGate,
@@ -76,6 +76,11 @@ export class HarnessRegistry {
 		this.diagnostics.length = 0;
 
 		for (const builtin of this.builtins) {
+			if (builtin.id === "agy") {
+				if (builtin !== AGY_SUB_HARNESS) throw new Error("Reserved external harness ID: agy");
+				// An external CLI cannot enforce a native capability ceiling.
+				if (this.allowedTools) continue;
+			}
 			this.specs.set(builtin.id, builtin);
 		}
 

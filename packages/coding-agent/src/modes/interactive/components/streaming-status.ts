@@ -28,9 +28,9 @@ export class StreamingStatusLine extends StatusIndicator implements Component {
 		const state = this.getState();
 		const elapsed = Math.max(0, (Date.now() - state.startedAt) / 1000);
 		const elapsedText = `${elapsed.toFixed(1)}s`;
-		if (state.message) this.setMessage(state.message);
-		else this.setMessage(`Responding... ${elapsedText}`);
-		const left = `  ${super.render(width)[1] ?? ""}`.trimEnd();
+		const message = state.message || `Responding... ${elapsedText}`;
+		const spinner = this.getRenderedIndicator();
+		const left = theme.fg("muted", message) + (spinner ? ` ${spinner}` : "");
 		const tokens = state.tokens > 0 ? ` · ${formatTokens(state.tokens).replace("k", "K")}` : "";
 		const right = theme.fg("dim", `${elapsedText}${tokens} · [stop]  `);
 		const leftWidth = visibleWidth(left);

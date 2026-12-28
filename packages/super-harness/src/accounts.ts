@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext, ExtensionFactory, ModelRegistry } 
 import { Check } from "typebox/value";
 import { AccountError, type AccountTarget, CODEX, label, ProviderAccounts } from "./account-store.ts";
 import { pooledCodexProvider } from "./codex-provider.ts";
+import { providerUsage } from "./usage.ts";
 
 const usage = "/accounts [list | add [name] | switch <name> | remove <name> | priority <name> <rank> | auto on|off]";
 const add = "Add another account";
@@ -21,7 +22,7 @@ function accountStore(registry: ModelRegistry, agentDir: string | undefined, onC
 	const stores = new Map<string, ProviderAccounts>();
 	const warned = new Set<string>();
 	let defaults: CredentialStore;
-	let wrapped = false;
+	let wrapped: ReturnType<typeof pooledCodexProvider> | undefined;
 	function syncTransport() {
 		const codex = stores.get(CODEX);
 		if (!codex) return;
@@ -32,10 +33,11 @@ function accountStore(registry: ModelRegistry, agentDir: string | undefined, onC
 			// Keep the overlay installed: reads must still reject, not fall back to Pi's login.
 			return;
 		}
-		if (wrapped === enabled) return;
-		if (enabled) registry.registerProvider(pooledCodexProvider(codex, openaiCodexProvider()));
+		if (Boolean(wrapped) === enabled) return;
+		const next = enabled ? pooledCodexProvider(codex, openaiCodexProvider()) : undefined;
+		if (next) registry.registerProvider(next);
 		else registry.unregisterProvider(CODEX);
-		wrapped = enabled;
+		wrapped = next;
 	}
 	function changed(id: string) {
 		if (id === CODEX) syncTransport();
@@ -113,7 +115,16 @@ function accountStore(registry: ModelRegistry, agentDir: string | undefined, onC
 		return overlay;
 	});
 	syncTransport();
-	return { stores, changed, warned, inventory: () => defaults.list({ signal: AbortSignal.timeout(15000) }) };
+	return {
+		stores,
+		changed,
+		warned,
+		inventory: () => defaults.list({ signal: AbortSignal.timeout(15000) }),
+		raw: (id: string) => defaults.modify(id, async () => undefined, { signal: AbortSignal.timeout(15000) }),
+		get pooledCodex() {
+			return wrapped;
+		},
+	};
 }
 
 async function groups(
@@ -369,6 +380,16 @@ export function registerAccounts(
 		await registry.refresh({ allowNetwork: false });
 	});
 	pi.registerCommand("accounts", { description: usage, handler: (args, ctx) => run(args, ctx) });
+	pi.registerCommand("usage", {
+		description: "/usage [provider] · session tokens and supported live quotas",
+		handler: async (args, ctx) => {
+			try {
+				ctx.ui.notify(await providerUsage(args, ctx, session), "info");
+			} catch {
+				ctx.ui.notify("Usage unavailable. Check session and account storage.", "warning");
+			}
+		},
+	});
 	return () => (child) => {
 		child.on("session_start", async (_, ctx) => {
 			const registry = ctx.modelRegistry;

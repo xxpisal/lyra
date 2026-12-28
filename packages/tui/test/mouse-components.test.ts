@@ -116,6 +116,45 @@ describe("mouse-aware components", () => {
 		assert.strictEqual(selected, "c");
 	});
 
+	it("skips group headings and activates the pressed item even when recentering puts a heading under the mouse", () => {
+		const items = Array.from({ length: 10 }, (_, i) => ({
+			value: `${i}`,
+			label: `Item ${i}`,
+			group: `Group ${Math.floor(i / 3)}`,
+		}));
+		const list = new SelectList(items, 5, selectTheme);
+		const selected: string[] = [];
+		list.onSelect = (item) => selected.push(item.value);
+		list.setSelectedIndex(4);
+		list.handleMouse({ ...mouse("wheel", 1, 0), wheelDelta: 1 });
+		const rows = list.render(80);
+		assert.deepStrictEqual(rows, [
+			"  Group 1",
+			"  Item 3",
+			"  Item 4",
+			"→ Item 5",
+			"  Group 2",
+			"  Item 6",
+			"  Item 7",
+			"  (6/10)",
+		]);
+		for (const y of [0, 4, 7]) {
+			assert.strictEqual(list.handleMouse(mouse("press", 1, y)), undefined);
+			assert.strictEqual(list.handleMouse(mouse("click", 1, y)), undefined);
+		}
+		assert.strictEqual(list.getSelectedItem()?.value, "5");
+		assert.deepStrictEqual(selected, []);
+
+		list.handleMouse(mouse("press", 1, 2));
+		assert.strictEqual(list.getSelectedItem()?.value, "4");
+		assert.strictEqual(list.render(80)[2], "  Group 1");
+		list.handleMouse(mouse("click", 1, 2));
+		assert.deepStrictEqual(selected, ["4"]);
+		assert.strictEqual(list.handleMouse(mouse("click", 1, 2)), undefined);
+		list.handleMouse(mouse("click", 1, 7));
+		assert.deepStrictEqual(selected, ["4", "6"]);
+	});
+
 	it("activates settings rows", () => {
 		const changes: Array<{ id: string; value: string }> = [];
 		const list = new SettingsList(
