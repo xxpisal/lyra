@@ -1,6 +1,7 @@
 // Dashboard tests use a fake listener so no network port is opened.
 import type { ExtensionAPI, ExtensionCommandContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it, vi } from "vitest";
+import { type Component, getTerminalColorMode, parseColor, styleText, visibleWidth } from "@earendil-works/pi-tui";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { Dashboard } from "../src/dashboard.ts";
 
 const server = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn() }));
@@ -27,7 +28,12 @@ function setup() {
 			listeners.set(name, callback);
 		},
 	} as unknown as ExtensionAPI);
-	const ui = { setWidget: vi.fn(), confirm: vi.fn(), notify: vi.fn() };
+	let widget: Component | undefined;
+	const setWidget = vi.fn((_key: string, factory?: () => Component) => {
+		widget = factory?.();
+	});
+	const ui = { setWidget, confirm: vi.fn(), notify: vi.fn() };
+	const render = (width = 80) => widget!.render(width);
 	const invoke = (action: string, mode = "tui", hasUI = true) =>
 		handler(action, { mode, hasUI, ui } as unknown as ExtensionCommandContext);
 	const start = (activityRunId: string, harnessId = "coding") =>
@@ -46,7 +52,7 @@ function setup() {
 				usage: { totalTokens: 17, input: 10, output: 7, cacheRead: 0, cacheWrite: 0, cost: 0.02 },
 			},
 		});
-	return { dashboard, start, done, invoke, ui, shutdown, emit, getEntries };
+	return { dashboard, start, done, invoke, ui, shutdown, emit, getEntries, render };
 }
 
 const assistant = {
@@ -57,7 +63,7 @@ const assistant = {
 
 describe("Dashboard", () => {
 	it("keeps Lyra and session visible when idle and tracks overlapping tools without exposing arguments", async () => {
-		const { dashboard, emit, invoke, ui, shutdown } = setup();
+		const { dashboard, emit, invoke, ui, shutdown, render } = setup();
 		const idle = dashboard.snapshot();
 		expect(idle).toEqual({
 			main: { agent: "Lyra", state: "idle", tool: "", tools: 0, elapsedMs: 0, tokens: 0, cost: 0 },
@@ -65,7 +71,8 @@ describe("Dashboard", () => {
 			session: { workers: 0, tools: 0, tokens: 0, cost: 0 },
 		});
 		await invoke("show");
-		expect(ui.setWidget).toHaveBeenLastCalledWith("lyra-dashboard", [
+		expect(ui.setWidget).toHaveBeenCalledWith("lyra-dashboard", expect.any(Function));
+		expect(render()).toEqual([
 			expect.stringContaining("Lyra · idle"),
 			expect.stringContaining("Live session · 0 workers · 0 tools"),
 		]);
@@ -78,7 +85,8 @@ describe("Dashboard", () => {
 		await emit("tool_execution_start", read);
 		await emit("tool_execution_start", { toolCallId: "b", toolName: "private tool" });
 		expect(dashboard.snapshot().main).toMatchObject({ state: "running", tool: "other", tools: 2 });
-		expect(ui.setWidget.mock.lastCall?.[1][0]).toContain(" · 2 tools · ");
+		expect(render()[0]).toContain(" · 2 tools · ");
+		expect(render().join("\n")).not.toContain("private");
 		await emit("tool_execution_end", { toolCallId: "b", result: "private" });
 		clock.mockReturnValue(30);
 		expect(dashboard.snapshot().main).toMatchObject({ tool: "read", elapsedMs: 20 });
@@ -87,11 +95,40 @@ describe("Dashboard", () => {
 		expect(dashboard.snapshot().main).toMatchObject({ state: "idle", tool: "", elapsedMs: 20, tools: 2 });
 		await emit("agent_start");
 		expect(dashboard.snapshot().main).toMatchObject({ elapsedMs: 0, tools: 2 });
-		expect(JSON.stringify(ui.setWidget.mock.calls)).not.toContain("private");
 		await shutdown();
 		expect(ui.setWidget).toHaveBeenLastCalledWith("lyra-dashboard", undefined);
 		expect(dashboard.snapshot()).toEqual(idle);
 		clock.mockRestore();
+	});
+
+	it("fits the Pinwheel beside the summaries only when icons and available columns allow it", async () => {
+		const { invoke, ui, render } = setup();
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		vi.stubEnv("TERM", "xterm-256color");
+		vi.stubEnv("LYRA_ICONS", "unicode");
+		const main = "Lyra · idle · 0ms · 0 tools · 0 tokens · $0.0000";
+		const session = "Live session · 0 workers · 0 tools · 0 tokens · $0.0000";
+		const mode = getTerminalColorMode();
+		await invoke("show");
+		const wide = [
+			`${styleText("⡀⢞⡩⣅", { fg: parseColor("#a3ffdf") }, mode)} ${main}`,
+			`${styleText("⠙⠶⠃⠜", { fg: parseColor("#009ab8") }, mode)} ${session}`,
+		];
+		expect(render().map((line) => line.trim())).toEqual(wide);
+		await invoke("status");
+		expect(ui.notify).toHaveBeenLastCalledWith(`Dashboard shown, web off\n${main}\n${session}`, "info");
+		const fit = visibleWidth(wide[1]) + 2;
+		expect(render(fit - 1).map((line) => line.trim())).toEqual([main, session]);
+		expect(render(30).every((line) => visibleWidth(line) <= 30)).toBe(true);
+		expect(render(fit).map((line) => line.trim())).toEqual(wide);
+		vi.stubEnv("LYRA_ICONS", "off");
+		expect(render().map((line) => line.trim())).toEqual([main, session]);
+		vi.stubEnv("LYRA_ICONS", "nerd");
+		vi.stubEnv("TERM", "dumb");
+		expect(render().map((line) => line.trim())).toEqual([main, session]);
+		expect(ui.setWidget).toHaveBeenCalledTimes(1);
 	});
 
 	it("ignores history on resume and counts only live assistant usage once across tool results", async () => {
@@ -183,7 +220,7 @@ describe("Dashboard", () => {
 	it("ticks once per second only while shown with running work", async () => {
 		vi.useFakeTimers();
 		try {
-			const { emit, invoke, ui, start, done, shutdown } = setup();
+			const { emit, invoke, ui, start, done, shutdown, render } = setup();
 			await emit("agent_start");
 			expect(vi.getTimerCount()).toBe(0);
 			await invoke("show");
@@ -193,10 +230,10 @@ describe("Dashboard", () => {
 			vi.advanceTimersByTime(999);
 			expect(ui.setWidget).not.toHaveBeenCalled();
 			vi.advanceTimersByTime(1);
-			expect(ui.setWidget.mock.lastCall?.[1][0]).toContain("1000ms");
+			expect(render()[0]).toContain("1000ms");
 			await emit("agent_end");
 			vi.advanceTimersByTime(1000);
-			expect(ui.setWidget.mock.lastCall?.[1][2]).toContain("2000ms");
+			expect(render()[2]).toContain("2000ms");
 			done("a");
 			expect(vi.getTimerCount()).toBe(0);
 			start("b");
@@ -216,7 +253,7 @@ describe("Dashboard", () => {
 	});
 
 	it("bounds history and exposes only allowlisted labels in snapshots and widget updates", async () => {
-		const { dashboard, start, invoke, ui, shutdown } = setup();
+		const { dashboard, start, invoke, ui, shutdown, render } = setup();
 		for (let i = 0; i < 100; i++) start(String(i));
 		await invoke("show");
 		start("private", "private agent");
@@ -230,14 +267,12 @@ describe("Dashboard", () => {
 		expect(dashboard.snapshot().workers).toHaveLength(32);
 		expect(dashboard.snapshot().workers.at(-1)).toMatchObject({ agent: "custom", tool: "other" });
 		expect(ui.setWidget).toHaveBeenCalledTimes(3);
-		const lines = ui.setWidget.mock.lastCall?.[1];
+		const lines = render();
 		expect(lines).toHaveLength(5);
 		expect(lines[0]).toContain("Lyra · idle");
 		expect(lines[1]).toContain("101 workers");
 		await invoke("status");
-		expect(JSON.stringify([dashboard.snapshot(), ui.setWidget.mock.calls, ui.notify.mock.calls])).not.toContain(
-			"private",
-		);
+		expect(JSON.stringify([dashboard.snapshot(), lines, ui.notify.mock.calls])).not.toContain("private");
 		await invoke("hide");
 		start("next");
 		expect(ui.setWidget).toHaveBeenLastCalledWith("lyra-dashboard", undefined);

@@ -1,421 +1,349 @@
-<div align="center">
+<p align="center">
+  <img src=".github/assets/lyra-og.png" width="900" alt="Lyra — AI coding agent for the terminal">
+</p>
 
-```text
-  ██╗     ██╗   ██╗██████╗  █████╗ 
-  ██║     ╚██╗ ██╔╝██╔══██╗██╔══██╗
- ██║      ╚████╔╝ ██████╔╝███████║
- ██║       ╚██╔╝  ██╔══██╗██╔══██║
-███████╗   ██║   ██║  ██║██║  ██║
-╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝
-```
+# Lyra
 
-### ✦  L Y R A  ·  リ ラ  ✦
-**BEST RESULT AI CODING AGENT**
+Lyra is a terminal coding agent built on [Pi](https://pi.dev). Ask a question about your code, trace a bug, or hand off a change to separate specialists for implementation, testing and review.
 
-*Precision over noise. Verified code over blind generation.*
-*One constellation router commanding nine specialized minds — built on [Pi](https://pi.dev).*
+[![npm version](https://img.shields.io/npm/v/@pisal.inc/lyra?label=npm)](https://www.npmjs.com/package/@pisal.inc/lyra) [![License: MIT](https://img.shields.io/badge/license-MIT-526175)](LICENSE)
 
-[![Version](https://img.shields.io/badge/lyra-v1.1.2-ff4d94?style=flat-square&labelColor=11131b)](https://github.com/xxpisal/lyra/releases)
-[![Built on Pi](https://img.shields.io/badge/engine-Pi%20Runtime-a63a72?style=flat-square&labelColor=11131b)](https://pi.dev)
-[![Harnesses](https://img.shields.io/badge/constellation-9%20harnesses-6ee7b7?style=flat-square&labelColor=11131b)](#02--the-constellation-built-in-sub-harnesses)
-[![Node](https://img.shields.io/badge/node-%3E%3D22.19.0-7aa2f7?style=flat-square&labelColor=11131b)](https://nodejs.org)
-[![License](https://img.shields.io/badge/license-MIT-495266?style=flat-square&labelColor=11131b)](LICENSE)
+[Install](#install) · [First task](#first-task) · [Workflow](#walkthrough-prevent-a-duplicate-payment) · [Architecture](#how-lyra-works) · [Commands](#slash-commands) · [Technical guide](packages/super-harness/README.md)
 
-```text
-~/lyra                                              9.5K / 500K · $12.40
-›  Restyle the interactive TUI                                      05:52 PM
-✦ Thought for 2.0s
-┌──────────────────────────────────────────────────────────────────────────┐
-│ › █                                                                      │
-└──────────────────────────────────────── Grok 4.7 (medium) · factory ─────┘
-  Shift+Tab:mode   Esc:cancel   Ctrl+O:shortcuts
-```
+## Install
 
-[Awakening (Install)](#01--awakening-installation) · [The Constellation](#02--the-constellation-built-in-sub-harnesses) · [Battle Formations](#03--battle-formations-slash-commands) · [Aegis Guardrails](#04--aegis-protocol-two-sided-guardrails) · [Grimoire (Config)](#05--grimoire-configuration--oauth)
-
-</div>
-
----
-
-> *"Why let one reckless monolith swing every blade at once, when a sharp strategist can read the field, summon the exact specialist, and verify every strike?"*
-> — **Lyra Core Philosophy**
-
-Most AI coding agents stuff every tool, prompt, and file into a single bloated loop — burning tokens, losing context, and shipping unverified slop.
-
-**Lyra** (`リラ`) is a **Super Harness** engineered for **the best coding results**:
-- **Direct Eyes, Gated Hands:** Lyra inspects files directly (`read`, `grep`, `find`, `ls`) inside its warm prompt cache for instant answers, while routing edits, builds, reviews, and audits to isolated specialist sub-harnesses.
-- **Zero Context Amnesia:** Direct lookups and single-agent calls preserve full evidence; multi-phase chains pass crisp `<handoff_note>` scrolls so every stage starts clean.
-- **Built-in Backpressure:** Code is never trusted on faith — `coding` pairs with independent `verify` (tests/lint/build) and `reviewer` (abstraction & anti-slop critique) before reaching you.
-- **Two-Sided Aegis Defense:** Outgoing destructive commands and code slop are blocked at `tool_call`; incoming prompt injections from logs, CVEs, or web pages are screened at `tool_result`.
-
----
-
-## 01 · Awakening (Installation)
-
-**Requirements:** Node.js `>= 22.19.0`. The npm package vendors the Lyra runtime; a source install also needs `git`.
-
-### npm
-
-```bash
+```sh
 npm install -g @pisal.inc/lyra
+lyra --version
 ```
 
-### macOS & Linux
+Use **Node.js 22.19.0 or newer** and npm on macOS, Linux or Windows. The npm package includes the Lyra runtime. The published version may lag behind this README, which describes the current source tree.
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Node.js-202832?style=flat-square&amp;logo=nodedotjs&amp;logoColor=83CD72" alt="Node.js">
+  <img src="https://img.shields.io/badge/npm-202832?style=flat-square&amp;logo=npm&amp;logoColor=FF6565" alt="npm">
+  <img src="https://img.shields.io/badge/Git-202832?style=flat-square&amp;logo=git&amp;logoColor=F87354" alt="Git">
+  <img src="https://img.shields.io/badge/Docker-202832?style=flat-square&amp;logo=docker&amp;logoColor=58B5FF" alt="Docker">
+  <img src="https://img.shields.io/badge/TypeScript-202832?style=flat-square&amp;logo=typescript&amp;logoColor=73B7FF" alt="TypeScript">
+</p>
+
+Node.js runs Lyra, npm installs it, and Git powers source installs and separate checkouts. Docker is optional for normal use. It runs sandboxed Night Shift tasks and installed CLI benchmarks. Lyra is written in TypeScript; your project doesn't have to be.
+
+<details>
+<summary><strong>Source installers</strong> — curl, wget or PowerShell</summary>
+
+Install Git, Node.js and npm first. Use Bash on macOS or Linux, or PowerShell and Git for Windows on Windows. **Inspect [install.sh](install.sh) or [install.ps1](install.ps1) before piping it to a shell.** These shortcuts execute the current script from `main` with your permissions. To run exactly what you reviewed, download the script and run that local copy instead.
+
+**macOS or Linux** — choose one:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/install.sh | bash
 ```
 
-### Windows (PowerShell)
+```bash
+wget -qO- https://raw.githubusercontent.com/xxpisal/lyra/main/install.sh | bash
+```
+
+**Windows** — PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/xxpisal/lyra/main/install.ps1 | iex
 ```
 
-### Updating Lyra
+The scripts clone or update `~/.lyra`, install dependencies, prepare the model catalog and put a launcher in `~/.local/bin`. They can update your shell profile or Windows user `PATH`. Reopen the terminal if needed. Set `LYRA_HOME` and `LYRA_BIN_DIR` before installation to change those paths. Use a dedicated directory: reinstalling can discard local lockfile edits.
 
-```bash
-lyra update
-# force full dependency reinstall + model catalog refresh:
-lyra update --full
-```
+</details>
 
-`lyra update` discards local `package-lock.json` changes left by npm, then fast-forwards. Other local edits still block the pull.
+<details>
+<summary><strong>Bun and Deno projects</strong> — keep Node.js installed</summary>
 
-### Manual Install From Source
+These are alternative ways to launch the Node.js CLI, not verified native Bun or Deno runtimes.
 
-```bash
-git clone https://github.com/xxpisal/lyra.git ~/.lyra
-cd ~/.lyra
-npm ci --ignore-scripts
-npm --prefix packages/ai run hydrate-model-data
-mkdir -p ~/.local/bin
-ln -sf "$PWD/lyra.sh" ~/.local/bin/lyra
-```
+**Bun as package manager:** run `bun add -g @pisal.inc/lyra`, put Bun's global bin directory on `PATH`, then run `lyra --version`. Keep Node.js on `PATH` for the launcher.
 
-Verify your summoning:
-
-```bash
-lyra --version
-# lyra 1.1.2
-```
-
-### First Run & Sign-In
-
-```bash
-cd /path/to/your/project
-lyra
-```
-
-Inside Lyra, run `/login` to connect your provider (Anthropic, OpenAI/Codex, GitHub Copilot, Google, or any custom OAuth 2.0 + PKCE provider), or export an API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc.). Use `/logout` to disconnect.
-
-You can also run Lyra directly as a Pi extension:
-
-```bash
-./pi-test.sh -e packages/super-harness/src/extension.ts
-```
-
----
-
-## 02 · The Constellation (Built-in Sub-Harnesses)
-
-```text
-                      ✦ User Request ✦
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────────┐
-│             LYRA — Super Harness Router (v1.1.2)            │
-│  1. In context?          -> Answer directly (0 tools)       │
-│  2. Quick 1-2 file edit? -> Direct gated read/edit/write    │
-│  3. Broad / bash work?   -> Dispatch to specialist harness  │
-│  • Auto-loads .pi/feature-map.json & .pi/decisions.json     │
-└────────────────────────────┬────────────────────────────────┘
-                             │
-         ┌───────────────────┼───────────────────┐
-         ▼                   ▼                   ▼
-   Single / Chain      Parallel Fan-Out    Swarm + Triage
-  (phased handoff)    (bounded workers)   (surface + pattern)
-         │                   │                   │
-         ▼                   ▼                   ▼
-┌─────────────────────────────────────────────────────────────┐
-│                 Isolated Sub-Harness Realm                  │
-│  • Least-privilege tool loadout + auto fast-tier fallback   │
-│  • Outgoing Aegis: permissionGate + anti-slop qualityGate   │
-│  • Incoming Aegis: prompt-injection inputFirewall + 12k cap │
-│  • Live token/cost budget + compaction + cache warming      │
-└─────────────────────────────────────────────────────────────┘
-```
-
-Lyra commands **9 built-in specialists** and can synthesize new ephemeral or persistent domain harnesses on demand via `create_harness`:
-
-| Star | Role | Tool Loadout | Guardrails | Tier |
-|------|------|--------------|------------|------|
-| `coding` | Software engineering, root-cause edits, builds, refactoring | `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls` | `block_destructive`, anti-slop `qualityGate` | `deep` |
-| `research` | Read-only codebase exploration & architecture audits | `read`, `grep`, `find`, `ls` | `readonly_only`, `inputFirewall` (`flag`) | `fast` |
-| `verify` | Independent build, lint, typecheck, and test proof (no edits) | `read`, `grep`, `find`, `ls`, `bash` | `block_destructive` | `balanced` |
-| `reviewer` | Backpressure code review for abstraction decay & complexity | `read`, `grep`, `find`, `ls`, `bash` | `block_destructive`, `inputFirewall` (`flag`) | `balanced` |
-| `statechart` | pstack state-machine modeling (states, guards, retries, races) | `read`, `grep`, `find`, `ls` | `readonly_only`, `inputFirewall` (`flag`) | `balanced` |
-| `browser` | Live web inspection & browser automation via MCP tools | MCP browser tools + `read` | `block_destructive`, `inputFirewall` (`redact`) | `balanced` |
-| `security` | Read-only CVE, advisory, log, and incident investigation | `read`, `grep`, `find`, `ls` | `readonly_only`, `inputFirewall` (`redact`) | `balanced` |
-| `triage` | Swarm judge (`page_now`, `queue_review`, `clean_run`, `degraded`) | `none` | `readonly_only`, deterministic all-clear guard | `fast` |
-| `general` | Pure reasoning, writing, planning, and Q&A | `none` | `readonly_only` | `fast` |
-
----
-
-## 03 · Battle Formations (Slash Commands)
-
-### Engineering Loops
-
-| Command | Formation | Best For |
-|---------|-----------|----------|
-| `/factory <task>` | `scout` -> `implement` -> parallel `verify` + `reviewer` -> fix loop (max 2 rounds) | Production features, schemas, APIs, long-lived code |
-| `/prototype <task>` | Direct `coding` + quick smoke check | Fast experiments & low-expected-pain prototypes |
-| `/phased <task>` | 3-phase chain (`scout` -> `implement` -> `verify`, `maxRetries: 1`) | Multi-step changes needing clean phase context |
-| `/high-trust <task>` | `scout` -> `implement` -> `verify` -> fix until green | High-confidence bug fixes and refactors |
-| `/pstack <flow>` | `statechart` -> `check_statechart` -> Mermaid `stateDiagram-v2` | Modeling retries, timeouts, UI flows, and race conditions |
-| `/swarm <goal>` | Parallel surface + cross-surface pattern agents -> `triage` judge | Post-deploy checks, CVE audits, incident triage |
-
-### Constellation & Project Commands
-
-| Command | Action |
-|---------|--------|
-| `/harnesses` | List all registered sub-harnesses (built-in, user, project, ephemeral) |
-| `/harness <id \| auto>` | Pin routing to one specialist (`/harness auto` returns to auto-routing) |
-| `/promote <id> [user \| project]` | Persist an ephemeral harness to `~/.pi/agent/harnesses/` or `.pi/harnesses/` |
-| `/audit` | Detect duplicate or overlapping harnesses to keep the roster sharp |
-| `/decisions` | Inspect architectural decisions recorded in `.pi/decisions.json` |
-| `/features` | Inspect the project's feature map in `.pi/feature-map.json` |
-| `/undo` | Restore the workspace to the git checkpoint taken before the last mutating sub-harness run |
-| `/learn <rule>` | Save a 1-line project convention into `.pi/decisions.json` for future sessions |
-| `/budget [usd \| tokens <n> \| monthly <usd> \| off]` | View or set a session USD/token cap, or a saved monthly factory budget (`/budget monthly 100`, `/budget monthly off`) |
-| `/providers [reset]` | View authenticated provider health (`ok` / `cooldown` / `exhausted`) and failover order |
-| `/login` / `/logout` | Manage provider OAuth & API credentials |
-
-### Context profiling
-
-Expand an `invoke_harness` result to see each specialist's largest single prompt (including cached tokens), successful `read` calls, repeated reads, and total and peak tool-result text lengths. Budget errors include the same counters. Text lengths count UTF-16 units, not tokens, and exclude images.
-
-A repeat means a successful read used the same path, offset and limit as an earlier successful read in that attempt. It does not mean the content was unchanged. Retry and fallback attempts start fresh read histories; totals add across attempts and peaks keep the largest observation. The profile contains only numbers. It never suppresses a read or changes tool output.
-
-### Reusing repeated reads
-
-Specialists still execute every `read`. In the outgoing model request, Lyra can replace a duplicate text result of at least 1,024 characters with a short reference. The earlier full result must still be present, and the path, offset, limit and displayed text must match exactly. Changed content stays in full. Lyra keeps original tool results in the session and counts their full text in the profile, so `repeats` is not a savings estimate.
-
-Reuse is limited to consecutive read-only batches. A new user message, another tool, an incomplete batch, an error, a truncation notice or a firewall warning breaks the chain. Lyra rebuilds matches for each request, so removing the original during compaction makes the next surviving result appear in full.
-
-### Source checks between specialists
-
-In a chain, cite a file in the handoff note with a relative path such as `src/auth.ts:42`. When the next specialist receives that note, Lyra checks up to four eligible files against the preceding phase's complete reads. The check compares the whole file, not the line number. Both phases must have read access without extra approval and use the same working directory.
-
-- `Source matches` means the file matched the read text at handoff time. It does not verify the conclusion.
-- `Recheck source` means the file changed or Lyra could not safely confirm a match.
-- No status means unchecked. This includes older notes, partial reads, oversized files, and chains that request only `{previous_full}`.
-
-Only the source status is added to the next prompt, not another copy of the file. The check uses an in-memory record of up to 16 recent files (16 KiB each) per attempt. No source cache is saved. Handoff text stays literal: placeholders inside a specialist's answer are not expanded again.
-
-### Offline harness evaluation
-
-Run `/evaluate` before a change, then run it again with the updated Lyra loaded. It checks read-only permissions, package installation policy, the input firewall, Markdown rules, token limits and handoff extraction. It compares against the previous run of the same suite and lists regressions and recoveries.
-
-- `/insights` shows how often each check failed across comparable runs.
-- `/improve` ranks current failures by frequency and suggests what to inspect. It does not edit code.
-
-These commands do not call a model, run project scripts or score generated code. Only `/evaluate` writes history: `.pi/evaluations.json` holds the latest 30 runs with suite IDs, timestamps and failed check IDs. To keep history local in other projects, ignore that file and `.pi/evaluations.json.lock` in Git.
-
-### Coding evaluation (opt-in)
-
-`/evaluate coding` asks for confirmation before sending five fixed challenges to the selected model **in one request**. This can incur a charge. Lyra checks the estimated cost against the remaining session budget, but the actual charge can differ. The request includes no tools, conversation or project files.
-
-| Challenge | What Lyra checks |
-|---|---|
-| Algorithm | Compute the length of overlapping intervals and supply accurate regression tests. |
-| Debugging | Fix a transaction balance that counts retries twice or skips transaction ID zero. |
-| Refactoring | Simplify nested shipping rules without changing fees at boundary values. |
-| Architecture | Propose a checkout dependency graph with correct wiring, no cycles and no indirect dependencies from the core to the payment SDK. |
-| Test generation | Write cache tests that detect four faulty implementations of expiry and overwrites. |
-
-Each submitted JavaScript function runs in a separate QuickJS worker with time and memory limits. Lyra grades results, import edges and test cases independently. Reports show per-task scores and a total across 34 checks. An omitted section loses its own checks. These are focused examples, not an overall skill rating. The five-task `coding-v2` suite starts a new baseline; it never compares scores against single-task `coding-v1` runs.
-
-`/insights coding` and `/improve coding` read saved results for the same suite, provider and model without another request. Coding runs share the 30-run history above and also record provider and model IDs. They do not store generated code or tests.
-
-### Failure memory
-
-`/lessons` lists offline checks that failed on at least two consecutive runs of the current suite. `/lessons coding` does the same for the selected provider, model and coding suite. Each entry includes the streak and a suggested fix. A pass clears that check's streak. Both commands read the project's existing 30-run history without making model calls or writing files.
-
-For example, if `debugging.retry` fails twice in a row, Lyra can remind the model to check duplicate and reordered inputs. Normal conversations receive up to three built-in reminders, one per affected task. A completely failed task may be a missing answer, so it cannot trigger an automatic reminder. No stored text goes into these reminders, and they never change the benchmark prompt.
-
-### Verify an improvement
-
-- **Offline:** Run `/evaluate`, inspect failures with `/improve`, then make the fix and reload Lyra. Run `/improve verify` **before** saving another evaluation. It compares the loaded harness against the most recent saved baseline for that suite. It does not apply fixes.
-- **Coding:** When `/lessons coding` shows recurring failures that qualify for automatic reminders, run `/improve verify coding`. Lyra previews the reminders and asks before one potentially billable request. The trial sends the same five tasks with those reminders as separate system instructions. It compares against the latest unguided result for that suite, provider and model.
-
-Both trials report which targeted checks recovered, which still fail and whether any previously passing check regressed. New failures take priority over a higher total score. Trials do not write evaluation history or clear lessons. One run cannot establish that the change caused the result. Use `/evaluate` or `/evaluate coding` to save a fresh standard baseline.
-
-### Example Invocations
-
-```text
-/pstack checkout payment flow with retries and timeout
-/factory add rate limiting to the login endpoint
-/swarm investigate post-deploy 500 error spike across auth and API logs
-/prototype test a compact diff viewer behind a feature flag
-/audit
-```
-
-Headless factory:
-
-```bash
-lyra factory "add rate limiting to the login endpoint"
-lyra factory --monthly-budget 100 "add rate limiting to the login endpoint"
-lyra factory --issue 12
-lyra factory --issue 12 --dry-run
-# or:
-lyra --mode json -p "/factory add rate limiting to the login endpoint"
-```
-
-Headless runs exit `0` only when verification passes. After the agent loop, Lyra runs the detected project checks in the shell and trusts those exit codes (`--no-verify-gate` skips that step). A failed check, error, budget stop, token cap, monthly cap, or exhausted fix-round cap exits non-zero. Monthly spend is always logged to `~/.lyra/factory-ledger.jsonl`. The USD cap is optional: `--monthly-budget <usd>` overrides `LYRA_MONTHLY_BUDGET_USD`, which overrides the saved `/budget monthly` value. With none of those set, factory runs uncapped and the status strip shows spend only (for example `$12.40`).
-
-### Router Tools
-
-| Tool | Role |
-|------|------|
-| `invoke_harness` | Execute sub-harnesses in `single`, bounded `parallel`, or phased `chain` mode (`{previous}`, `{handoff_notes}`, `maxRetries`) |
-| `create_harness` | Synthesize a new specialized sub-harness on demand (ephemeral or saved) |
-| `promote_harness` | Promote an ephemeral sub-harness to persistent disk storage |
-| `delete_harness` | Remove an ephemeral or saved sub-harness (built-ins stay protected) |
-| `list_harnesses` | Inspect registered sub-harnesses and their tool loadouts |
-| `run_swarm` | Fan out `surfaceTasks` + `patternTasks` into a deterministic `triage` judge |
-| `audit_harnesses` | Score overlap across registered harnesses (domains, tools, descriptions) |
-| `check_statechart` | Deterministically validate reachability, dead-ends, and edges; render Mermaid `stateDiagram-v2` |
-| `record_decision` | Append an architectural decision (`expectedPain`, rationale, files) to `.pi/decisions.json` |
-| `get_feature_map` | Read `.pi/feature-map.json` |
-
----
-
-## 04 · Aegis Protocol (Two-Sided Guardrails)
-
-Every sub-harness created via `create_harness` inherits safe defaults automatically (`applyBestPracticeDefaults`).
-
-### Outgoing Shield (`tool_call`)
-- **`permissionGate`**:
-  - `readonly_only` — blocks `write`, `edit`, `bash`, `powershell`.
-  - `block_destructive` — blocks destructive shell commands (`rm -rf`, `git reset --hard`, `git push --force`, `sudo`) and sensitive paths (`.env`, `.git/config`, SSH keys), plus custom regex rules.
-  - `ask_first` — prompts for interactive confirmation before mutating tools.
-  - `allow_all` — unrestricted.
-- **`qualityGate`** (deterministic anti-slop checks on `write`/`edit`):
-  - `blockUnsolicitedMarkdown` — blocks stray `.md` files (allows `README.md`, `CHANGELOG.md`, `AGENTS.md`, `CLAUDE.md`, or allowlisted patterns).
-  - `blockZeroDelayTimers` — blocks `setTimeout(..., 0)` / `requestAnimationFrame` / `requestIdleCallback` timing hacks.
-  - `blockLegacyPythonIdioms` — blocks Python 2 regressions (`class Foo(object):`, `"%s" % ...`).
-  - `maxNestingDepth` — caps control-flow nesting depth (default `6`).
-  - `maxFunctionLines` & `forbiddenImports` — optional function-size and module-boundary enforcement.
-
-### Incoming Firewall (`tool_result`)
-- **`inputFirewall`**: screens untrusted external text (CVEs, issues, web pages, logs) for prompt injections (`"ignore previous instructions"`, `"note to AI agents"`, secret exfiltration, pipe-to-shell, fake role overrides) plus custom `extraPatterns`:
-  - `flag` — prepends an untrusted-data warning banner.
-  - `redact` — replaces injected lines with `[REDACTED BY PROMPT INJECTION FIREWALL]`.
-  - `block` — blocks the entire tool result.
-- **`maxToolResultChars`**: caps oversized tool outputs at the source (default `12,000` chars).
-
----
-
-## 05 · Grimoire (Configuration & OAuth)
-
-### Model Tiering & Auto Fast-Fallback
-
-`tier: "fast"` harnesses (`research`, `triage`, `general`) automatically pick a cheaper same-provider fast model (`haiku`, `flash`, `mini`, `nano`, `lite`) when no override is configured. You can also pin tiers explicitly:
-
-```bash
-export LYRA_MODEL_FAST="anthropic/claude-haiku-4-5"
-export LYRA_MODEL_BALANCED="anthropic/claude-sonnet-4-5"
-export LYRA_MODEL_DEEP="anthropic/claude-opus-4-5"
-```
-
-Single-model medium effort (no automatic fast-tier downgrade):
-
-```bash
-export LYRA_DISABLE_FAST_FALLBACK=1
-export LYRA_PIN_THINKING=medium
-```
-
-Select Grok 4.7 as the session model (`--model xai/grok-4.7` or your default). Pinning `LYRA_MODEL_FAST`, `LYRA_MODEL_BALANCED`, and `LYRA_MODEL_DEEP` to the same model ID also keeps every specialist on that model.
-
-### Custom Sub-Harnesses
-- **Global:** `~/.pi/agent/harnesses/<id>.json`
-- **Project:** `.pi/harnesses/<id>.json` (trust-gated)
+**Deno task:** with Node.js and npm installed, add this task to `deno.json`:
 
 ```json
 {
-  "id": "sql-auditor",
-  "name": "SQL Migration Auditor",
-  "description": "Audits Postgres migrations for lock hazards and unsafe DDL",
-  "domains": ["postgres", "sql", "migrations"],
-  "systemPrompt": "Inspect SQL migrations and flag table-rewrite or lock hazards.",
-  "tools": { "kind": "preset", "preset": "readonly" },
-  "tier": "fast",
-  "permissionGate": { "kind": "readonly_only" },
-  "tokenBudget": { "maxTotalTokens": 100000 }
+  "tasks": {
+    "lyra": "npm exec --package=@pisal.inc/lyra -- lyra"
+  }
 }
 ```
 
-### Feature Map (`.pi/feature-map.json`) & Decisions (`.pi/decisions.json`)
-- `.pi/feature-map.json` maps user-facing features to entry files and verification commands.
-- `.pi/decisions.json` stores architectural decisions (`record_decision`) and surfaces them automatically in Lyra's system prompt.
+Run `deno task lyra`. Review any npm install prompt. Deno starts npm; the resulting Node.js process runs with your shell permissions, not inside Deno's permission system.
 
-### Custom OAuth 2.0 / PKCE Providers
+</details>
 
-Add any OAuth 2.0 + PKCE OpenAI-compatible provider to `~/.pi/agent/oauth-providers.json` to make it appear in `/login`:
+<details>
+<summary><strong>Manual source setup, updates and removal</strong></summary>
 
-```json
-[
-  {
-    "id": "my-provider",
-    "name": "My Provider (OAuth)",
-    "baseUrl": "https://api.example.com/v1",
-    "authorizationUrl": "https://auth.example.com/oauth/authorize",
-    "tokenUrl": "https://auth.example.com/oauth/token",
-    "clientId": "your-client-id",
-    "scopes": ["openid", "offline_access"],
-    "models": [{ "id": "my-model-1", "name": "My Model 1" }]
-  }
-]
-```
+For development, clone into a fresh directory. Run these commands from the same terminal:
 
----
-
-## 06 · Banish (Uninstall)
-
-**macOS & Linux:**
-```bash
-curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.sh | bash
-# include --purge-all to also remove ~/.pi/agent/harnesses & oauth-providers.json:
-curl -fsSL https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.sh | bash -s -- --purge-all
-```
-
-**Windows (PowerShell):**
-```powershell
-irm https://raw.githubusercontent.com/xxpisal/lyra/main/uninstall.ps1 | iex
-```
-
----
-
-## 07 · Forge (Development & Testing)
-
-```bash
-npm install --ignore-scripts
+```sh
+git clone https://github.com/xxpisal/lyra.git lyra-src
+cd lyra-src
+npm ci --ignore-scripts
 npm --prefix packages/ai run hydrate-model-data
-npm --prefix packages/super-harness run build
-cd packages/super-harness && node ../../node_modules/vitest/dist/cli.js --run
-npm run check
 ```
 
-Super Harness source lives in [`packages/super-harness`](packages/super-harness).
+Run `./lyra.sh` on macOS or Linux, or `.\lyra.cmd` on Windows. To work in another project, launch the script by absolute path from that project. For a manual checkout, set `LYRA_HOME` to its absolute path before using the source updater. See [development checks](packages/super-harness/README.md#maintainer-commands).
 
----
+| Installation | Update | Remove |
+| --- | --- | --- |
+| npm | `npm install -g @pisal.inc/lyra@latest` | `npm uninstall -g @pisal.inc/lyra` |
+| Bun | `bun add -g @pisal.inc/lyra@latest` | `bun remove -g @pisal.inc/lyra` |
+| Source installer | `lyra update` or `lyra update --full` | Review and run [uninstall.sh](uninstall.sh) or [uninstall.ps1](uninstall.ps1) from outside the checkout. |
 
-<div align="center">
+Source updates **discard changes to `package-lock.json`** before a fast-forward pull. Other edits can block the update. `--full` forces dependency installation and a model catalog refresh.
 
-✦  *Crafted by **Pisal HENG** ([@xxpisal](https://github.com/xxpisal))*  ✦
-*Contributor: **Abell***
-*Built on **[Pi](https://pi.dev)** (`@earendil-works/pi-coding-agent`) by Mario Zechner / Earendil Works*
-*MIT License*
+Back up local work and check `LYRA_HOME` and `LYRA_BIN_DIR` before uninstalling. The scripts delete the launcher, **entire installation directory** and Lyra cache. The default `~/.lyra` may also contain your factory ledger and budget. For a manual clone, remove only your own checkout and launcher. Package removal does not clear Pi credentials.
 
-</div>
+The source uninstallers normally leave Pi settings alone. `--purge-all` (Bash) or `-PurgeAll` (PowerShell) also deletes custom harnesses and `oauth-providers.json` from the Pi agent directory. This is not a full account wipe.
+
+</details>
+
+## First task
+
+Open a project you trust:
+
+```sh
+cd /path/to/project
+lyra
+```
+
+Use `/login` to connect a provider, then `/model` to choose a model. If your provider supports API keys, you can instead set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` before starting Lyra. See [accounts](packages/super-harness/README.md#oauth-accounts) and [custom OAuth providers](packages/super-harness/README.md#custom-oauth-providers).
+
+Try a question before making edits:
+
+```text
+Where does this project validate user input? Show the entry point and one test.
+Cite file paths and line numbers. Don't change anything.
+```
+
+Check the cited files. Type `/` to browse commands or press `F1` for shortcuts. Model requests can cost money and send code or tool output to your provider. `/budget 5` sets a session limit of 5 USD based on observed usage, not a guaranteed billing ceiling.
+
+## Walkthrough: prevent a duplicate payment
+
+Suppose checkout times out, the customer retries, and the original payment succeeds late. Can both requests charge the order? In a project with a checkout flow, run these steps one at a time.
+
+1. **Find the code.** Run `/graph search checkout`, then `/impact src/checkout.ts` using a path from the results. The scan suggests affected callers and tests; it doesn't run them.
+2. **Model the failure.** Ask Lyra to draw the flow before editing:
+
+   ```text
+   /pstack Checkout payment: timeout after authorization, retry, then a late success callback
+   ```
+
+   Look for two paths to a charge. The `statechart` specialist maps events and conditions. `check_statechart` checks the proposed diagram for missing targets, unreachable states and dead ends. It can't prove that the code prevents a second charge.
+3. **Define the expected behavior.** Run `/tdd Checkout retries must not charge the same order twice`. Review the failing test, the change and the rerun. For a larger change, use `/factory <task>` instead to request separate verification and review.
+4. **Review the result.** Use `/changes` for captured edits and `git status` and `git diff` for the working tree. Inspect new files and actual test output. A worker returning a report doesn't mean the checks passed.
+
+For a change that needs agreement first, use `/workflow guided`, then `/grill`, `/prd` and `/slice`. [Save the reviewed plan](packages/super-harness/README.md#plan-and-track-a-change) before approving it on `/board`. Approval alone doesn't execute tasks.
+
+### Run factory from the shell
+
+```sh
+lyra factory --monthly-budget 100 "Prevent duplicate charges when checkout retries"
+```
+
+Headless factory requires a successful verifier report, reviewer approval and passing project checks by default. It runs detected checks **in your shell**. Missing checks also fail the run. Interactive `/factory` and `--no-verify-gate` skip the shell checks; a successful report alone is **unverified**. The monthly limit checks recorded spend before starting, not the final cost.
+
+`lyra factory --issue 12 --dry-run` reads a GitHub issue using authenticated `gh` and checks the working tree. **Without `--dry-run`, a successful run with changes stages all changes, commits, pushes and opens a pull request.** See [factory checks and publication](packages/super-harness/README.md#headless-factory-and-session-caps).
+
+## How Lyra works
+
+```mermaid
+flowchart TD
+    Request[Your request] --> Router[Pi session with Lyra routing]
+    Router --> Direct[Answer or use local file tools]
+    Router --> Workers[One specialist, a sequence, or parallel workers]
+    Workers --> Reports[Reports, evidence and usage]
+    Direct --> Review[Your review]
+    Reports --> Review
+    Reports -->|Headless factory by default| Checks[Run project checks on the host]
+    Checks --> Review
+```
+
+The parent model can search and edit files directly. It uses `invoke_harness` to delegate work or `run_swarm` to compare findings across several investigations. The nine built-in specialists have separate conversations and different tools:
+
+| Specialists | Work and tools |
+| --- | --- |
+| `research`, `security`, `statechart` | Read and search files to trace code, investigate incidents or model behavior. |
+| `coding` | Read, edit and write files; run shell commands. |
+| `verify`, `reviewer` | Run checks or inspect the diff using file search and the shell. Neither has an edit tool, but shell commands can change files. |
+| `browser` | Read files and use browser tools when available to the worker. |
+| `triage`, `general` | Judge investigation reports or reason about a question without tools. |
+
+Workers normally share your working directory. Tool policies screen calls and results, but **separate sessions and Git checkouts are not sandboxes**. [Night Shift](packages/super-harness/README.md#night-shift) requires a configured sandbox for each confirmed batch. See [security boundaries](packages/super-harness/README.md#security-boundaries), [custom specialists](packages/super-harness/README.md#harness-definitions) and [model selection](packages/super-harness/README.md#models-and-thinking).
+
+## Slash commands
+
+The [curated menu](packages/super-harness/src/command-menu.ts) groups 69 commands. Eight more cover dependency analysis, checkpoints, experiments and test evidence. Expand a group below. Replace `<values>` and omit optional `[arguments]` when not needed. In multi-field examples, type the `|` separators literally.
+
+<details>
+<summary><strong>Sessions</strong> — start, branch, resume and undo</summary>
+
+| Command | Purpose |
+| --- | --- |
+| `/new` | Start a fresh conversation. |
+| `/resume` | Reopen a saved session. |
+| `/session` | Show session details and statistics. |
+| `/name <name>` | Rename this session. |
+| `/tree` | Navigate branches of the conversation. |
+| `/fork` | Start a branch from an earlier user message. |
+| `/clone` | Duplicate the session at its current position. |
+| `/compact [instructions]` | Summarize older messages to free context. |
+| `/undo` | Restore the last available pre-delegation Git checkpoint. This can overwrite tracked edits and delete new untracked files. |
+| `/quit` | Exit Lyra. |
+
+</details>
+
+<details>
+<summary><strong>Models and providers</strong> — sign-in, reasoning, usage and limits</summary>
+
+| Command | Purpose |
+| --- | --- |
+| `/login [provider]` | Connect a provider. |
+| `/logout` | Remove a provider credential. |
+| `/accounts`, `/accounts list` | Manage logins or inspect active accounts and priorities. |
+| `/model [provider/model]` | Choose the session model. |
+| `/thinking [level]` | Select a supported reasoning level. |
+| `/scoped-models` | Choose models for quick switching. |
+| `/providers [reset]` | Show provider status and fallback order or reset local observations. |
+| `/health [reset]` | Alias for `/providers`; does not probe connectivity. |
+| `/fallback`, `/fallback order <provider/id,provider/id>`, `/fallback on`, `/fallback off` | Inspect or configure replacement models. Review [destination and cost permissions](packages/super-harness/README.md#model-fallback) first. |
+| `/usage [provider-id]` | Show local token counts and request supported live quotas. |
+| `/budget`, `/budget 5`, `/budget tokens 50000`, `/budget off` | Inspect or limit session usage. `/budget monthly 100` saves a factory start limit; `/budget monthly off` clears it. |
+
+</details>
+
+<details>
+<summary><strong>Specialists and execution</strong> — routing, background work and implementation</summary>
+
+| Command | Purpose |
+| --- | --- |
+| `/harnesses` | List available specialists. |
+| `/harness <id>`, `/harness auto` | Prefer one specialist or restore automatic routing. |
+| `/promote <id> [scope]` | Save a temporary specialist to `user` or `project` storage. |
+| `/agy status` | Inspect the optional external Antigravity specialist's routing status. |
+| `/parallel status`, `/parallel limit 2`, `/parallel off`, `/parallel on` | Inspect, cap, serialize or restore concurrent workers. |
+| `/tasks start <goal>`, `/tasks list`, `/tasks show <id>`, `/tasks cancel <id>` | Manage one background research job at a time. |
+| `/dashboard show`, `/dashboard hide`, `/dashboard status` | Monitor workers and cost. `/dashboard web` starts a confirmed local view; keep its URL private and use `/dashboard stop` to close it. |
+| `/prototype <task>` | Request a quick implementation and smoke test. |
+| `/phased <task>` | Pass research findings to coding, then verification. |
+| `/factory <task>` | Request implementation, independent checks, review and fixes. |
+| `/swarm <goal>` | Investigate several areas in parallel and triage the findings. |
+
+</details>
+
+<details>
+<summary><strong>Planning and quality</strong> — requirements, task board and Night Shift</summary>
+
+| Command | Purpose |
+| --- | --- |
+| `/workflow status`, `/workflow recommend <task>` | Inspect planning state or ask for guidance. Choose `/workflow direct`, `/workflow guided` or `/workflow autonomous`. |
+| `/grill <topic>`, `/grill`, `/grill status` | Start or continue a requirements interview, or inspect the brief. |
+| `/prd [notes]`, `/prd set <text>`, `/prd status` | Draft, save or inspect a product requirements document. |
+| `/slice [notes]`, `/slice set <JSON array>`, `/slice status` | Propose, save or inspect independently testable tasks. |
+| `/board`, `/board show <id>`, `/board approve`, `/board accept <id>` | Check readiness and evidence, approve the plan or accept a task. Acceptance does not merge files. |
+| `/tdd <target or taskId> [notes]` | Request a failing test, a minimal fix and a refactor with reruns. |
+| `/qa [taskId or notes]`, `/qa checklist [taskId]` | Request quality evidence or print the checklist without a model. |
+| `/architect <area or taskId> [focus]` | Request a read-only investigation of module design and tests. |
+| `/nightshift preview [count]`, `/nightshift run [count]` | Preview or confirm one sandboxed batch of 1–8 eligible tasks. Requires [setup](packages/super-harness/README.md#docker-provisioning) to run. |
+
+</details>
+
+<details>
+<summary><strong>Workspace</strong> — changes, project context and monitoring</summary>
+
+| Command | Purpose |
+| --- | --- |
+| `/changes` | Review captured file edits from the last completed run. Shell changes may be missing. |
+| `/workspaces on`, `/workspaces off`, `/workspaces list` | Toggle separate parallel checkouts or find retained copies for manual integration and cleanup. |
+| `/features` | Inspect `.pi/feature-map.json` for entry points and checks. |
+| `/decisions` | Read decisions recorded in `.pi/decisions.json`. |
+| `/pstack <flow>` | Request a checked Mermaid state diagram, rules and possible failure paths. |
+| `/performance`, `/performance adaptive on`, `/performance adaptive off` | Review worker timing and cost or toggle adaptive routing. |
+| `/subscribe checks`, `/subscribe report`, `/subscribe remind 15m` | Watch recognized failed test commands, report a CI failure manually or set a reminder. Use `/subscribe status`, `/subscribe review` or `/subscribe cancel`. No CI polling. |
+
+</details>
+
+<details>
+<summary><strong>Memory and evaluation</strong> — conventions, recurring failures and benchmarks</summary>
+
+| Command | Purpose |
+| --- | --- |
+| `/memory add <fact>`, `/memory lesson <text>`, `/memory search <topic>`, `/memory review` | Save or review private project notes. Relevant notes may reach the model. |
+| `/learn <rule>` | Save a one-line project convention in `.pi/decisions.json`. |
+| `/evaluate [coding]` | Save offline policy results or confirm a billable five-task coding evaluation. |
+| `/insights [coding]` | Summarize failures across comparable runs. |
+| `/lessons [coding]` | Show consecutive misses and suggested fixes. |
+| `/improve [coding]`, `/improve verify [coding]` | Rank fixes or compare a trial with the saved baseline. Coding trials can cost money. |
+| `/benchmark report`, `/benchmark history`, `/benchmark compare [50]`, `/benchmark installed [50] [claude]`, `/benchmark cancel` | Read results, compare 10 or 50 tasks, or stop further work. Runs can incur charges. [Installed comparisons](packages/super-harness/README.md#installed-clis) require external spending limits. |
+
+</details>
+
+<details>
+<summary><strong>Security and recovery</strong> — trust, interrupted calls and review</summary>
+
+| Command | Purpose |
+| --- | --- |
+| `/trust` | Save Pi's project trust decision for future sessions. |
+| `/high-trust <task>` | Request scouting, implementation, verification and fixes. Does not grant permissions. |
+| `/audit` | Find overlapping specialist definitions, not security events. |
+| `/recovery inspect`, `/recovery ack <id>`, `/recovery resume`, `/recovery discard` | Check interrupted calls, acknowledge inspected effects, confirm a follow-up or hide progress. [Inspect actual state first](packages/super-harness/README.md#recovery); a missing result does not mean failure. |
+
+</details>
+
+<details>
+<summary><strong>Settings and utilities</strong> — appearance, shortcuts and sharing</summary>
+
+| Command | Purpose |
+| --- | --- |
+| `/settings` | Open Pi settings. |
+| `/appearance` | Choose a theme and adjust layout, icons and motion. |
+| `/hotkeys` | Show keyboard shortcuts. |
+| `/reload` | Reload extensions, shortcuts, skills, prompts, themes and context files. |
+| `/copy` | Copy the last agent reply. |
+| `/export [path]` | Export HTML by default or use a `.jsonl` path for session data. |
+| `/import <path.jsonl>` | Import a session with its original ID and working directory. |
+| `/share` | Share a session via Radius or a GitHub gist. Check for sensitive content first. |
+| `/changelog` | Read release notes. |
+| `/bug [description]` | Report a bug to the Pi developers. |
+
+</details>
+
+<details>
+<summary><strong>Eight additional commands</strong> — dependency scans, checkpoints, experiments and proof</summary>
+
+| Command | Purpose |
+| --- | --- |
+| `/graph`, `/graph search <fragment>`, `/graph <file>` | Rank imported files, find paths or inspect imports and importers. |
+| `/impact <file>` | Trace direct and indirect importers and suggest relevant tests. |
+| `/architecture` | Report cycles and direct import bans from `.pi/architecture.json`. Unlike `/architect`, this is a local scan. |
+| `/checkpoint save <name> <milestone>`, `/checkpoint recover <name>` | Save a pointer to committed `HEAD` only, or recover it in a separate checkout. Also supports `list`, `show <name>` and `forget <name>`. |
+| `/browser-test` | Confirm one navigation and snapshot against 1–6 expectations. Requires active browser navigation and snapshot tools. |
+| `/alternatives` | Compare two approaches in separate checkouts of the same clean Git commit. Review and integrate manually. |
+| `/contract` | Define a goal, source file, Node test and acceptance criterion. Inspect with `/contract status` or remove with `/contract clear`. |
+| `/proof repro`, `/proof fix`, `/proof status`, `/proof cancel` | Reproduce the agreed failure or try up to two approved fixes. A passing rerun covers only that test. Cancellation does not undo changes. |
+
+The [dependency scans](packages/super-harness/README.md#inspect-dependencies-and-quality) follow literal relative JS/TS imports. Aliases, computed imports and skipped files can hide dependencies.
+
+**Examples with literal separators:**
+
+```text
+/browser-test http://localhost:3000/cart | Cart heading | Checkout button
+/alternatives Speed up cart totals | Existing tests pass | Cache totals | Batch reads
+/contract Fix addition | sum.mjs | sum.test.mjs | Two plus one is three
+/proof repro
+```
+
+Use an idle, trusted interactive session. For [experiments](packages/super-harness/README.md#approved-experiments), review the proposed calls and use a disposable browser. Page content can reach the model. For [proof](packages/super-harness/README.md#reproduce-one-failure), use existing project-relative JS/TS files and a Node `.test` or `.spec` file. Tests run **without a sandbox**. Approve sharing, edits and reruns separately.
+
+</details>
+
+## Further reading
+
+The [Lyra technical guide](packages/super-harness/README.md) covers [configuration](packages/super-harness/README.md#configuration), [budgets](packages/super-harness/README.md#budgets-and-ledger), [worker reports](packages/super-harness/README.md#worker-evidence-and-performance), [evaluation](packages/super-harness/README.md#evaluation) and [embedding Lyra in Pi](packages/super-harness/README.md#cli-and-api).
+
+<img src=".github/assets/lyra-logo.svg" width="24" align="middle" alt="Lyra Pinwheel"> Created by [Pisal HENG](https://github.com/xxpisal) with contributions from Abell. Built on Pi by Mario Zechner and Earendil Works. [MIT license](LICENSE).

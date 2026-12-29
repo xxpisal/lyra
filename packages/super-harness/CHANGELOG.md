@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-30
+
+### Added
+
+- Choose [direct, guided or autonomous work](README.md#engineering-workflow) per session branch with `/workflow`. Use `/grill`, `/prd` and `/slice` to turn requirements into testable tasks, then track dependencies, approvals and evidence on `/board`.
+- [Night Shift](README.md#run-and-review-a-batch) previews ready tasks from an approved autonomous plan. Confirm one batch of up to eight nonconflicting tasks. Each runs in a separate checkout and must pass verification, review and project checks before human acceptance. Lyra never merges the changes for you.
+- Configure a [local Docker image](README.md#docker-provisioning) with `--nightshift-docker-image` or `LYRA_NIGHTSHIFT_DOCKER_IMAGE`. Night Shift runs worker tools and checks without container network access and stops if isolation fails. Images can supply [offline Node dependencies](README.md#offline-node-dependencies). Model requests stay on the host.
+- Use [`/graph`, `/impact` and `/architecture`](README.md#inspect-dependencies-and-quality) to trace imports, find related tests and flag dependency cycles or forbidden imports. `/qa checklist` lists the evidence to collect without calling a model.
+- Define a failure with `/contract`, then use [`/proof`](README.md#reproduce-one-failure) to reproduce it and approve individual edits and reruns. Tests run on the host. [Approved experiments](README.md#approved-experiments) can inspect a local page or compare two implementations in separate checkouts.
+- Save decisions and rejected approaches in [project memory](README.md#project-context-and-private-memory) and search by topic. [`/checkpoint`](README.md#file-changes-and-checkpoints) names a committed revision and can recover it in a separate checkout without changing your working tree.
+
+### Changed
+
+- Native workers count cache reads and writes toward [token budgets](README.md#budgets-and-ledger). When funds or tokens run low, Lyra asks for a final handoff and can reduce the output allowance or stop before another request.
+- [Headless factory runs](README.md#headless-factory-and-session-caps) require explicit evidence of passing checks and reviewer approval after the last coding round. Skipping the shell gate leaves completion marked unverified.
+- [`/recovery inspect`](README.md#recovery) shows recent progress and unresolved calls. After checking their effects, acknowledge each call and confirm `/recovery resume` to continue without replaying it.
+- Prism Twilight replaces the five bundled Lyra themes. The [terminal welcome screen](README.md#terminal-controls) and local web dashboard now show the Pinwheel mark. The terminal hides it when space is tight or icons are off.
+
 ## [1.1.2] - 2026-12-29
 
 ### Added

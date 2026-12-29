@@ -1,5 +1,5 @@
 // Text reports compare observed outcomes, not inferred causes or changes to the harness.
-import { tasks } from "./tasks.ts";
+import { tasksForSuite } from "./tasks.ts";
 import type { Arm, BenchmarkRun, Trial } from "./types.ts";
 
 const arms = ["pi", "lyra"] as const;
@@ -34,7 +34,10 @@ export function formatHistory(history: BenchmarkRun[]): string {
 	const latest = history.at(-1);
 	if (!latest) return "No benchmark runs recorded.";
 	const lines = history.slice(0, -1).map((run) => {
-		const scores = arms.map((arm) => `${names[arm]} ${summarize(run, arm).passed}/${tasks.length}`);
+		const scores = arms.map((arm) => {
+			const { passed, count } = summarize(run, arm);
+			return `${names[arm]} ${passed}/${count}`;
+		});
 		return `${header(run)} | ${scores.join(" vs ")} passed`;
 	});
 	lines.push(formatReport(latest, history));
@@ -46,7 +49,16 @@ function header(run: BenchmarkRun): string {
 }
 
 function summarize(run: BenchmarkRun, arm: Arm) {
-	const totals = { passed: 0, regressions: 0, tokens: 0, cost: 0, elapsedMs: 0, requests: 0, delegations: 0 };
+	const totals = {
+		count: tasksForSuite(run.suite).length,
+		passed: 0,
+		regressions: 0,
+		tokens: 0,
+		cost: 0,
+		elapsedMs: 0,
+		requests: 0,
+		delegations: 0,
+	};
 	for (const trial of run.trials) {
 		if (trial.arm !== arm) continue;
 		if (trial.status === "passed") totals.passed++;
@@ -63,7 +75,7 @@ function summarize(run: BenchmarkRun, arm: Arm) {
 type Totals = ReturnType<typeof summarize>;
 
 function metrics(t: Totals): string {
-	return `${t.passed}/${tasks.length} passed, ${t.regressions} regressions, ${t.tokens} tokens, ${t.requests} requests, ${t.delegations} delegations, cost $${t.cost.toFixed(6)}, duration ${t.elapsedMs} ms`;
+	return `${t.passed}/${t.count} passed, ${t.regressions} regressions, ${t.tokens} tokens, ${t.requests} requests, ${t.delegations} delegations, cost $${t.cost.toFixed(6)}, duration ${t.elapsedMs} ms`;
 }
 
 function signed(value: number): string {
@@ -83,7 +95,7 @@ function pairedResults(run: BenchmarkRun): string[] {
 	const lines = ["Task | Pi | Lyra"];
 	let piOnly = 0;
 	let lyraOnly = 0;
-	for (const { id } of tasks) {
+	for (const { id } of tasksForSuite(run.suite)) {
 		// Each task has exactly one trial per arm; execution order may alternate.
 		const pi = run.trials.find((trial) => trial.task === id && trial.arm === "pi")!;
 		const lyra = run.trials.find((trial) => trial.task === id && trial.arm === "lyra")!;

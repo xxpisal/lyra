@@ -26,8 +26,10 @@ export interface Trial {
 	delegations: number;
 }
 
+export type BenchmarkSuite = "engineering-v1" | "engineering-50-v1";
+
 export interface BenchmarkRun {
-	suite: "engineering-v1";
+	suite: BenchmarkSuite;
 	model: string;
 	thinking: string;
 	date: string;

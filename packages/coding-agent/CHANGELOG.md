@@ -4,11 +4,15 @@
 
 ### New Features
 
-- **Unified Tool Execution** — Transparent left-rail layouts, status colors, compact previews and expandable results across built-in tools, MCP and specialists.
-- **Live Agent Dashboard** — Monitor agent activity, token consumption, execution time and cost from the terminal or an authenticated local web dashboard.
-- **Intelligent Recovery** — Improved [provider fallback](../super-harness/README.md#model-fallback-and-health), budget forecasting and [confirmed task continuation](../super-harness/README.md#interrupted-tools).
-- **Interactive Code Review** — Review individual files, selectively restore verified edits and retain backups.
-- **Background Research and Project Memory** — Run cancellable research and save [confirmed project knowledge](../super-harness/README.md#project-memory-and-session-controls).
+- **Unified Tool Execution** — Built-in tools, MCP calls and Lyra specialists share compact previews with a status-colored left border. [Expand tool output](docs/keybindings.md#display-and-message-queue) for details.
+- **Live Agent Dashboard** — Lyra’s [`/dashboard`](../super-harness/README.md#terminal-controls) shows agent activity, elapsed time, tokens and cost in the terminal or a read-only local web view.
+- **Model Fallback and Recovery** — In Lyra, configure [opt-in model fallback](../super-harness/README.md#model-fallback) and [resume interrupted work](../super-harness/README.md#recovery) after checking for side effects. Lyra doesn’t replay interrupted calls.
+- **Interactive Code Review** — Lyra’s [`/changes`](../super-harness/README.md#file-changes-and-checkpoints) shows diffs by file. Keep changes or restore an existing file from a verified snapshot, with a local backup.
+- **Background Research and Project Memory** — Run a [cancellable, read-only research task](../super-harness/README.md#slash-commands) in Lyra while you work. Confirm which [project notes](../super-harness/README.md#project-context-and-private-memory) to save for future sessions.
+
+### Breaking Changes
+
+- Custom `ExtensionUIContext` implementations must provide `setIdleSplash()`. Noninteractive hosts can implement it as a no-op ([#4](https://github.com/xxpisal/lyra/pull/4)).
 
 ### Added
 
@@ -18,12 +22,13 @@
 
 - Extensions can set idle startup content for the empty transcript. It stays hidden once messages appear ([#4](https://github.com/xxpisal/lyra/pull/4)).
 - Extensions can integrate an [OAuth account manager](../super-harness/README.md#oauth-accounts) with `/login` and select credentials per session. Adding an account no longer overwrites the default login.
-- Extensions can use `ModelRegistry.sessionStream` to route agent requests before authentication, enabling [opt-in model fallback](../super-harness/README.md#model-fallback-and-health) without rerouting summaries or direct model calls.
+- Extensions can use `ModelRegistry.sessionStream` to route agent requests before authentication, enabling [opt-in model fallback](../super-harness/README.md#model-fallback) without rerouting summaries or direct model calls.
 
 ### Changed
 
 - In rail mode, Bash, read, write, edit, grep and MCP calls show compact previews with the configured expand shortcut. MCP results keep the full-output path visible when expanded.
 - The prompt label, shortcut strip, streaming status labels and time units use uppercase. Commands, paths and tool output retain their original case.
+- Long-running requests show elapsed time in minutes and hours instead of counting only seconds.
 - The streaming status sits directly above the prompt, with the action on the left and timing on the right. The normal prompt border is bright white.
 - MCP startup alerts list servers that require sign-in and group connection and configuration problems.
 
@@ -32,6 +37,7 @@
 
 ### Fixed
 
+- Clicking an item in a grouped menu selects the item you pressed, even if the list scrolls and a heading moves under the pointer.
 - Resumed MCP calls retain their server and tool labels before the server connects, even when an extension selects a render shell without providing a renderer.
 - Account managers can use `AuthStorage.deleteIf()` to remove a saved login only if it still matches, protecting credentials replaced by a concurrent sign-in.
 

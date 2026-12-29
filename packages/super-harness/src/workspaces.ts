@@ -9,15 +9,23 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 export interface WorkspaceSwitch {
 	(): boolean;
+	/** Keep isolation mandatory through the approved batch, independent of /workspaces off. */
+	requireIsolation(): () => void;
 	remember(paths: readonly string[], ctx: Pick<ExtensionContext, "ui">): void;
 }
 
-/** Call the switch before dispatch and remember the returned paths before starting workers. */
+const switches = new WeakMap<ExtensionAPI, WorkspaceSwitch>();
+
+/** Commands and invoke_harness share one isolation switch per extension instance. */
 export function registerWorkspaces(pi: ExtensionAPI): WorkspaceSwitch {
+	const existing = switches.get(pi);
+	if (existing) return existing;
 	let enabled = false;
+	let required: symbol | undefined;
 	const retained: string[] = [];
 	pi.on("session_start", () => {
 		enabled = false;
+		required = undefined;
 		retained.length = 0;
 	});
 	pi.registerCommand("workspaces", {
@@ -29,16 +37,25 @@ export function registerWorkspaces(pi: ExtensionAPI): WorkspaceSwitch {
 				ctx.ui.notify("Usage: /workspaces on|off|list", "warning");
 				return;
 			}
-			const status = `Parallel workspaces: ${enabled ? "on" : "off"} (this session).`;
+			const status = `Parallel workspaces: ${enabled ? "on" : "off"} (this session).${required ? " Mandatory for active alternatives." : ""}`;
 			ctx.ui.notify(`${status}\n${retained.length ? retained.join("\n") : "No workspaces yet."}`, "info");
 		},
 	});
-	return Object.assign(() => enabled, {
+	const workspace = Object.assign(() => enabled || required !== undefined, {
+		requireIsolation() {
+			const token = Symbol();
+			required = token;
+			return () => {
+				if (required === token) required = undefined;
+			};
+		},
 		remember(paths: readonly string[], ctx: Pick<ExtensionContext, "ui">) {
 			retained.push(...paths);
 			ctx.ui.notify(`Retained workspaces (manual merge and cleanup):\n${paths.join("\n")}`, "info");
 		},
 	});
+	switches.set(pi, workspace);
+	return workspace;
 }
 
 /** Pin one clean HEAD. Never fall back to running workers in the source checkout. */

@@ -112,7 +112,7 @@ describe("Lyra command menu", () => {
 			"Models & Providers":
 				"model thinking providers accounts fallback health usage budget scoped-models login logout",
 			"Agents & Workflows": "harnesses harness agy parallel factory swarm phased prototype promote",
-			Workspace: "workspaces features decisions pstack performance",
+			Workspace: "workspaces features decisions pstack performance subscribe",
 			"Memory & Intelligence": "memory learn lessons insights evaluate benchmark improve",
 			"Security & Recovery": "recovery trust high-trust audit",
 			"Settings & Utilities": "settings hotkeys reload copy export import share changelog bug",

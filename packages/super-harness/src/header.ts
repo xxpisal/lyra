@@ -2,10 +2,11 @@ import { homedir } from "node:os";
 import { keyText, type Theme } from "@earendil-works/pi-coding-agent";
 import { parseColor, styleText, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getAppearance } from "./appearance.ts";
+import { resolveIconMode } from "./icons.ts";
 import { formatFactoryMonthReadout } from "./ledger.ts";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.1.2";
+export const LYRA_VERSION = "1.3.0";
 
 export interface LyraHeaderState {
 	harnessCount: number;
@@ -48,6 +49,10 @@ const LYRA_WORDMARK = [
 	"╚══════╝╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝",
 ];
 const COMPACT_WORDMARK = ["█  ▀▄ ▄▀ █▀▀▄ ▄▀█", "█   ▀█▀  █▀▀  █▀█", "▀▀▀  █   ▀ ▀  ▀ ▀"];
+// Pinwheel #13 sampled into Braille cells, inset one row from each edge of the wordmark.
+const PINWHEEL = ["  ⢀⣤⠤⠤⠄", "⢀ ⢿⢁⡀⢦⣄", "⠈⢦⣀⣈⡅ ⡿", "  ⠉⠉ ⠜⠁"];
+const PINWHEEL_WIDTH = visibleWidth(PINWHEEL[0]) + 2;
+const SIGNATURE_MINT = parseColor("#a3ffdf");
 const SIGNATURE_CYAN = parseColor("#67d4e8");
 
 function formatCwd(cwd: string): string {
@@ -75,12 +80,24 @@ export function renderLyraIdleLogoLines(
 	if (welcome === "off") return [];
 	const variants = welcome === "minimal" ? [["LYRA"]] : [LYRA_WORDMARK, COMPACT_WORDMARK, ["LYRA"]];
 	const art = variants.find((lines) => width <= 0 || lines.every((line) => visibleWidth(line) <= width)) ?? ["LYRA"];
-	const padding = " ".repeat(Math.max(0, Math.floor((width - Math.max(...art.map(visibleWidth))) / 2)));
+	const artWidth = Math.max(...art.map(visibleWidth));
+	const showPinwheel =
+		art === LYRA_WORDMARK &&
+		width >= artWidth + PINWHEEL_WIDTH &&
+		process.env.TERM !== "dumb" &&
+		resolveIconMode(process.env, process.stdout.isTTY) !== "off";
+	const logoWidth = artWidth + (showPinwheel ? PINWHEEL_WIDTH : 0);
+	const padding = " ".repeat(Math.max(0, Math.floor((width - logoWidth) / 2)));
 	const themed = theme.name?.startsWith("lyra-");
-	const rows = art.map(
-		(line) =>
-			padding + (themed ? theme.fg("accent", line) : styleText(line, { fg: SIGNATURE_CYAN }, theme.getColorMode())),
-	);
+	const rows = art.map((line, index) => {
+		const text = themed ? theme.fg("accent", line) : styleText(line, { fg: SIGNATURE_CYAN }, theme.getColorMode());
+		if (!showPinwheel) return padding + text;
+		const blade = PINWHEEL[index - 1];
+		const mark = blade
+			? `${styleText(blade, { fg: index <= 2 ? SIGNATURE_MINT : SIGNATURE_CYAN }, theme.getColorMode())}  `
+			: " ".repeat(PINWHEEL_WIDTH);
+		return padding + mark + text;
+	});
 	if (art.length > 1) rows.push("");
 	if (art === LYRA_WORDMARK) {
 		rows.push(centerLine(theme.fg("muted", "Personal AI Engineering Agent"), width));
@@ -128,25 +145,42 @@ function contextReadout(state: LyraHeaderState): string {
 	return "";
 }
 
-/** One-line top status strip: cwd on the left, context and monthly factory spend on the right. */
+/** One-line inline-hairline header: cwd on the left, dim hairline bridge, context and spend on the right. */
 export function renderLyraHeaderLines(theme: Theme, width: number, state: LyraHeaderState): string[] {
 	const left = theme.fg("muted", `  ${formatCwd(state.cwd)}`);
 	const parts = [contextReadout(state), state.monthReadout ?? formatFactoryMonthReadout()].filter(
 		(part): part is string => Boolean(part),
 	);
 	const right = parts.length > 0 ? theme.fg("dim", `${parts.join(" · ")}  `) : "";
-	const line = alignRow(left, right, width);
-	return width > 0 ? [truncateToWidth(line, width)] : [line];
+	if (width <= 0) return [alignRow(left, right, width)];
+	const leftW = visibleWidth(left);
+	const rightW = visibleWidth(right);
+	if (right && leftW + rightW + 4 <= width) {
+		const rule = theme.fg("dim", "─".repeat(width - leftW - rightW - 2));
+		return [`${left} ${rule} ${right}`];
+	}
+	if (!right && leftW + 4 <= width) {
+		const rule = theme.fg("dim", "─".repeat(width - leftW - 3));
+		return [`${left} ${rule}  `];
+	}
+	return [truncateToWidth(alignRow(left, right, width), width)];
 }
 
 /** One-line shortcut strip under the prompt. */
-export function renderLyraFooterLines(theme: Theme, width: number, _state: LyraFooterState): string[] {
+export function renderLyraFooterLines(theme: Theme, width: number, state: LyraFooterState): string[] {
 	const hints = [
-		`${keyText("app.thinking.cycle").toUpperCase()}:MODE`,
+		"SHIFT+TAB:MODE",
+		"ALT+T:THINKING",
 		`${keyText("app.interrupt").toUpperCase()}:CANCEL`,
-		`${keyText("app.tools.expand").toUpperCase()}:SHORTCUTS`,
+		`${keyText("app.model.select").toUpperCase()}:MODEL`,
+		"F1:SHORTCUTS",
 	].join("   ");
-	const line = theme.fg("dim", `  ${hints}`);
+	const left = theme.fg("dim", `  ${hints}`);
+	const right =
+		typeof state.contextPercent === "number" && Number.isFinite(state.contextPercent)
+			? theme.fg("dim", `${Math.round(state.contextPercent)}% CTX  `)
+			: "";
+	const line = right ? alignRow(left, right, width) : left;
 	return [width > 0 ? truncateToWidth(line, width) : line];
 }
 

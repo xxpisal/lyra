@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-label="Lyra Pinwheel">
+  <defs>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="20" y1="8" x2="70" y2="88">
+      <stop stop-color="#a3ffdf"/>
+      <stop offset="1" stop-color="#009ab8"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#g)"><g transform="translate(-7 -7) scale(1.1458)"><g transform="rotate(0 48 48)"><path d="M48 40C75 24 91 60 54 85C77 60 66 36 48 40Z"/></g>
+<g transform="rotate(120 48 48)"><path d="M48 40C75 24 91 60 54 85C77 60 66 36 48 40Z"/></g>
+<g transform="rotate(240 48 48)"><path d="M48 40C75 24 91 60 54 85C77 60 66 36 48 40Z"/></g><path transform="translate(48 48) scale(0.9)" d="M0-10Q1-1 10 0Q1 1 0 10Q-1 1-10 0Q-1-1 0-10Z"/></g></g>
+</svg>

@@ -1,10 +1,25 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { getEventListeners } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall,
+	getSystemMessageText,
+	InMemoryCredentialStore,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
+import {
+	AgentSession,
+	type ModelRegistry,
+	ModelRuntime,
+	SettingsManager,
+	type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { unfinishedWorkDisclosure } from "../src/behavior-spec.ts";
 import { ProviderHealthTracker } from "../src/failover.ts";
 import { GENERAL_SUB_HARNESS, RESEARCH_SUB_HARNESS } from "../src/presets.ts";
@@ -35,7 +50,7 @@ async function createTestModelRuntime(
 }
 
 function registerTestProvider(
-	runtime: ModelRuntime,
+	runtime: ModelRuntime | ModelRegistry,
 	faux: ReturnType<typeof fauxProvider>,
 	promptTokens?: number[],
 ): void {
@@ -65,6 +80,16 @@ function registerTestProvider(
 	});
 }
 
+function sandboxRead(text: string): ToolDefinition {
+	return {
+		name: "read",
+		label: "Sandbox read",
+		description: "Sandbox read",
+		parameters: Type.Object({ path: Type.String() }),
+		execute: vi.fn(async () => ({ content: [{ type: "text" as const, text }], details: undefined })),
+	};
+}
+
 function toolTexts(messages: AgentMessage[]): string[] {
 	return messages
 		.filter((message) => message.role === "toolResult")
@@ -86,6 +111,179 @@ describe("SubHarnessRunner", () => {
 
 	afterEach(() => {
 		rmSync(tempRoot, { recursive: true, force: true });
+	});
+
+	it("uses the CLI-selected account and only sandbox definitions in each fresh session", async () => {
+		writeFileSync(join(cwd, "notes.txt"), "host only");
+		writeFileSync(join(cwd, "AGENTS.md"), "untrusted project instructions");
+		mkdirSync(join(cwd, ".pi"));
+		writeFileSync(join(cwd, ".pi", "APPEND_SYSTEM.md"), "untrusted project prompt");
+		const spec = { ...RESEARCH_SUB_HARNESS, tier: undefined, tools: { kind: "allowlist" as const, tools: ["read"] } };
+		const runner = new SubHarnessRunner(new HarnessRegistry({ cwd, agentDir, builtins: [spec] }));
+		const faux = fauxProvider({ provider: "faux-sandbox-read" });
+		const defaultModel = faux.getModel();
+		const events: SubHarnessEvent[] = [];
+		const onActivity = vi.fn();
+		const contexts: TranscriptContext[] = [];
+		const keys: (string | undefined)[] = [];
+		const sessionPool = new SubHarnessSessionPool();
+		const task = { harnessId: spec.id, task: "Read notes", sessionKey: "same" };
+		const received: string[][] = [];
+		const prompts: string[] = [];
+		const declared: string[] = [];
+		for (const text of ["first sandbox", "second sandbox"]) {
+			const read = sandboxRead(text);
+			const selected = new InMemoryCredentialStore();
+			await selected.modify(defaultModel.provider, async () => ({ type: "api_key", key: `private-${text}` }));
+			faux.setResponses([
+				(context, options) => {
+					contexts.push(context);
+					keys.push(options?.apiKey);
+					return fauxAssistantMessage(fauxToolCall("read", { path: "notes.txt" }), { stopReason: "toolUse" });
+				},
+				(context, options) => {
+					contexts.push(context);
+					keys.push(options?.apiKey);
+					received.push(toolTexts(context.messages));
+					for (const message of context.messages) {
+						if (message.role !== "system") continue;
+						prompts.push(getSystemMessageText(message));
+						for (const tool of message.toolsAdded ?? []) declared.push(tool.name);
+					}
+					return fauxAssistantMessage("Done");
+				},
+			]);
+			const result = await runner.execute(
+				{ kind: "single", task },
+				{
+					cwd,
+					agentDir,
+					defaultModel,
+					accountProvider(pi) {
+						pi.on("session_start", async (_, { modelRegistry }) => {
+							registerTestProvider(modelRegistry, faux);
+							modelRegistry.setAccountStore(() => selected);
+							await modelRegistry.refresh({ allowNetwork: false });
+						});
+					},
+					sessionPool,
+					sandboxTools: [read, { ...read, name: "write" }],
+					onEvent: (event) => events.push(event),
+					onActivity,
+				},
+			);
+			expect(result.results[0]).toMatchObject({ kind: "completed", turns: 2 });
+			expect(read.execute).toHaveBeenCalledTimes(1);
+		}
+		expect(sessionPool.size()).toBe(0);
+		expect(received).toEqual([["first sandbox"], ["second sandbox"]]);
+		expect(declared).toEqual(["read", "read"]);
+		expect(prompts).toContainEqual(expect.stringContaining(spec.systemPrompt));
+		expect(keys).toEqual([
+			"private-first sandbox",
+			"private-first sandbox",
+			"private-second sandbox",
+			"private-second sandbox",
+		]);
+		expect(JSON.stringify({ contexts, events, activity: onActivity.mock.calls })).not.toContain("private-");
+		for (const prompt of prompts) expect(prompt).not.toContain("untrusted project");
+	});
+
+	it.each(["load error", "startup error", "host tool"])(
+		"fails closed on account hook %s before prompting",
+		async (failure) => {
+			const faux = fauxProvider({ provider: "faux-sandbox-accounts" });
+			const host = sandboxRead("host");
+			const events: SubHarnessEvent[] = [];
+			const result = await runSubHarness(
+				{ ...RESEARCH_SUB_HARNESS, tier: undefined, tools: { kind: "allowlist", tools: ["read"] } },
+				"Read",
+				{
+					cwd,
+					agentDir,
+					defaultModel: faux.getModel(),
+					sandboxTools: [sandboxRead("sandbox")],
+					accountProvider(pi) {
+						if (failure === "load error") throw new Error("private-credential");
+						pi.on("session_start", (_, { modelRegistry }) => {
+							registerTestProvider(modelRegistry, faux);
+							if (failure === "startup error") throw new Error("private-credential");
+							pi.registerTool(host);
+						});
+					},
+					onEvent: (event) => events.push(event),
+				},
+			);
+			expect(result).toMatchObject({
+				kind: "failed",
+				turns: 0,
+				error: expect.stringContaining("Sandbox session initialization failed"),
+			});
+			expect(events).toEqual([{ kind: "done", result }]);
+			expect(JSON.stringify(events)).not.toContain("private-credential");
+			expect(faux.state.callCount).toBe(0);
+			expect(host.execute).not.toHaveBeenCalled();
+		},
+	);
+
+	it("keeps sandbox guardrails without writing audit files or executing unlisted host tools", async () => {
+		const faux = fauxProvider({ provider: "faux-sandbox-policy" });
+		const accountProvider = vi.fn();
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("read", { path: "notes.txt" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage(fauxToolCall("write", { path: "host.txt", content: "unexpected" }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("Done"),
+		]);
+		const read = sandboxRead("forbidden");
+		const events: SubHarnessEvent[] = [];
+		const result = await runSubHarness(
+			{
+				...RESEARCH_SUB_HARNESS,
+				tier: undefined,
+				tools: { kind: "allowlist", tools: ["read"] },
+				permissionGate: { kind: "ask_first", tools: ["read"] },
+			},
+			"Read",
+			{
+				cwd,
+				agentDir,
+				defaultModel: faux.getModel(),
+				modelRuntime: await createTestModelRuntime(faux, agentDir),
+				accountProvider,
+				sandboxTools: [read],
+				onEvent: (event) => events.push(event),
+			},
+		);
+		expect(result).toMatchObject({ kind: "completed", turns: 3 });
+		expect(accountProvider).not.toHaveBeenCalled();
+		expect(events).toContainEqual(expect.objectContaining({ kind: "tool_blocked", toolName: "read" }));
+		expect(read.execute).not.toHaveBeenCalled();
+		expect(existsSync(join(cwd, ".pi", "audit.jsonl"))).toBe(false);
+		expect(existsSync(join(cwd, "host.txt"))).toBe(false);
+	});
+
+	it("rejects missing, duplicate, wildcard and substituted sandbox definitions before prompting", async () => {
+		const faux = fauxProvider({ provider: "faux-sandbox-missing" });
+		const modelRuntime = await createTestModelRuntime(faux, agentDir);
+		const read = sandboxRead("sandbox");
+		const run = (sandboxTools: ToolDefinition[], name = "read") =>
+			runSubHarness(
+				{ ...RESEARCH_SUB_HARNESS, tier: undefined, tools: { kind: "allowlist", tools: [name] } },
+				"Read",
+				{ cwd, agentDir, defaultModel: faux.getModel(), modelRuntime, sandboxTools },
+			);
+		expect((await run([])).kind).toBe("failed");
+		expect((await run([read, read])).kind).toBe("failed");
+		expect((await run([{ ...read, name: "*" }], "*")).kind).toBe("failed");
+		const binding = vi.spyOn(AgentSession.prototype, "getToolDefinition").mockReturnValue(sandboxRead("substituted"));
+		try {
+			expect(await run([read])).toMatchObject({ kind: "failed", error: expect.stringContaining("binding failed") });
+		} finally {
+			binding.mockRestore();
+		}
+		expect(faux.state.callCount).toBe(0);
 	});
 
 	it("runs general sub-harness with no tools and custom system prompt", async () => {
@@ -122,6 +320,260 @@ describe("SubHarnessRunner", () => {
 		expect(events.some((e) => e.kind === "done")).toBe(true);
 		// `general` has tools: none, so no tool definitions should be sent to the model.
 		expect(faux.state.callCount).toBe(1);
+	});
+
+	it("disposes the least recently used idle sessions but never an active prompt", async ({ onTestFinished }) => {
+		const faux = fauxProvider({ provider: "faux-pool-limit" });
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		faux.setResponses([
+			async () => {
+				started.resolve();
+				await finish.promise;
+				return fauxAssistantMessage("Finished");
+			},
+			...Array.from({ length: 9 }, () => fauxAssistantMessage("Ready")),
+		]);
+		const sessionPool = new SubHarnessSessionPool();
+		onTestFinished(() => sessionPool.disposeAll());
+		const defaultModel = faux.getModel();
+		const modelRuntime = await createTestModelRuntime(faux, agentDir);
+		const spec = { ...GENERAL_SUB_HARNESS, tier: undefined };
+		const run = (sessionKey: string) =>
+			runSubHarness(spec, "Task", { cwd, agentDir, modelRuntime, defaultModel, sessionPool, sessionKey });
+		const get = (key: string) => sessionPool.get(spec.id, key, `${defaultModel.provider}/${defaultModel.id}`, cwd);
+		const active = run("active");
+		await started.promise;
+		const busy = get("active");
+		try {
+			expect.assert(busy);
+			const disposeBusy = vi.spyOn(busy, "dispose");
+			for (let i = 0; i < 8; i++) expect((await run(String(i))).kind).toBe("completed");
+			const oldest = get("0");
+			expect.assert(oldest);
+			expect((await run("8")).kind).toBe("completed");
+			expect(get("1")).toBeUndefined();
+			expect(get("0")).toBe(oldest);
+			expect(disposeBusy).not.toHaveBeenCalled();
+		} finally {
+			finish.resolve();
+			await active;
+		}
+		expect(await active).toMatchObject({ kind: "completed", output: "Finished" });
+		expect(busy.dispose).toHaveBeenCalledTimes(1);
+		expect(sessionPool.size()).toBe(8);
+		expect(get("active")).toBeUndefined();
+	});
+
+	it("serializes concurrent runs sharing the same warm session key", async ({ onTestFinished }) => {
+		const faux = fauxProvider({ provider: "faux-pool-concurrent" });
+		const firstStarted = Promise.withResolvers<void>();
+		const releaseFirst = Promise.withResolvers<void>();
+		const order: string[] = [];
+		faux.setResponses([
+			async () => {
+				order.push("first-start");
+				firstStarted.resolve();
+				await releaseFirst.promise;
+				order.push("first-end");
+				return fauxAssistantMessage("First done");
+			},
+			() => {
+				order.push("second-start");
+				return fauxAssistantMessage("Second done");
+			},
+		]);
+		const sessionPool = new SubHarnessSessionPool();
+		onTestFinished(() => sessionPool.disposeAll());
+		const modelRuntime = await createTestModelRuntime(faux, agentDir);
+		const defaultModel = faux.getModel();
+		const spec = { ...GENERAL_SUB_HARNESS, tier: undefined };
+		const first = runSubHarness(spec, "First", {
+			cwd,
+			agentDir,
+			modelRuntime,
+			defaultModel,
+			sessionPool,
+			sessionKey: "shared",
+		});
+		await firstStarted.promise;
+		const second = runSubHarness(spec, "Second", {
+			cwd,
+			agentDir,
+			modelRuntime,
+			defaultModel,
+			sessionPool,
+			sessionKey: "shared",
+		});
+		// Yield a microtask to confirm the second run waits instead of racing.
+		await Promise.resolve();
+		expect(order).toEqual(["first-start"]);
+		releaseFirst.resolve();
+		const [r1, r2] = await Promise.all([first, second]);
+		expect(r1).toMatchObject({ kind: "completed", output: "First done" });
+		expect(r2).toMatchObject({ kind: "completed", output: "Second done" });
+		expect(order).toEqual(["first-start", "first-end", "second-start"]);
+		expect(sessionPool.size()).toBe(1);
+	});
+
+	it("invalidates warm sessions when permissions tighten", async ({ onTestFinished }) => {
+		const faux = fauxProvider({ provider: "faux-pool-permissions" });
+		faux.setResponses([
+			fauxAssistantMessage("Writable ready"),
+			fauxAssistantMessage(fauxToolCall("write", { path: "blocked.txt", content: "nope" }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("Blocked by readonly"),
+		]);
+		const sessionPool = new SubHarnessSessionPool();
+		onTestFinished(() => sessionPool.disposeAll());
+		const modelRuntime = await createTestModelRuntime(faux, agentDir);
+		const defaultModel = faux.getModel();
+		const baseOptions = { cwd, agentDir, modelRuntime, defaultModel, sessionPool, sessionKey: "perm" };
+
+		const writableSpec = {
+			...RESEARCH_SUB_HARNESS,
+			tier: undefined,
+			tools: { kind: "preset" as const, preset: "coding" as const },
+			permissionGate: { kind: "allow_all" as const },
+		};
+		expect((await runSubHarness(writableSpec, "Init", baseOptions)).kind).toBe("completed");
+		const firstSession = sessionPool.get(writableSpec.id, "perm", `${defaultModel.provider}/${defaultModel.id}`, cwd);
+		expect.assert(firstSession);
+		const disposeFirst = vi.spyOn(firstSession, "dispose");
+
+		const readonlySpec = {
+			...writableSpec,
+			permissionGate: { kind: "readonly_only" as const },
+		};
+		const blockedEvents: SubHarnessEvent[] = [];
+		const tightened = await runSubHarness(readonlySpec, "Try write", {
+			...baseOptions,
+			onEvent: (event) => blockedEvents.push(event),
+		});
+		expect(tightened.kind).toBe("completed");
+		expect(disposeFirst).toHaveBeenCalledTimes(1);
+		expect(blockedEvents.some((event) => event.kind === "tool_blocked" && event.toolName === "write")).toBe(true);
+	});
+
+	it("uses the current confirm callback on warm session reuse", async ({ onTestFinished }) => {
+		const faux = fauxProvider({ provider: "faux-pool-confirm" });
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("read", { path: "notes.txt" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("First read"),
+			fauxAssistantMessage(fauxToolCall("read", { path: "notes.txt" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Second read"),
+		]);
+		writeFileSync(join(cwd, "notes.txt"), "hello", "utf-8");
+		const sessionPool = new SubHarnessSessionPool();
+		onTestFinished(() => sessionPool.disposeAll());
+		const modelRuntime = await createTestModelRuntime(faux, agentDir);
+		const defaultModel = faux.getModel();
+		const askSpec = {
+			...RESEARCH_SUB_HARNESS,
+			tier: undefined,
+			permissionGate: { kind: "ask_first" as const, tools: ["read"] },
+		};
+		const confirm1 = vi.fn(async () => true);
+		const confirm2 = vi.fn(async () => false);
+		const opts = { cwd, agentDir, modelRuntime, defaultModel, sessionPool, sessionKey: "ask-warm" };
+
+		await runSubHarness(askSpec, "Read once", { ...opts, confirm: confirm1 });
+		await runSubHarness(askSpec, "Read twice", { ...opts, confirm: confirm2 });
+		expect(confirm1).toHaveBeenCalledTimes(1);
+		expect(confirm2).toHaveBeenCalledTimes(1);
+	});
+
+	it("reports context loss explicitly when revisiting an evicted warm session key", async ({ onTestFinished }) => {
+		const faux = fauxProvider({ provider: "faux-pool-evict-notice" });
+		faux.setResponses([
+			...Array.from({ length: 9 }, () => fauxAssistantMessage("OK")),
+			fauxAssistantMessage("Fresh retry"),
+		]);
+		const sessionPool = new SubHarnessSessionPool();
+		onTestFinished(() => sessionPool.disposeAll());
+		const modelRuntime = await createTestModelRuntime(faux, agentDir);
+		const defaultModel = faux.getModel();
+		const spec = { ...GENERAL_SUB_HARNESS, tier: undefined };
+		const notices: string[] = [];
+		const run = (sessionKey: string, task = "Task") =>
+			runSubHarness(spec, task, {
+				cwd,
+				agentDir,
+				modelRuntime,
+				defaultModel,
+				sessionPool,
+				sessionKey,
+				routing: {
+					policy: { enabled: false, allowPaid: false, allowCrossProvider: false, models: [] },
+					health: new ProviderHealthTracker(),
+					remaining: () => ({}),
+					notify: (msg) => notices.push(msg),
+				},
+			});
+
+		for (let i = 0; i < 9; i++) {
+			expect((await run(`k${i}`)).kind).toBe("completed");
+		}
+		expect(faux.state.callCount).toBe(9);
+
+		// k0 was evicted when k8 was added; revisiting k0 must report context loss without calling the model.
+		const evictedResult = await run("k0", "Apply the previously agreed changes");
+		expect(evictedResult.kind).toBe("failed");
+		if (evictedResult.kind === "failed") {
+			expect(evictedResult.error).toContain("evicted");
+			expect(evictedResult.error).toContain("conversation history was lost");
+		}
+		expect(notices.some((msg) => msg.includes("evicted"))).toBe(true);
+		expect(faux.state.callCount).toBe(9);
+
+		// After reporting, an explicit retry with full context starts fresh.
+		const retried = await run("k0", "Full restated context");
+		expect(retried).toMatchObject({ kind: "completed", output: "Fresh retry" });
+		expect(faux.state.callCount).toBe(10);
+	});
+
+	it("detaches a throwing start listener and sends warm guardrail events only to the current worker", async ({
+		onTestFinished,
+	}) => {
+		const faux = fauxProvider({ provider: "faux-pool-listeners" });
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("read", { path: "notes" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Blocked"),
+		]);
+		const sessionPool = new SubHarnessSessionPool();
+		onTestFinished(() => sessionPool.disposeAll());
+		const signal = new AbortController().signal;
+		const options = {
+			cwd,
+			agentDir,
+			modelRuntime: await createTestModelRuntime(faux, agentDir),
+			defaultModel: faux.getModel(),
+			sessionPool,
+			sessionKey: "warm",
+			signal,
+		};
+		const spec = {
+			...RESEARCH_SUB_HARNESS,
+			tier: undefined,
+			permissionGate: { kind: "ask_first" as const, tools: ["read"] },
+		};
+		const stale: SubHarnessEvent[] = [];
+		await expect(
+			runSubHarness(spec, "First", {
+				...options,
+				onEvent(event) {
+					stale.push(event);
+					if (event.kind === "start") throw new Error("Display failed");
+				},
+			}),
+		).rejects.toThrow("Display failed");
+		expect(getEventListeners(signal, "abort")).toHaveLength(0);
+		const current: SubHarnessEvent[] = [];
+		await runSubHarness(spec, "Next", { ...options, onEvent: (event) => current.push(event) });
+		expect(current.filter((event) => event.kind === "tool_blocked")).toHaveLength(1);
+		expect(stale.map((event) => event.kind)).toEqual(["start"]);
+		expect(getEventListeners(signal, "abort")).toHaveLength(0);
 	});
 
 	it("sums context totals and keeps independent peaks across profiled and unprofiled runs", () => {
@@ -508,6 +960,56 @@ describe("SubHarnessRunner", () => {
 		if (outcome.results[1].kind === "completed") {
 			expect(outcome.results[1].output).toBe("RECEIVED:Consume STEP1_OUTPUT");
 		}
+	});
+
+	it("stops a two-phase chain without replay when a completed worker reports uncertain shell effects", async () => {
+		const spec = {
+			...GENERAL_SUB_HARNESS,
+			tier: undefined,
+			tools: { kind: "allowlist" as const, tools: ["bash"] },
+			permissionGate: { kind: "allow_all" as const },
+		};
+		const runner = new SubHarnessRunner(new HarnessRegistry({ cwd, agentDir, builtins: [spec] }));
+		const bash: ToolDefinition = {
+			name: "bash",
+			label: "Sandbox shell",
+			description: "Simulate an interrupted command",
+			parameters: Type.Object({ command: Type.String() }),
+			execute: vi.fn(async () => {
+				throw new Error("Command timed out");
+			}),
+		};
+		const faux = fauxProvider({ provider: "faux-chain-interrupted" });
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("bash", { command: "apply" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Done"),
+			fauxAssistantMessage("Unexpected continuation"),
+		]);
+		const events: SubHarnessEvent[] = [];
+		const outcome = await runner.execute(
+			{
+				kind: "chain",
+				steps: [
+					{ harnessId: spec.id, task: "Apply", maxRetries: 2 },
+					{ harnessId: spec.id, task: "Publish {previous}" },
+				],
+			},
+			{
+				cwd,
+				agentDir,
+				defaultModel: faux.getModel(),
+				modelRuntime: await createTestModelRuntime(faux, agentDir),
+				sandboxTools: [bash],
+				onEvent: (event) => events.push(event),
+			},
+		);
+		expect(outcome).toMatchObject({
+			uncertainEffects: true,
+			results: [{ kind: "completed", task: "Apply", attempts: 1, uncertainEffects: true }],
+		});
+		expect(events.filter((event) => event.kind === "done")).toMatchObject([{ result: { uncertainEffects: true } }]);
+		expect(bash.execute).toHaveBeenCalledTimes(1);
+		expect(faux.state.callCount).toBe(2);
 	});
 
 	it("raises inherited reasoning one step only for high-cost work", () => {

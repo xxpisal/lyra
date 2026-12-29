@@ -11,11 +11,20 @@ function setup() {
 	const leaf = vi.fn(() => "leaf");
 	const ctx = {
 		mode: "tui",
+		cwd: "/repo",
 		hasUI: true,
+		isProjectTrusted: vi.fn(() => true),
 		isIdle: vi.fn(() => true),
 		hasPendingMessages: vi.fn(() => false),
 		ui: { confirm, notify: vi.fn() },
-		sessionManager: { getBranch: () => branch, getSessionId: () => "session", getLeafId: leaf },
+		sessionManager: {
+			getBranch: () => branch,
+			buildContextEntries: () => branch,
+			getSessionId: () => "session",
+			getSessionFile: () => "/sessions/test.jsonl",
+			getHeader: () => ({ cwd: "/repo" }),
+			getLeafId: leaf,
+		},
 	};
 	let command: RegisteredCommand;
 	let start!: () => void;
@@ -48,6 +57,7 @@ describe("/recovery continue", () => {
 	it("sends only the confirmed fixed message once until agent_start", async () => {
 		const { run, confirm, sendUserMessage, start } = setup();
 		await Promise.all([run(), run()]);
+		expect(confirm).toHaveBeenCalledOnce();
 		await run();
 		expect(sendUserMessage).toHaveBeenCalledTimes(1);
 		const [message] = sendUserMessage.mock.calls[0];
@@ -98,17 +108,22 @@ describe("/recovery continue", () => {
 		expect(sendUserMessage).not.toHaveBeenCalled();
 	});
 
-	it.each(["branch", "task", "busy", "pending", "guard", "call"])("rechecks %s after confirmation", async (change) => {
-		const { run, ctx, branch, leaf, allowed, begin, sendUserMessage, confirm } = setup();
-		const request = run();
-		expect(confirm).toHaveBeenCalledOnce();
-		if (change === "branch") leaf.mockReturnValue("other");
-		if (change === "task") branch[0].id = "other";
-		if (change === "busy") ctx.isIdle.mockReturnValue(false);
-		if (change === "pending") ctx.hasPendingMessages.mockReturnValue(true);
-		if (change === "guard") allowed.mockReturnValue(false);
-		if (change === "call") begin();
-		await request;
-		expect(sendUserMessage).not.toHaveBeenCalled();
-	});
+	it.each(["branch", "task", "busy", "pending", "guard", "trust", "cwd", "call"])(
+		"rechecks %s after confirmation",
+		async (change) => {
+			const { run, ctx, branch, leaf, allowed, begin, sendUserMessage, confirm } = setup();
+			const request = run();
+			expect(confirm).toHaveBeenCalledOnce();
+			if (change === "branch") leaf.mockReturnValue("other");
+			if (change === "task") branch[0].id = "other";
+			if (change === "busy") ctx.isIdle.mockReturnValue(false);
+			if (change === "pending") ctx.hasPendingMessages.mockReturnValue(true);
+			if (change === "guard") allowed.mockReturnValue(false);
+			if (change === "trust") ctx.isProjectTrusted.mockReturnValue(false);
+			if (change === "cwd") ctx.cwd = "/other";
+			if (change === "call") begin();
+			await request;
+			expect(sendUserMessage).not.toHaveBeenCalled();
+		},
+	);
 });

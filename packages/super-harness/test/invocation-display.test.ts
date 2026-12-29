@@ -120,13 +120,53 @@ describe("InvocationDisplay", () => {
 		const clock = vi.spyOn(Date, "now").mockReturnValue(100);
 		const activity = new InvocationDisplay();
 		const summary = () => plain(invocationSummary(theme, outcome, "total:7", activity));
-		expect(summary()).toBe("  REVIEWER  ✓ DONE\n  QA        × FAILED\n  QA        – STOPPED\n  TOTAL:7");
+		expect(summary()).toBe("  1/3 WORKERS RETURNED · QA FAILED · QA STOPPED · NO REVIEW VERDICT · TOTAL:7");
+		expect(plain(invocationSummary(theme, outcome, "total:7", activity, "expanded"))).toBe(
+			"  REVIEWER  ✓ DONE\n  QA        × FAILED\n  QA        – STOPPED\n  TOTAL:7",
+		);
 		expect(plain(invocationSummary(theme, outcome, "total:7"))).toBe(summary());
 		clock.mockReturnValue(1600);
 		activity.finish();
 		clock.mockReturnValue(5000);
 		activity.finish();
 		expect(summary()).toContain("TOTAL:7 · 1.5S");
+	});
+
+	it("shows observed activity and blockers, never worker claims or raw errors in compact mode", () => {
+		const activity = new InvocationDisplay();
+		const edit = { ...start, tool: "edit" };
+		activity.record(edit);
+		activity.record({ ...edit, kind: "end", isError: false, result: null });
+		activity.record(start);
+		activity.record({ ...start, kind: "end", isError: true, result: null });
+		const results: InvokeHarnessOutcome["results"] = [
+			{ ...base, kind: "completed", harnessId: "verify", output: "test: exit 0" },
+			{
+				...base,
+				kind: "completed",
+				harnessId: "reviewer",
+				output: '<review verdict="request_changes">hidden</review>',
+			},
+			...outcome.results.slice(1),
+		];
+		const text = plain(invocationSummary(theme, { ...outcome, results }, "", activity));
+		expect(text).toContain("CHANGES REQUESTED · VERIFICATION UNCONFIRMED");
+		expect(text).toContain("RECENT: 1 WRITE · 1 TOOL ERROR");
+		expect(text).not.toMatch(/passed|hidden|\n/i);
+	});
+
+	it.each([
+		["Tests exited with code 1", "VERIFY REPORTED FAILURE"],
+		["check: exit 0; lint exit status 127", "VERIFY REPORTED FAILURE"],
+		["Checks blocked", "VERIFY BLOCKED"],
+		["Not sure", "VERIFY EXIT UNKNOWN"],
+	])("surfaces %s in both summaries", (output, expected) => {
+		const results: InvokeHarnessOutcome["results"] = [{ ...base, kind: "completed", harnessId: "verify", output }];
+		for (const view of ["compact", "expanded"] as const) {
+			const text = plain(invocationSummary(theme, { ...outcome, results }, "", undefined, view));
+			expect(text).toContain(expected);
+			expect(text).not.toContain("DONE");
+		}
 	});
 
 	it("bounds history, hides unsafe edits and retains safe expanded diffs", () => {

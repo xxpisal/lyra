@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { registerBenchmark } from "../src/benchmark/command.ts";
+import { type BenchmarkHooks, registerBenchmark } from "../src/benchmark/command.ts";
 import { loadHistory } from "../src/benchmark/history.ts";
 import type { BenchmarkOptions } from "../src/benchmark/runner.ts";
-import { tasks } from "../src/benchmark/tasks.ts";
+import { tasks, tasksForSuite } from "../src/benchmark/tasks.ts";
 
 function reply() {
 	const message = fauxAssistantMessage("done");
@@ -17,7 +17,7 @@ function reply() {
 	return message;
 }
 
-function fixture(cwd: string) {
+function fixture(cwd: string, remainingTokens?: () => number) {
 	const registerCommand = vi.fn<ExtensionAPI["registerCommand"]>();
 	const pi = { registerCommand, on: vi.fn(), getThinkingLevel: () => "medium" };
 	let busy = false;
@@ -27,7 +27,8 @@ function fixture(cwd: string) {
 			busy = value;
 		}),
 		remaining: () => 100,
-		charge: vi.fn(),
+		remainingTokens,
+		charge: vi.fn<BenchmarkHooks["charge"]>(),
 		routerPrompt: vi.fn((base: string) => `Route this fixture.\n${base}`),
 	};
 	registerBenchmark(pi as unknown as ExtensionAPI, hooks);
@@ -110,6 +111,58 @@ describe("registerBenchmark", () => {
 		expect(ui.notify).toHaveBeenCalledWith("Benchmark cancelled. Reported cost: $0.125000.", "warning");
 		expect(hooks.busy()).toBe(false);
 		expect(loadHistory(cwd)).toEqual([]);
+	});
+
+	it("requires an exact suite selector and reads the live token budget before every request", async () => {
+		let tokens = 0;
+		const { run, ui, hooks, streamSimple } = fixture(cwd, () => tokens);
+		await run("compare 50");
+		expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining("budget cap"), "warning");
+		tokens = 10;
+		await run("compare 51");
+		await run("compare 50 extra");
+		expect(ui.confirm).not.toHaveBeenCalled();
+		hooks.charge.mockImplementation((usage) => {
+			tokens -= usage.totalTokens;
+		});
+		await run("compare 50");
+		expect(ui.confirm).toHaveBeenCalledWith(
+			expect.any(String),
+			expect.stringContaining("10 tokens remaining"),
+			expect.anything(),
+		);
+		expect(streamSimple).toHaveBeenCalledTimes(1);
+		expect(hooks.charge).toHaveBeenCalledTimes(1);
+		expect(hooks.busy()).toBe(false);
+		expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining("budget cap reached during benchmark"), "error");
+		expect(loadHistory(cwd, "engineering-50-v1")).toEqual([]);
+	});
+
+	it("only runs and reports the expanded replay when explicitly selected", async () => {
+		const { run, ui, streamSimple } = fixture(cwd);
+		await run("compare 50");
+		expect(ui.confirm).toHaveBeenCalledWith(
+			expect.any(String),
+			expect.stringMatching(/50 fixed tasks.*\n100 arms, up to 1200 requests/),
+			expect.anything(),
+		);
+		const [run50] = loadHistory(cwd, "engineering-50-v1");
+		expect(run50.suite).toBe("engineering-50-v1");
+		expect(run50.trials.map(({ task, arm }) => [task, arm])).toEqual(
+			tasksForSuite(run50.suite).flatMap(({ id }, index) =>
+				(index % 2 ? ["lyra", "pi"] : ["pi", "lyra"]).map((arm) => [id, arm]),
+			),
+		);
+		expect(run50.trials.every((trial) => trial.status === "failed" && !trial.regression)).toBe(true);
+		expect(loadHistory(cwd)).toEqual([]);
+		await run("report 50");
+		await run("history 50");
+		expect(ui.notify.mock.calls).toEqual(Array(3).fill(ui.notify.mock.calls[0]));
+		expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining("Pi: 0/50 passed"), "info");
+		await run("report");
+		expect(ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("No benchmark runs"), "info");
+		expect(ui.confirm).toHaveBeenCalledTimes(1);
+		expect(streamSimple).toHaveBeenCalledTimes(100);
 	});
 
 	it("persists a confirmed comparison and reads its report without another prompt or request", async () => {

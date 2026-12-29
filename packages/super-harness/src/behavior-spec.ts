@@ -3,28 +3,28 @@
 export const BEHAVIOR_SPEC = [
 	{
 		id: "review-depth",
-		trigger: "The task touches schema, API, security, or persistent data.",
-		action: "Raise reasoning one step unless the user or specialist pinned it.",
+		trigger: "Schema/API/security/persistent data:",
+		action: "raise reasoning one step unless user/specialist pinned.",
 	},
 	{
 		id: "fresh-evidence",
-		trigger: "A cited file changed after it was read.",
-		action: "Mark that file for recheck and do not reuse the old conclusion.",
+		trigger: "Cited file changed since read:",
+		action: "flag for recheck; discard old conclusion.",
 	},
 	{
 		id: "real-verification",
-		trigger: "Code changed.",
-		action: "Run the relevant check. Another specialist agreeing does not count.",
+		trigger: "Code changed:",
+		action: "run relevant check. Another specialist agreeing does not count.",
 	},
 	{
 		id: "unfinished-work",
-		trigger: "A budget or turn limit stops the run.",
-		action: "Say exactly what was not verified.",
+		trigger: "Budget/turn cutoff:",
+		action: "state exactly what remains unverified.",
 	},
 	{
 		id: "no-self-edit",
-		trigger: "A run proposes a change to Lyra.",
-		action: "Apply that change only after the same proposal is approved.",
+		trigger: "Lyra self-edits:",
+		action: "require approval of that exact proposal first.",
 	},
 ] as const;
 
@@ -60,8 +60,8 @@ export function formatBehaviorSpecForPrompt(): string {
 	const rules = BEHAVIOR_SPEC.map((rule) => `- ${rule.trigger} ${rule.action}`).join("\n");
 	return [
 		"### Behavior spec",
-		"Follow these rules on every run. A matching rule is not proof the result is correct.",
-		"Do not parallelize steps that depend on each other. Remove only duplicated context, never evidence or a required check.",
+		"Mandatory every run; compliance is not proof the result is correct.",
+		"Do not parallelize steps that depend on each other. Trim only duplicates, never evidence or required checks.",
 		rules,
 	].join("\n");
 }

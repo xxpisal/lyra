@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Arm, BenchmarkTask } from "./types.ts";
 
 /** Supply a local, secret-free image with Node, pi and lyra on PATH, no VOLUME declarations,
@@ -17,9 +18,15 @@ export interface ContainerConfig {
 	thinking: string;
 }
 
-export type ContainerResult =
+export type InstalledArm = Arm | "claude";
+
+export const claudeAdapter = "/usr/local/bin/lyra-bench-claude";
+
+export type ContainerResult = (
 	| { kind: "ok"; files: Record<string, string> }
-	| { kind: "invalid"; reason: "invalid file" | "oversized file" };
+	| { kind: "invalid"; reason: "invalid file" | "oversized file" }
+	| { kind: "failed"; reason: "CLI crashed" | "CLI timeout" }
+) & { sampledMaxMiB?: number };
 
 /** Raised when a failed or cancelled trial container could not be confirmed removed. */
 export class ContainerCleanupError extends Error {}
@@ -29,7 +36,7 @@ const fileLimit = 4096;
 /** Return untrusted text only. Neither fixture code nor CLI output is evaluated by the driver. */
 export async function runContainer(
 	{ image, network, provider, model, thinking }: ContainerConfig,
-	arm: Arm,
+	arm: InstalledArm,
 	task: BenchmarkTask,
 	signal: AbortSignal,
 ): Promise<ContainerResult> {
@@ -58,17 +65,43 @@ export async function runContainer(
 		}
 		// Pin the inspected network rather than resolving its mutable name again.
 		const name = `benchmark-${randomUUID()}`;
+		const done = new AbortController();
+		const memory = sampleMemory(directory, name, AbortSignal.any([deadline, done.signal]));
+		let outcome: ContainerResult;
 		try {
-			const output = await docker(directory, runArgs(name, id, image), deadline, input);
-			return readFiles(output, names);
+			const output = await docker(directory, runArgs(name, id, image), deadline, input).finally(() => done.abort());
+			outcome = readOutcome(output, names);
 		} catch (error) {
 			// Killing the attached Docker client does not necessarily stop the container.
+			await memory;
 			await ensureRemoved(directory, name);
 			throw error;
 		}
+		const sampledMaxMiB = await memory;
+		if (outcome.kind === "failed") await ensureRemoved(directory, name);
+		signal.throwIfAborted();
+		return { ...outcome, sampledMaxMiB };
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
+}
+
+// Only the daemon can supply observations. Short runs and unsupported stats may yield no sample.
+async function sampleMemory(directory: string, name: string, signal: AbortSignal): Promise<number | undefined> {
+	let max: number | undefined;
+	try {
+		while (!signal.aborted) {
+			await delay(1000, undefined, { signal });
+			const usage = await docker(directory, ["stats", "--no-stream", "--format", "{{.MemUsage}}", name], signal);
+			const match = /^(\d+(?:\.\d+)?)(B|KiB|MiB|GiB) \/ 1GiB$/.exec(usage.trim());
+			if (!match) break;
+			const mib = Number(match[1]) * 1024 ** (["B", "KiB", "MiB", "GiB"].indexOf(match[2]) - 2);
+			if (mib > 0 && mib <= 1024) max = Math.max(max ?? 0, mib);
+		}
+	} catch {
+		// The stats client is cancelled when the trial exits; telemetry never decides the grade.
+	}
+	return max;
 }
 
 async function ensureRemoved(directory: string, name: string): Promise<void> {
@@ -136,9 +169,23 @@ const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { arm, provider, model, thinking, prompt, files } = JSON.parse(fs.readFileSync(0, 'utf8'));
 for (const [name, text] of Object.entries(files)) fs.writeFileSync(name, text, { flag: 'wx' });
-const cli = spawnSync(arm, ['--mode', 'text', '-p', '--no-session', '--provider', provider,
-  '--model', model, '--thinking', thinking, prompt], { stdio: 'ignore', timeout: 120000, killSignal: 'SIGKILL' });
-if (cli.status !== 0) process.exit(1);
+// Leave time for startup and reporting before the independent Docker watchdog.
+const limits = { timeout: 115000, killSignal: 'SIGKILL' };
+const cli = arm === 'claude'
+  ? spawnSync('${claudeAdapter}', [], { ...limits, stdio: ['pipe', 'ignore', 'ignore'],
+      input: JSON.stringify({ provider, model, thinking, prompt }) })
+  : spawnSync(arm, ['--mode', 'text', '-p', '--no-session', '--provider', provider,
+      '--model', model, '--thinking', thinking, prompt], { ...limits, stdio: 'ignore' });
+if (cli.error || cli.status !== 0) {
+  const timeout = cli.error?.code === 'ETIMEDOUT';
+  // Even exit 1 can mean a missing model. Only a timeout or signal confirms execution failure.
+  if (timeout || (!cli.error && cli.signal)) {
+    fs.writeFileSync(1, JSON.stringify({ kind: 'failed', reason: timeout ? 'CLI timeout' : 'CLI crashed' }));
+  } else {
+    fs.writeFileSync(1, JSON.stringify({ kind: 'setup', reason: 'unsupported or unavailable CLI' }));
+  }
+  process.exit(0);
+}
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
 let invalid = '';
 for (const name of Object.keys(files)) {
@@ -160,7 +207,7 @@ for (const name of Object.keys(files)) {
 }
 process.stdout.write(JSON.stringify(invalid ? { kind: 'invalid', reason: invalid } : { kind: 'ok', files }));`;
 
-function readFiles(output: string, names: string[]): ContainerResult {
+function readOutcome(output: string, names: string[]): ContainerResult {
 	const invalid = new Error("Invalid benchmark container output");
 	let parsed: unknown;
 	try {
@@ -172,8 +219,17 @@ function readFiles(output: string, names: string[]): ContainerResult {
 		throw invalid;
 	}
 	const kind: unknown = Object.getOwnPropertyDescriptor(parsed, "kind")?.value;
+	const reason: unknown = Object.getOwnPropertyDescriptor(parsed, "reason")?.value;
+	if (kind === "setup" && reason === "unsupported or unavailable CLI") {
+		throw new Error(
+			"CLI or adapter unavailable or exited nonzero. Check for unsupported configuration or a missing model.",
+		);
+	}
+	if (kind === "failed") {
+		if (reason !== "CLI crashed" && reason !== "CLI timeout") throw invalid;
+		return { kind, reason };
+	}
 	if (kind === "invalid") {
-		const reason: unknown = Object.getOwnPropertyDescriptor(parsed, "reason")?.value;
 		if (reason !== "invalid file" && reason !== "oversized file") throw invalid;
 		return { kind: "invalid", reason };
 	}

@@ -3,12 +3,13 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { runAgent } from "./agent.ts";
-import { createWorkspace, tasks } from "./tasks.ts";
-import type { Arm, BenchmarkRun, BenchmarkTask, Trial } from "./types.ts";
+import { createWorkspace, tasksForSuite } from "./tasks.ts";
+import type { Arm, BenchmarkRun, BenchmarkSuite, BenchmarkTask, Trial } from "./types.ts";
 
 export const BENCHMARK_LIMITS = { requests: 12, tokens: 50_000, elapsedMs: 120_000 } as const;
 
 export interface BenchmarkOptions {
+	suite?: BenchmarkSuite;
 	model: Model<Api>;
 	thinking: ThinkingLevel;
 	modelRegistry: Pick<ExtensionContext["modelRegistry"], "streamSimple">;
@@ -28,13 +29,13 @@ export interface TrialControl {
 /** Return only complete pairs; cancellation and session exhaustion stop the run. */
 export async function runBenchmark(options: BenchmarkOptions): Promise<BenchmarkRun> {
 	const run: BenchmarkRun = {
-		suite: "engineering-v1",
+		suite: options.suite ?? "engineering-v1",
 		model: `${options.model.provider}/${options.model.id}`,
 		thinking: options.thinking,
 		date: new Date().toISOString(),
 		trials: [],
 	};
-	for (const [index, task] of tasks.entries()) {
+	for (const [index, task] of tasksForSuite(run.suite).entries()) {
 		const order: Arm[] = index % 2 === 0 ? ["pi", "lyra"] : ["lyra", "pi"];
 		for (const arm of order) {
 			options.signal.throwIfAborted();

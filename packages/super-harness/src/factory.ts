@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
+import type { InvokeHarnessOutcome, SubHarnessRunResult } from "./types.ts";
 import { detectProjectVerification } from "./verify-detect.ts";
+import { reviewVerdict, verificationReport } from "./worker-reports.ts";
 
 export const DEFAULT_FACTORY_MAX_FIX_ROUNDS = 2;
 
@@ -23,9 +25,13 @@ const VALUE_FLAGS = new Set([
 export type FactoryCheck = "pass" | "fail";
 
 export interface FactoryRun {
+	cwd: string;
 	maxFixRounds: number;
 	codingCalls: number;
+	revision: number;
+	codingIncomplete?: boolean;
 	fixRounds: number;
+	verifyWorker?: ReturnType<typeof verificationReport>;
 	lastVerify?: FactoryCheck;
 	lastReview?: "approve" | "request_changes";
 	stopped?: "budget" | "tokens" | "fix-cap" | "error";
@@ -41,48 +47,135 @@ export function readFactoryMaxFixRounds(): number {
 	return parseFactoryMaxFixRounds(process.env.LYRA_FACTORY_MAX_FIX_ROUNDS);
 }
 
-export function startFactoryRun(maxFixRounds = readFactoryMaxFixRounds()): FactoryRun {
+export function startFactoryRun(maxFixRounds = readFactoryMaxFixRounds(), cwd = process.cwd()): FactoryRun {
 	return {
+		cwd,
 		maxFixRounds,
 		codingCalls: 0,
+		revision: 0,
 		fixRounds: 0,
 		summary: "",
 	};
 }
 
+interface FactoryStep {
+	id: "scout" | "implement" | "verify" | "review" | "report";
+	dependsOn: FactoryStep["id"][];
+	work: string;
+}
+
+/** Preserve ordered prerequisites; unlabeled prose and code stay intact rather than guessing at dependencies. */
+export function buildFactoryPlan(task: string) {
+	const scopes = /^(?:```|~~~)/m.test(task) ? [task] : task.split(/\n(?=(?:[-*+] |\d+[.)] ))/);
+	const acceptance = scopes.map((scope, index) => ({
+		id: `A${index + 1}`,
+		scope,
+		dependsOn: index > 0 && /^\d+[.)] /.test(scope) && /^\d+[.)] /.test(scopes[index - 1]) ? [`A${index}`] : [],
+	}));
+	const steps: FactoryStep[] = [
+		{
+			id: "scout",
+			dependsOn: [],
+			work: "`research`: inspect prior art, APIs and schemas. Map each acceptance ID to files, observable checks, dependencies and blockers. Record high-pain decisions with `record_decision`.",
+		},
+		{
+			id: "implement",
+			dependsOn: ["scout"],
+			work: "`coding`: implement prerequisites first, then independent items in the same call. Serialize overlapping writes. Reuse utilities, merge duplicates and avoid workarounds.",
+		},
+		{
+			id: "verify",
+			dependsOn: ["implement"],
+			work: "`verify`: run relevant build, lint, typecheck and tests. Require one `command: exit <number>` line per check, linked to acceptance IDs; list gaps.",
+		},
+		{
+			id: "review",
+			dependsOn: ["implement"],
+			work: "`reviewer`: independently check the final diff against each ID, duplication, abstractions and clarity. Return a review verdict.",
+		},
+		{
+			id: "report",
+			dependsOn: ["verify", "review"],
+			work: "Lead with observed outcomes and remaining blockers by ID, then files touched and verification evidence. Missing checks, approval or prerequisites mean unverified; prose is not proof.",
+		},
+	];
+	return { acceptance, steps };
+}
+
 export function buildFactoryPrompt(task: string, maxFixRounds: number): string {
+	const { acceptance, steps } = buildFactoryPlan(task);
 	return [
 		"Execute this task using Lyra's **Software Factory backpressure loop**:",
-		"1. `scout` (`research`): inspect existing code, prior art, and hard-to-reverse decisions (schemas, public APIs, module boundaries). Record any high-pain architectural decision with `record_decision`.",
-		"2. `implement` (`coding`): build cleanly as codebase owner — reuse existing utilities, merge duplicates, avoid deep nesting or workarounds.",
-		"3. **Backpressure** (in parallel): run `verify` (build, lint, typecheck, tests) AND `reviewer` (agentic code review for abstraction health, duplication, and reader clarity).",
-		`4. If \`verify\` fails or \`reviewer\` returns \`request_changes\`, loop back to \`coding\` to fix and re-run backpressure, for at most ${maxFixRounds} fix rounds. If checks still fail after that cap, stop and report an unverified summary.`,
-		"5. Present a concise, high-signal summary (outcomes, files touched, verification evidence).",
-		"",
-		`Task: ${task}`,
+		...steps.map(({ id, dependsOn, work }) => `${id} [after: ${dependsOn.join(" + ") || "start"}] ${work}`),
+		"Run mandatory verify and review in parallel only after coding finishes. Report worker results as unverified; the project gate is separate. Do not add calls per item. Stop blocked work, not independent work.",
+		`If checks fail or review requests changes, fix with \`coding\` and repeat both checks for at most ${maxFixRounds} fix rounds. At the cap report unresolved blockers as unverified.`,
+		"Task: acceptance scope (apply shared constraints across items)",
+		...acceptance.map(
+			({ id, scope, dependsOn }) => `${id}${dependsOn.length ? ` [after: ${dependsOn[0]}]` : ""}: ${scope}`,
+		),
 	].join("\n");
 }
 
-function looksFailed(text: string): boolean {
-	return /\b(fail(?:ed|ure|s)?|error|errors|request_changes)\b/i.test(text);
+export function invalidateFactoryProof(run: FactoryRun): void {
+	run.revision++;
+	run.verifyWorker = undefined;
+	run.lastVerify = undefined;
+	run.lastReview = undefined;
 }
 
-export function recordFactoryHarnessResult(run: FactoryRun, harnessId: string, output: string): void {
+/** Parallel results are in request order, not proof that checks observed a completed edit. */
+export function recordFactoryOutcome(
+	run: FactoryRun,
+	outcome: InvokeHarnessOutcome,
+	revision: number,
+	workerCwds: readonly string[],
+): void {
+	const concurrentChange =
+		revision !== run.revision ||
+		(outcome.mode === "parallel" && outcome.results.some((result) => result.harnessId === "coding"));
+	let verifyBlocked = false;
+	let reviewBlocked = false;
+	let interrupted = false;
+	for (const [index, result] of outcome.results.entries()) {
+		if (concurrentChange && result.harnessId !== "coding") continue;
+		// A successful sibling cannot clear a blocker from another parallel worker.
+		if (result.harnessId === "verify" && verifyBlocked) continue;
+		if (result.harnessId === "reviewer" && reviewBlocked) continue;
+		// A checkout of the same commit need not contain the target's uncommitted edits.
+		if (workerCwds[index] !== run.cwd) {
+			if (result.harnessId !== "coding") continue;
+			invalidateFactoryProof(run);
+			run.codingIncomplete = true;
+			interrupted = outcome.mode === "parallel";
+			continue;
+		}
+		const kind = result.uncertainEffects ? "aborted" : result.kind;
+		recordFactoryHarnessResult(run, result.harnessId, result.kind === "completed" ? result.output : "", kind);
+		if (outcome.mode !== "parallel") continue;
+		if (result.harnessId === "verify") verifyBlocked = run.verifyWorker !== "reported";
+		if (result.harnessId === "reviewer") reviewBlocked = run.lastReview !== "approve";
+		if (result.harnessId === "coding" && kind !== "completed") interrupted = true;
+	}
+	if (interrupted) run.codingIncomplete = true;
+}
+
+export function recordFactoryHarnessResult(
+	run: FactoryRun,
+	harnessId: string,
+	output: string,
+	kind: SubHarnessRunResult["kind"] = "completed",
+): void {
 	if (harnessId === "coding") {
 		if (run.codingCalls > 0) run.fixRounds += 1;
 		run.codingCalls += 1;
-		return;
-	}
-	if (harnessId === "verify") {
-		run.lastVerify = looksFailed(output) ? "fail" : "pass";
-		return;
-	}
-	if (harnessId === "reviewer") {
-		if (/verdict="request_changes"/.test(output) || looksFailed(output)) {
-			run.lastReview = "request_changes";
-		} else if (/verdict="approve"/.test(output)) {
-			run.lastReview = "approve";
-		}
+		invalidateFactoryProof(run);
+		run.codingIncomplete = kind !== "completed";
+	} else if (harnessId === "verify") {
+		// A worker can flag trouble but only an observed project gate can establish a pass.
+		run.verifyWorker = kind === "completed" ? verificationReport(output) : "failed";
+		run.lastVerify = run.verifyWorker === "failed" ? "fail" : undefined;
+	} else if (harnessId === "reviewer") {
+		run.lastReview = kind === "completed" ? reviewVerdict(output) : undefined;
 	}
 }
 
@@ -93,7 +186,7 @@ export function unverifiedFactorySummary(detail: string): string {
 export function shouldBlockFactoryFix(run: FactoryRun): boolean {
 	if (run.codingCalls === 0) return false;
 	if (run.fixRounds < run.maxFixRounds) return false;
-	const blocked = run.lastVerify === "fail" || run.lastReview === "request_changes" || run.lastVerify === undefined;
+	const blocked = run.lastVerify !== "pass" || run.lastReview !== "approve";
 	if (blocked && !run.summary) {
 		run.summary = unverifiedFactorySummary(`factory fix-round cap reached (${run.fixRounds}/${run.maxFixRounds}).`);
 		run.stopped = "fix-cap";
@@ -106,13 +199,27 @@ export function markFactoryStopped(run: FactoryRun, reason: NonNullable<FactoryR
 	run.summary = summary;
 }
 
-export function factoryHeadlessExitCode(run: FactoryRun, projectVerify?: { ran: boolean; ok: boolean }): number {
-	if (run.stopped) return 1;
-	if (projectVerify?.ran) {
-		return projectVerify.ok && run.lastReview !== "request_changes" ? 0 : 1;
-	}
-	if (run.lastVerify === "pass" && run.lastReview !== "request_changes") return 0;
-	return 1;
+type ProjectGate = { ran: boolean; ok: boolean; detail?: string } | "skipped";
+
+export function factoryBlockers(run: FactoryRun, projectVerify?: ProjectGate): string[] {
+	const blockers: string[] = [];
+	if (run.stopped) blockers.push(`stopped: ${run.stopped}`);
+	if (run.codingIncomplete) blockers.push("implementation interrupted");
+	if (run.verifyWorker === "failed") blockers.push("verify worker failed");
+	else if (run.verifyWorker === "blocked") blockers.push("verify worker blocked");
+	else if (run.verifyWorker === "unknown") blockers.push("verify report lacks exit evidence");
+	else if (run.verifyWorker !== "reported") blockers.push("verify report missing");
+	if (run.lastReview !== "approve")
+		blockers.push(run.lastReview === "request_changes" ? "review requested changes" : "review approval missing");
+	if (projectVerify !== "skipped" && (!projectVerify?.ran || !projectVerify.ok))
+		blockers.push(
+			projectVerify?.detail || (projectVerify?.ran ? "project verification failed" : "project verification not run"),
+		);
+	return blockers;
+}
+
+export function factoryHeadlessExitCode(run: FactoryRun, projectVerify?: ProjectGate): number {
+	return factoryBlockers(run, projectVerify).length ? 1 : 0;
 }
 
 export function isVerifyGateDisabled(args: readonly string[] = process.argv): boolean {

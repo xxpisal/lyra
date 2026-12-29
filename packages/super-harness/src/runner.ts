@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { type Api, isRetryableAssistantError, type Model, type Usage } from "@earendil-works/pi-ai";
+import { mkdtemp, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
+import {
+	type Api,
+	getSupportedThinkingLevels,
+	isRetryableAssistantError,
+	type Model,
+	type Usage,
+} from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
@@ -15,6 +23,8 @@ import {
 	type ModelRuntime,
 	SessionManager,
 	SettingsManager,
+	shouldCompact,
+	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { ToolActivityEvent } from "./activity.ts";
 import { AGY_MISSING, AGY_NOTICE, checkAgyTask, findAgy, runAgy } from "./agy.ts";
@@ -39,22 +49,37 @@ import { citedSources, describeHandoffSources, type HandoffSources, observeHando
 import type { Performance } from "./performance.ts";
 import { AGY_SUB_HARNESS } from "./presets.ts";
 import { reuseReadContext } from "./read-context.ts";
+import { shellInterrupted } from "./recovery.ts";
 import type { HarnessRegistry } from "./registry.ts";
 import { type RequestRouting, routeRequests, unsafeFailure } from "./routing.ts";
 import { resolveToolLoadout } from "./schema.ts";
 import { ONLY_MESSAGE, SpecialistSession } from "./specialists.ts";
 import type {
 	ContextPolicySpec,
+	ForbiddenImportRule,
 	HarnessModelTier,
+	InputFirewallSpec,
 	InvokeHarnessOutcome,
 	InvokeHarnessRequest,
 	ModelTierMap,
+	PermissionGateSpec,
+	QualityGateSpec,
 	SubHarnessEvent,
 	SubHarnessRunResult,
 	SubHarnessSpec,
 	SubHarnessTask,
 	SubHarnessUsage,
+	TokenBudgetSpec,
 } from "./types.ts";
+import {
+	billedTokens,
+	fitProviderOutput,
+	measureContextPressure,
+	planRequest,
+	underPressure,
+	WorkerProgress,
+} from "./worker-budget.ts";
+import type { UnfinishedStep } from "./worker-reports.ts";
 
 const DEFAULT_PARALLEL_CONCURRENCY = 4;
 
@@ -156,6 +181,7 @@ export interface RunSubHarnessOptions {
 	agentDir?: string;
 	/** Shared ModelRuntime (auth + model catalog) from the parent session. */
 	modelRuntime?: ModelRuntime;
+	/** Trusted host hook for the operator's account selection when the worker creates its own runtime. */
 	accountProvider?: ExtensionFactory;
 	/** Optional ModelRegistry fallback (e.g. from ExtensionContext) for resolving spec.model. */
 	modelRegistry?: ModelRegistry;
@@ -183,6 +209,12 @@ export interface RunSubHarnessOptions {
 	sessionKey?: string;
 	/** Pool holding warm resumable sub-harness sessions. */
 	sessionPool?: SubHarnessSessionPool;
+	/**
+	 * Strict sandboxed tool overrides (e.g. Docker-isolated /nightshift).
+	 * Forces fresh in-memory sessions, disables extension discovery and skills, and
+	 * fails closed if the sub-harness requests any tool not present here (no host fallback).
+	 */
+	sandboxTools?: readonly ToolDefinition[];
 	/** Trusted host authorization. Never populated from model arguments. */
 	agy?: {
 		origin: "direct" | "router";
@@ -199,7 +231,11 @@ export interface RunSubHarnessOptions {
 	onActivity?: (event: ToolActivityEvent) => void;
 }
 
-interface InvocationOptions extends RunSubHarnessOptions {
+interface BudgetedOptions extends RunSubHarnessOptions {
+	settle?: (tokens: number, usd: number) => string | undefined;
+}
+
+interface InvocationOptions extends BudgetedOptions {
 	signal: AbortSignal;
 	agySignal: AbortSignal;
 }
@@ -221,11 +257,16 @@ function resolveTierModelId(
 	}
 }
 
+function hasFiniteBudget(budget: TokenBudgetSpec | undefined): boolean {
+	return (budget?.maxTotalTokens ?? Infinity) !== Infinity || (budget?.maxCostUsd ?? Infinity) !== Infinity;
+}
+
 function resolveSpecModel(
 	spec: SubHarnessSpec,
 	task: string,
 	options: RunSubHarnessOptions,
 	routing: RequestRouting,
+	thinkingLevel: ThinkingLevel | undefined,
 ): Model<Api> | undefined {
 	const baseline = options.defaultModel;
 	const tier = resolveTierModelId(spec.tier, options.modelTiers);
@@ -253,19 +294,33 @@ function resolveSpecModel(
 	if (!baseline || spec.tier !== "fast" || options.sessionKey || !options.performance || isFastFallbackDisabled())
 		return baseline;
 	const { policy, health } = routing;
+	if (!policy.enabled || routing.scopedModels?.length) return baseline;
+	// The normalized prompt and output allowance aren't known until request admission.
+	if (hasFiniteBudget(spec.tokenBudget) || hasFiniteBudget(routing.remaining())) return baseline;
 	const candidates: Model<Api>[] = [baseline];
-	if (policy.enabled && !routing.scopedModels?.length) {
-		for (const specifier of policy.models) {
-			const approved = resolveFailoverModel({
-				...policy,
-				failedModel: baseline,
-				availableModels: available,
-				health,
-				configuredFallbacks: [specifier],
-				allowCrossProvider: false,
-			});
-			if (approved) candidates.push(approved);
+	for (const specifier of policy.models) {
+		const approved = resolveFailoverModel({
+			...policy,
+			failedModel: baseline,
+			availableModels: available,
+			health,
+			configuredFallbacks: [specifier],
+			allowCrossProvider: false,
+			thinkingLevel,
+		});
+		if (!approved) continue;
+		if (!thinkingLevel) {
+			// The SDK will choose a per-model or global default after selection.
+			const settings = options.settingsManager;
+			if (
+				settings?.getModelThinkingLevel(baseline.provider, baseline.id) !==
+				settings?.getModelThinkingLevel(approved.provider, approved.id)
+			)
+				continue;
+			const supported = getSupportedThinkingLevels(approved);
+			if (!getSupportedThinkingLevels(baseline).every((level) => supported.includes(level))) continue;
 		}
+		candidates.push(approved);
 	}
 	const selected = options.performance.select(spec, task, candidates, baseline);
 	return candidates.includes(selected) ? selected : baseline;
@@ -278,54 +333,255 @@ function buildSubHarnessSettingsManager(
 	const base = baseSettings?.getSettings();
 	return SettingsManager.inMemory({
 		...base,
-		compaction: { ...base?.compaction, ...contextPolicy?.compaction },
+		compaction: {
+			...base?.compaction,
+			...contextPolicy?.compaction,
+			...(base?.compaction?.enabled === false && { enabled: false }),
+		},
 		cacheWarming: contextPolicy?.cacheWarming ?? base?.cacheWarming,
 	});
+}
+
+export interface PooledSessionConfig {
+	modelKey: string;
+	cwd: string;
+	thinkingLevel: ThinkingLevel | undefined;
+	systemPrompt: string;
+	tools: readonly string[];
+	skills: readonly string[] | undefined;
+	permissionGate: PermissionGateSpec | undefined;
+	qualityGate: QualityGateSpec | undefined;
+	inputFirewall: InputFirewallSpec | undefined;
+	contextPolicy: ContextPolicySpec | undefined;
+}
+
+function sameStrings(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] !== b[i]) return false;
+	}
+	return true;
+}
+
+function sameForbiddenImports(
+	a: readonly ForbiddenImportRule[] | undefined,
+	b: readonly ForbiddenImportRule[] | undefined,
+): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (
+			a[i].fromPathPattern !== b[i].fromPathPattern ||
+			a[i].importPattern !== b[i].importPattern ||
+			a[i].message !== b[i].message
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function samePermissionGate(a: PermissionGateSpec | undefined, b: PermissionGateSpec | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.kind !== b.kind) return false;
+	switch (a.kind) {
+		case "allow_all":
+		case "readonly_only":
+			return true;
+		case "ask_first":
+			return b.kind === "ask_first" && sameStrings(a.tools, b.tools);
+		case "block_destructive":
+			return (
+				b.kind === "block_destructive" &&
+				sameStrings(a.blockedCommandPatterns, b.blockedCommandPatterns) &&
+				sameStrings(a.blockedPathPatterns, b.blockedPathPatterns)
+			);
+	}
+}
+
+function sameQualityGate(a: QualityGateSpec | undefined, b: QualityGateSpec | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return (
+		a.blockUnsolicitedMarkdown === b.blockUnsolicitedMarkdown &&
+		sameStrings(a.allowedMarkdownPatterns, b.allowedMarkdownPatterns) &&
+		a.blockZeroDelayTimers === b.blockZeroDelayTimers &&
+		a.blockLegacyPythonIdioms === b.blockLegacyPythonIdioms &&
+		a.maxNestingDepth === b.maxNestingDepth &&
+		a.maxFunctionLines === b.maxFunctionLines &&
+		sameForbiddenImports(a.forbiddenImports, b.forbiddenImports)
+	);
+}
+
+function sameInputFirewall(a: InputFirewallSpec | undefined, b: InputFirewallSpec | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return a.enabled === b.enabled && a.mode === b.mode && sameStrings(a.extraPatterns, b.extraPatterns);
+}
+
+function sameContextPolicy(a: ContextPolicySpec | undefined, b: ContextPolicySpec | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return (
+		a.cacheWarming === b.cacheWarming &&
+		a.maxToolResultChars === b.maxToolResultChars &&
+		a.compaction?.enabled === b.compaction?.enabled &&
+		a.compaction?.reserveTokens === b.compaction?.reserveTokens &&
+		a.compaction?.keepRecentTokens === b.compaction?.keepRecentTokens
+	);
+}
+
+function sameSessionConfig(a: PooledSessionConfig, b: PooledSessionConfig): boolean {
+	return (
+		a.modelKey === b.modelKey &&
+		a.cwd === b.cwd &&
+		a.thinkingLevel === b.thinkingLevel &&
+		a.systemPrompt === b.systemPrompt &&
+		sameStrings(a.tools, b.tools) &&
+		sameStrings(a.skills, b.skills) &&
+		samePermissionGate(a.permissionGate, b.permissionGate) &&
+		sameQualityGate(a.qualityGate, b.qualityGate) &&
+		sameInputFirewall(a.inputFirewall, b.inputFirewall) &&
+		sameContextPolicy(a.contextPolicy, b.contextPolicy)
+	);
 }
 
 interface PooledSubHarnessSession {
 	session: AgentSession;
 	modelKey: string;
 	cwd: string;
+	config?: PooledSessionConfig;
 }
+
+const MAX_IDLE_SESSIONS = 8;
+const MAX_EVICTED_HISTORY = 256;
 
 /** In-memory pool of warm resumable sub-harness sessions keyed by `${harnessId}:${sessionKey}`. */
 export class SubHarnessSessionPool {
 	private readonly sessions = new Map<string, PooledSubHarnessSession>();
+	private readonly locks = new Map<string, Promise<void>>();
+	private readonly evicted = new Set<string>();
 
 	private makeKey(harnessId: string, sessionKey: string): string {
 		return `${harnessId}:${sessionKey}`;
 	}
 
-	/** Retrieve a warm session if it matches `modelKey` and `cwd`. */
-	get(harnessId: string, sessionKey: string, modelKey: string, cwd: string): AgentSession | undefined {
-		const entry = this.sessions.get(this.makeKey(harnessId, sessionKey));
+	/** Serialize concurrent access to the same `${harnessId}:${sessionKey}` across creation, prompting and cleanup. */
+	async acquire(harnessId: string, sessionKey: string, signal?: AbortSignal): Promise<() => void> {
+		const key = this.makeKey(harnessId, sessionKey);
+		while (this.locks.has(key)) {
+			if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
+			const current = this.locks.get(key);
+			if (!current) break;
+			if (!signal) {
+				await current;
+				continue;
+			}
+			await new Promise<void>((resolveWait, rejectWait) => {
+				const onAbort = () => rejectWait(signal.reason ?? new Error("Aborted"));
+				signal.addEventListener("abort", onAbort, { once: true });
+				void current.then(() => {
+					signal.removeEventListener("abort", onAbort);
+					resolveWait();
+				});
+			});
+		}
+		if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
+		const { promise, resolve: releaseWaiters } = Promise.withResolvers<void>();
+		this.locks.set(key, promise);
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			if (this.locks.get(key) === promise) this.locks.delete(key);
+			releaseWaiters();
+		};
+	}
+
+	/** Return true once if `${harnessId}:${sessionKey}` was previously evicted by the idle cap. */
+	consumeEvicted(harnessId: string, sessionKey: string): boolean {
+		return this.evicted.delete(this.makeKey(harnessId, sessionKey));
+	}
+
+	/** Retrieve a warm session if it matches `modelKey`, `cwd`, and optional worker configuration. */
+	get(
+		harnessId: string,
+		sessionKey: string,
+		modelKey: string,
+		cwd: string,
+		config?: PooledSessionConfig,
+	): AgentSession | undefined {
+		const key = this.makeKey(harnessId, sessionKey);
+		const entry = this.sessions.get(key);
 		if (!entry) return undefined;
-		if (entry.modelKey !== modelKey || entry.cwd !== cwd) {
-			entry.session.dispose();
-			this.sessions.delete(this.makeKey(harnessId, sessionKey));
+		const incompatible =
+			entry.modelKey !== modelKey ||
+			entry.cwd !== cwd ||
+			(config !== undefined && entry.config !== undefined && !sameSessionConfig(entry.config, config));
+		if (incompatible) {
+			this.sessions.delete(key);
+			if (!workerContexts.has(entry.session)) entry.session.dispose();
 			return undefined;
 		}
+		this.sessions.delete(key);
+		this.sessions.set(key, entry);
 		return entry.session;
 	}
 
-	/** Store a warm session under `${harnessId}:${sessionKey}`, disposing any previous one. */
-	set(harnessId: string, sessionKey: string, session: AgentSession, modelKey: string, cwd: string): void {
+	/** Store a warm session under `${harnessId}:${sessionKey}`, disposing any previous idle one. */
+	set(
+		harnessId: string,
+		sessionKey: string,
+		session: AgentSession,
+		modelKey: string,
+		cwd: string,
+		config?: PooledSessionConfig,
+	): void {
 		const key = this.makeKey(harnessId, sessionKey);
+		this.evicted.delete(key);
 		const prev = this.sessions.get(key);
-		if (prev && prev.session !== session) {
+		if (prev && prev.session !== session && !workerContexts.has(prev.session)) {
 			prev.session.dispose();
 		}
-		this.sessions.set(key, { session, modelKey, cwd });
+		this.sessions.delete(key);
+		this.sessions.set(key, { session, modelKey, cwd, config });
+		this.trim();
+	}
+
+	/** Limit idle history without disposing a worker in the middle of a prompt. */
+	trim(): void {
+		if (this.sessions.size <= MAX_IDLE_SESSIONS) return;
+		let idle = 0;
+		for (const { session } of this.sessions.values()) {
+			if (!workerContexts.has(session)) idle++;
+		}
+		for (const [key, { session }] of this.sessions) {
+			if (idle <= MAX_IDLE_SESSIONS) break;
+			if (workerContexts.has(session)) continue;
+			this.sessions.delete(key);
+			session.dispose();
+			this.recordEvicted(key);
+			idle--;
+		}
+	}
+
+	private recordEvicted(key: string): void {
+		this.evicted.delete(key);
+		this.evicted.add(key);
+		if (this.evicted.size <= MAX_EVICTED_HISTORY) return;
+		const oldest = this.evicted.values().next().value;
+		if (oldest !== undefined) this.evicted.delete(oldest);
 	}
 
 	/** Dispose and remove a single pooled session. */
 	delete(harnessId: string, sessionKey: string): void {
 		const key = this.makeKey(harnessId, sessionKey);
+		this.evicted.delete(key);
 		const entry = this.sessions.get(key);
 		if (entry) {
-			entry.session.dispose();
 			this.sessions.delete(key);
+			if (!workerContexts.has(entry.session)) entry.session.dispose();
 		}
 	}
 
@@ -340,6 +596,7 @@ export class SubHarnessSessionPool {
 			entry.session.dispose();
 		}
 		this.sessions.clear();
+		this.evicted.clear();
 	}
 }
 
@@ -406,17 +663,24 @@ export async function runSubHarness(
 
 // Session routing objects share the parent's remaining-budget callback. The parent
 // charges a whole invocation at once, so keep reservations through the last worker.
-const reservations = new WeakMap<RequestRouting["remaining"], Set<{ tokens: number; usd: number }>>();
+interface Reservation {
+	tokens: number;
+	usd: number;
+	spent: SubHarnessUsage;
+}
+
+const reservations = new WeakMap<RequestRouting["remaining"], Set<Reservation>>();
 
 async function withParentBudget<T>(
 	options: RunSubHarnessOptions,
-	run: (child: RunSubHarnessOptions) => Promise<T>,
+	run: (child: BudgetedOptions) => Promise<T>,
 ): Promise<T> {
 	const parent = options.routing;
 	if (!parent) return run(options);
-	const pending = reservations.get(parent.remaining) ?? new Set<{ tokens: number; usd: number }>();
+	const pending = reservations.get(parent.remaining) ?? new Set<Reservation>();
 	reservations.set(parent.remaining, pending);
-	const held = { tokens: 0, usd: 0 };
+	const held = { tokens: 0, usd: 0, spent: createEmptyUsage() };
+	pending.add(held);
 	const routing: RequestRouting = {
 		...parent,
 		remaining() {
@@ -424,19 +688,29 @@ async function withParentBudget<T>(
 			let maxTotalTokens = budget.maxTotalTokens ?? Infinity;
 			let maxCostUsd = budget.maxCostUsd ?? Infinity;
 			for (const entry of pending) {
-				maxTotalTokens -= entry.tokens;
-				maxCostUsd -= entry.usd;
+				maxTotalTokens -= entry.tokens + entry.spent.totalTokens;
+				maxCostUsd -= entry.usd + entry.spent.cost;
 			}
 			return { maxTotalTokens, maxCostUsd };
 		},
 		reserve(tokens, usd) {
 			held.tokens += tokens;
 			held.usd += usd;
-			pending.add(held);
 		},
 	};
+	const settle = (tokens: number, usd: number) => {
+		held.spent.totalTokens += tokens;
+		held.spent.cost += usd;
+		// Siblings can exceed their estimates after admission. Count actuals only, not in-flight holds.
+		const spent = createEmptyUsage();
+		for (const entry of pending) {
+			spent.totalTokens += entry.spent.totalTokens;
+			spent.cost += entry.spent.cost;
+		}
+		return checkTokenBudget(spent, parent.remaining());
+	};
 	try {
-		return await run({ ...options, routing });
+		return await run({ ...options, routing, settle });
 	} finally {
 		pending.delete(held);
 	}
@@ -460,20 +734,229 @@ interface PhaseSources {
 // Guardrail callbacks outlive the first prompt when a session is pooled.
 const policyBlocks = new WeakSet<AgentSession>();
 
+// Idle warming can outlive a prompt. Keep only the latest parent budget check for that timer.
+const warmingBudgets = new WeakMap<AgentSession, RequestRouting["remaining"]>();
+
+// A warm session keeps its hooks, but never the preceding task's measurements, callbacks, or limits.
+const workerContexts = new WeakMap<
+	AgentSession,
+	{
+		recovery: Recovery;
+		interruptedTools: Set<string>;
+		onEvent: RunSubHarnessOptions["onEvent"];
+		confirm: RunSubHarnessOptions["confirm"];
+		transform(messages: AgentMessage[]): AgentMessage[];
+		preventSummary(): boolean;
+	}
+>();
+
 interface Recovery {
 	blocked?: boolean;
+	uncertainEffects?: boolean;
 	priorUsage?: SubHarnessUsage;
 }
 
 interface PhaseHandoff {
 	previous?: PhaseSources & { phaseNumber: number };
 	completed?: PhaseSources;
+	remainingSteps?: readonly UnfinishedStep[];
+}
+
+// Warm hooks must not close over runRequest's prompt, event handlers or read history.
+async function createWorkerSession(
+	spec: SubHarnessSpec,
+	cwd: string,
+	agentDir: string,
+	settingsManager: SettingsManager,
+	model: Model<Api>,
+	thinkingLevel: ThinkingLevel | undefined,
+	resolvedTools: string[],
+	{ accountProvider, modelRuntime }: RunSubHarnessOptions,
+	sandboxTools?: ToolDefinition[],
+): Promise<AgentSession> {
+	let session: AgentSession | undefined;
+	const extensionFactories: InlineExtension[] = [
+		{
+			name: `shell-effects:${spec.id}`,
+			factory(pi) {
+				pi.on("tool_call", (event) => {
+					if (event.toolName !== "bash" && event.toolName !== "powershell") return;
+					if (session && workerContexts.get(session)?.recovery.uncertainEffects) {
+						return { block: true, reason: "Interrupted shell effects need review. Do not retry; hand off." };
+					}
+				});
+				// Observe executed calls before guardrails can truncate or redact Pi's final status line.
+				pi.on("tool_result", (event) => {
+					if (!event.isError || (event.toolName !== "bash" && event.toolName !== "powershell")) return;
+					const current = session && workerContexts.get(session);
+					if (current && shellInterrupted(event)) {
+						current.recovery.uncertainEffects = true;
+						current.recovery.blocked = true;
+						current.interruptedTools.add(event.toolCallId);
+					}
+				});
+			},
+		},
+		{
+			name: `guardrails:${spec.id}`,
+			factory: createSubHarnessGuardrailsExtension({
+				harnessId: spec.id,
+				// Only sandbox operations can safely resolve worker paths and symlinks.
+				cwd: sandboxTools ? undefined : cwd,
+				permissionGate: spec.permissionGate,
+				qualityGate: spec.qualityGate,
+				inputFirewall: spec.inputFirewall,
+				maxToolResultChars: spec.contextPolicy?.maxToolResultChars,
+				confirm: (title, message) => {
+					const activeConfirm = session && workerContexts.get(session)?.confirm;
+					return activeConfirm ? activeConfirm(title, message) : Promise.resolve(false);
+				},
+				onBlocked: (toolName, reason) => {
+					if (session) policyBlocks.add(session);
+
+					if (!sandboxTools)
+						appendAuditEntry(cwd, { kind: "tool_blocked", harnessId: spec.id, toolName, detail: reason });
+					if (session)
+						workerContexts
+							.get(session)
+							?.onEvent?.({ kind: "tool_blocked", harnessId: spec.id, toolName, reason });
+				},
+				onInjectionFlagged: (toolName, mode, matches) => {
+					if (session && mode === "block") policyBlocks.add(session);
+					if (!sandboxTools)
+						appendAuditEntry(cwd, {
+							kind: "injection_flagged",
+							harnessId: spec.id,
+							toolName,
+							detail: `${mode}: ${matches.join(", ")}`,
+						});
+					if (session)
+						workerContexts
+							.get(session)
+							?.onEvent?.({ kind: "tool_injection_flagged", harnessId: spec.id, toolName, mode, matches });
+				},
+				onSecretsRedacted: (toolName, kinds) => {
+					if (!sandboxTools)
+						appendAuditEntry(cwd, {
+							kind: "secret_redacted",
+							harnessId: spec.id,
+							toolName,
+							detail: kinds.join(", "),
+						});
+				},
+			}),
+		},
+	];
+
+	if (accountProvider && !modelRuntime) {
+		extensionFactories.push({ name: "lyra-accounts", factory: accountProvider });
+	}
+
+	extensionFactories.push({
+		name: `read-context:${spec.id}`,
+		factory(pi) {
+			pi.on("context", (event) => {
+				const messages = session && workerContexts.get(session)?.transform(event.messages);
+				if (messages && messages !== event.messages) return { messages };
+			});
+			pi.on("cache_warming_decision", () => {
+				const budget = session && warmingBudgets.get(session);
+				if (!budget || hasFiniteBudget(budget())) return { action: "stop" };
+			});
+			// Pi summaries bypass sessionStream admission. Never spend outside a finite cap or replay overflow.
+			pi.on("session_before_compact", (event) => {
+				if (event.willRetry || (session && workerContexts.get(session)?.preventSummary())) return { cancel: true };
+			});
+		},
+	});
+
+	const effectiveSystemPrompt = `${spec.systemPrompt}${HANDOFF_NOTE_INSTRUCTION}`;
+	// Even noExtensions resolves packages and reads prompts. Bootstrap our inline hooks
+	// against empty roots without inherited package settings or checkout discovery.
+	const emptyRoot = sandboxTools ? await mkdtemp(join(tmpdir(), "lyra-resources-")) : undefined;
+	const resourceLoader = new DefaultResourceLoader({
+		cwd: emptyRoot ?? cwd,
+		agentDir: emptyRoot ?? agentDir,
+		settingsManager: emptyRoot ? SettingsManager.inMemory() : settingsManager,
+		noContextFiles: Boolean(emptyRoot),
+		noExtensions: true,
+		extensionFactories,
+		noPromptTemplates: true,
+		noThemes: true,
+		noSkills: sandboxTools ? true : !(spec.skills && spec.skills.length > 0),
+		additionalSkillPaths: sandboxTools ? undefined : spec.skills,
+		systemPromptOverride: () => effectiveSystemPrompt,
+	});
+	try {
+		await resourceLoader.reload();
+		if (sandboxTools) {
+			const loaded = resourceLoader.getExtensions();
+			if (loaded.errors.length || loaded.extensions.length !== extensionFactories.length) {
+				throw new Error("Sandbox worker hooks failed to load");
+			}
+		}
+	} finally {
+		if (emptyRoot) await rmdir(emptyRoot);
+	}
+
+	const created = await createAgentSession({
+		cwd,
+		agentDir,
+		modelRuntime,
+		model,
+		thinkingLevel,
+		...(resolvedTools.length === 0
+			? { noTools: "all" as const }
+			: sandboxTools
+				? { noTools: "builtin" as const, tools: resolvedTools, customTools: sandboxTools }
+				: { tools: resolvedTools }),
+		resourceLoader,
+		sessionManager: SessionManager.inMemory(cwd),
+		settingsManager,
+	});
+	session = created.session;
+
+	try {
+		if (sandboxTools) {
+			// The SDK reports session_start errors without rejecting. Never fall back to another login
+			// or expose the provider's error text to the worker.
+			let startupFailed = false;
+			await session.bindExtensions({
+				onError() {
+					startupFailed = true;
+				},
+			});
+			if (startupFailed) throw new Error("Sandbox worker hooks failed to start");
+			verifySandboxBindings(session, sandboxTools);
+		} else {
+			await session.bindExtensions({});
+		}
+		return session;
+	} catch (error) {
+		session.dispose();
+		throw error;
+	}
+}
+
+function verifySandboxBindings(session: AgentSession, tools: ToolDefinition[]): void {
+	// SDK custom tools can mask same-name extension registrations in the session registry.
+	if (session.extensionRunner.getAllRegisteredTools().length) throw new Error("Unexpected sandbox extension tools");
+	// noTools changes SDK defaults, not the registry. Check identity after all hooks bind.
+	const active = new Set(session.getActiveToolNames());
+	if (session.getAllTools().length !== tools.length || active.size !== tools.length) {
+		throw new Error("Unexpected sandbox tool registry");
+	}
+	for (const tool of tools) {
+		if (!active.has(tool.name) || session.getToolDefinition(tool.name) !== tool) {
+			throw new Error(`Sandbox tool binding failed for ${tool.name}; refusing host tool fallback`);
+		}
+	}
 }
 
 async function runRequest(
 	spec: SubHarnessSpec,
 	task: string,
-	options: RunSubHarnessOptions,
+	options: BudgetedOptions,
 	handoff?: PhaseHandoff,
 	recovery: Recovery = {},
 ): Promise<SubHarnessRunResult> {
@@ -505,7 +988,11 @@ async function runRequest(
 		remaining: () => ({}),
 		notify: () => {},
 	};
-	const model = resolveSpecModel(spec, task, options, routing);
+	const inherited = resolveThinkingLevel(spec, options.defaultThinkingLevel);
+	const adapted =
+		pinnedThinkingLevel() || spec.thinkingLevel ? { level: inherited, task } : adaptThinkingLevel(task, inherited);
+	const thinkingLevel = adapted.level;
+	const model = resolveSpecModel(spec, task, options, routing, thinkingLevel);
 	if (!model) {
 		recovery.blocked = true;
 		const failed: SubHarnessRunResult = {
@@ -525,130 +1012,178 @@ async function runRequest(
 	const cwd = options.cwd ?? process.cwd();
 	const agentDir = options.agentDir ?? getAgentDir();
 	const settingsManager = buildSubHarnessSettingsManager(options.settingsManager, spec.contextPolicy);
-	const inherited = resolveThinkingLevel(spec, options.defaultThinkingLevel);
-	const adapted =
-		pinnedThinkingLevel() || spec.thinkingLevel ? { level: inherited, task } : adaptThinkingLevel(task, inherited);
-	const thinkingLevel = adapted.level;
 	task = adapted.task;
 	const resolvedTools = resolveToolLoadout(spec.tools);
+	let matchedSandboxTools: ToolDefinition[] | undefined;
+	if (options.sandboxTools !== undefined) {
+		const sandboxByName = new Map<string, ToolDefinition>();
+		for (const tool of options.sandboxTools) {
+			if (!tool.name.trim() || sandboxByName.has(tool.name)) {
+				recovery.blocked = true;
+				const failed: SubHarnessRunResult = {
+					kind: "failed",
+					harnessId: spec.id,
+					...(options.phase ? { phase: options.phase } : {}),
+					task,
+					error: `Invalid sandbox tool configuration: duplicate or empty tool name "${tool.name}".`,
+					partialOutput: "",
+					handoffNote: "",
+					turns: 0,
+					usage,
+				};
+				options.onEvent?.({ kind: "done", result: failed });
+				return failed;
+			}
+			sandboxByName.set(tool.name, tool);
+		}
+		const unsupported = resolvedTools.filter(
+			(toolName) =>
+				toolName.includes("*") ||
+				toolName.startsWith("+") ||
+				toolName.startsWith("-") ||
+				!sandboxByName.has(toolName),
+		);
+		if (unsupported.length > 0) {
+			recovery.blocked = true;
+			const failed: SubHarnessRunResult = {
+				kind: "failed",
+				harnessId: spec.id,
+				...(options.phase ? { phase: options.phase } : {}),
+				task,
+				error: `Sandboxed execution does not support tool(s): ${unsupported.join(", ")}; refusing host tool fallback.`,
+				partialOutput: "",
+				handoffNote: "",
+				turns: 0,
+				usage,
+			};
+			options.onEvent?.({ kind: "done", result: failed });
+			return failed;
+		}
+		matchedSandboxTools = resolvedTools.map((toolName) => sandboxByName.get(toolName)!);
+	}
 	const capture: PhaseSources | undefined =
-		handoff && canCheckHandoffSources(spec, resolvedTools, cwd)
+		!matchedSandboxTools && handoff && canCheckHandoffSources(spec, resolvedTools, cwd)
 			? { cwd: resolve(cwd), sources: new Map() }
 			: undefined;
 	const modelKey = `${model.provider}/${model.id}`;
-	const usePool = Boolean(options.sessionKey && options.sessionPool);
+	const usePool = Boolean(!matchedSandboxTools && options.sessionKey && options.sessionPool);
+	const poolConfig: PooledSessionConfig = {
+		modelKey,
+		cwd,
+		thinkingLevel,
+		systemPrompt: spec.systemPrompt,
+		tools: resolvedTools,
+		skills: spec.skills,
+		permissionGate: spec.permissionGate,
+		qualityGate: spec.qualityGate,
+		inputFirewall: spec.inputFirewall,
+		contextPolicy: spec.contextPolicy,
+	};
 
-	let session: AgentSession | undefined =
-		usePool && options.sessionKey && options.sessionPool
-			? options.sessionPool.get(spec.id, options.sessionKey, modelKey, cwd)
-			: undefined;
-
-	if (!session) {
-		const extensionFactories: InlineExtension[] = [
-			{
-				name: `guardrails:${spec.id}`,
-				factory: createSubHarnessGuardrailsExtension({
-					harnessId: spec.id,
-					cwd,
-					permissionGate: spec.permissionGate,
-					qualityGate: spec.qualityGate,
-					inputFirewall: spec.inputFirewall,
-					maxToolResultChars: spec.contextPolicy?.maxToolResultChars,
-					confirm: options.confirm,
-					onBlocked: (toolName, reason) => {
-						if (session) policyBlocks.add(session);
-
-						appendAuditEntry(cwd, { kind: "tool_blocked", harnessId: spec.id, toolName, detail: reason });
-						options.onEvent?.({ kind: "tool_blocked", harnessId: spec.id, toolName, reason });
-					},
-					onInjectionFlagged: (toolName, mode, matches) => {
-						if (session && mode === "block") policyBlocks.add(session);
-						appendAuditEntry(cwd, {
-							kind: "injection_flagged",
-							harnessId: spec.id,
-							toolName,
-							detail: `${mode}: ${matches.join(", ")}`,
-						});
-						options.onEvent?.({ kind: "tool_injection_flagged", harnessId: spec.id, toolName, mode, matches });
-					},
-					onSecretsRedacted: (toolName, kinds) => {
-						appendAuditEntry(cwd, {
-							kind: "secret_redacted",
-							harnessId: spec.id,
-							toolName,
-							detail: kinds.join(", "),
-						});
-					},
-				}),
-			},
-		];
-
-		const accountProvider = options.accountProvider;
-		if (accountProvider && !options.modelRuntime) {
-			extensionFactories.push({ name: "lyra-accounts", factory: accountProvider });
+	let releasePoolKey: (() => void) | undefined;
+	if (usePool && options.sessionKey && options.sessionPool) {
+		try {
+			releasePoolKey = await options.sessionPool.acquire(spec.id, options.sessionKey, options.signal);
+		} catch {
+			const aborted: SubHarnessRunResult = {
+				kind: "aborted",
+				harnessId: spec.id,
+				...(options.phase ? { phase: options.phase } : {}),
+				task,
+				partialOutput: "",
+				handoffNote: "",
+				turns: 0,
+				usage,
+			};
+			options.onEvent?.({ kind: "done", result: aborted });
+			return aborted;
 		}
+	}
 
-		if (resolvedTools.includes("read")) {
-			extensionFactories.push({
-				name: `read-context:${spec.id}`,
-				factory(pi) {
-					pi.on("context", (event) => {
-						const messages = reuseReadContext(event.messages);
-						if (messages !== event.messages) return { messages };
-					});
-				},
-			});
-		}
-
-		const effectiveSystemPrompt = `${spec.systemPrompt}${HANDOFF_NOTE_INSTRUCTION}`;
-		const resourceLoader = new DefaultResourceLoader({
-			cwd,
-			agentDir,
-			settingsManager,
-			noExtensions: true,
-			extensionFactories,
-			noPromptTemplates: true,
-			noThemes: true,
-			noSkills: !(spec.skills && spec.skills.length > 0),
-			additionalSkillPaths: spec.skills,
-			systemPromptOverride: () => effectiveSystemPrompt,
-		});
-		await resourceLoader.reload();
-
-		const created = await createAgentSession({
-			cwd,
-			agentDir,
-			modelRuntime: options.modelRuntime,
-			model,
-			thinkingLevel,
-			...(resolvedTools.length === 0 ? { noTools: "all" as const } : { tools: resolvedTools }),
-			resourceLoader,
-			sessionManager: SessionManager.inMemory(cwd),
-			settingsManager,
-		});
-		session = created.session;
-
-		if (extensionFactories.length > 0) {
-			await session.bindExtensions({});
-		}
-
+	let session: AgentSession | undefined;
+	try {
 		if (usePool && options.sessionKey && options.sessionPool) {
-			options.sessionPool.set(spec.id, options.sessionKey, session, modelKey, cwd);
+			session = options.sessionPool.get(spec.id, options.sessionKey, modelKey, cwd, poolConfig);
+			if (!session && options.sessionPool.consumeEvicted(spec.id, options.sessionKey)) {
+				recovery.blocked = true;
+				const error =
+					`Warm session "${options.sessionKey}" for "${spec.id}" was evicted from the idle session pool ` +
+					`(limit ${MAX_IDLE_SESSIONS}) and its prior conversation history was lost. ` +
+					`Restate the required context before retrying or use a new sessionKey.`;
+				routing.notify(error);
+				const failed: SubHarnessRunResult = {
+					kind: "failed",
+					harnessId: spec.id,
+					...(options.phase ? { phase: options.phase } : {}),
+					task,
+					error,
+					partialOutput: "",
+					handoffNote: "",
+					turns: 0,
+					usage,
+				};
+				releasePoolKey?.();
+				options.onEvent?.({ kind: "done", result: failed });
+				return failed;
+			}
 		}
+
+		if (!session) {
+			session = await createWorkerSession(
+				spec,
+				cwd,
+				agentDir,
+				settingsManager,
+				model,
+				thinkingLevel,
+				resolvedTools,
+				options,
+				matchedSandboxTools,
+			);
+
+			if (usePool && options.sessionKey && options.sessionPool) {
+				options.sessionPool.set(spec.id, options.sessionKey, session, modelKey, cwd, poolConfig);
+			}
+		}
+	} catch (error) {
+		releasePoolKey?.();
+		if (matchedSandboxTools) {
+			recovery.blocked = true;
+			return stopped(
+				{ harnessId: spec.id, task, phase: options.phase },
+				options,
+				`Sandbox session initialization failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+		throw error;
 	}
 
 	const readHistory: ReadHistory = new Map();
 	let turns = 0;
 	let partialOutput = "";
+	let assistantText = "";
+	const progress = new WorkerProgress();
+	const interruptedTools = new Set<string>();
+	let lastUsage: Usage | undefined;
+	let lastModel: Model<Api> = model;
 	let cancelled = false;
 	let maxTurnsExceeded = false;
 	let budgetError: string | undefined;
 	let lastErrorMessage: string | undefined;
 	let terminal = false;
 	let modelName = modelKey;
+	let mixedModels = false;
 	const charge = (delta: Usage) => {
 		const promptTokens = delta.input + delta.cacheRead + delta.cacheWrite;
-		addUsage(usage, { ...delta, cost: delta.cost.total, peakPromptTokens: promptTokens });
+		lastUsage = delta;
+		const totalTokens = billedTokens(delta);
+		addUsage(usage, {
+			...delta,
+			totalTokens,
+			cost: delta.cost.total,
+			peakPromptTokens: promptTokens,
+		});
+		return options.settle?.(totalTokens, delta.cost.total);
 	};
 	const remaining = () => {
 		const parent = routing.remaining();
@@ -660,17 +1195,58 @@ async function runRequest(
 			maxCostUsd: Math.min(parent.maxCostUsd ?? Infinity, (spec.tokenBudget?.maxCostUsd ?? Infinity) - usage.cost),
 		};
 	};
-	// Parent usage settles after the whole invocation. Hold actual usage across siblings and retries,
-	// replacing any provisional fallback reservation when its turn finishes.
-	let heldTokens = usage.totalTokens;
-	let heldUsd = usage.cost;
 	let provisionalTokens = 0;
 	let provisionalUsd = 0;
 	let warned = false;
-	function reservePrimary(tokens: number, usd: number) {
+	let limitedOutput = false;
+	let omittedTokens = 0;
+	const compaction = settingsManager.getCompactionSettings(model);
+	// Warming bypasses sessionStream. Reconcile pooled timers before prompting, even if admission fails.
+	const warming = hasFiniteBudget(remaining()) ? "off" : settingsManager.getCacheWarmingMode();
+	if (warming === "off") warmingBudgets.delete(session);
+	else warmingBudgets.set(session, routing.remaining);
+	if (session.settingsManager.getCacheWarmingMode() !== warming) session.setCacheWarmingMode(warming);
+	workerContexts.set(session, {
+		recovery,
+		interruptedTools,
+		onEvent: options.onEvent,
+		confirm: options.confirm,
+		preventSummary() {
+			return !compaction.enabled || hasFiniteBudget(remaining());
+		},
+		transform(messages) {
+			const pressure = underPressure(remaining(), lastUsage);
+			let output = messages;
+			if (compaction.enabled && resolvedTools.includes("read")) {
+				output = reuseReadContext(messages, () => {
+					if (pressure) return true;
+					let tokens = 0;
+					for (const message of messages) {
+						tokens += estimateTokens(message);
+						if (tokens > compaction.keepRecentTokens || shouldCompact(tokens, model.contextWindow, compaction))
+							return true;
+					}
+					return false;
+				});
+			}
+			if (!pressure || !turns) return output;
+			if (!warned) {
+				warned = true;
+				routing.notify(`${spec.id}: budget pressure including cached input. Finish with a handoff; check /budget.`);
+			}
+			return [
+				...output,
+				{
+					role: "user",
+					timestamp: Date.now(),
+					content:
+						"Worker budget pressure. Finish now without more tools. Hand off observed work, evidence, and unknowns; do not claim unverified success.",
+				},
+			];
+		},
+	});
+	function reserveAttempt(tokens: number, usd: number) {
 		routing.reserve?.(tokens - provisionalTokens, usd - provisionalUsd);
-		heldTokens += tokens - provisionalTokens;
-		heldUsd += usd - provisionalUsd;
 		provisionalTokens = tokens;
 		provisionalUsd = usd;
 	}
@@ -683,10 +1259,11 @@ async function runRequest(
 				// A fallback replaces this primary attempt, not another worker's reservation.
 				const budget = routing.remaining();
 				return {
-					maxTotalTokens: Math.min(
-						(budget.maxTotalTokens ?? Infinity) + provisionalTokens,
-						(spec.tokenBudget?.maxTotalTokens ?? Infinity) - usage.totalTokens,
-					),
+					maxTotalTokens:
+						Math.min(
+							(budget.maxTotalTokens ?? Infinity) + provisionalTokens,
+							(spec.tokenBudget?.maxTotalTokens ?? Infinity) - usage.totalTokens,
+						) - omittedTokens,
 					maxCostUsd: Math.min(
 						(budget.maxCostUsd ?? Infinity) + provisionalUsd,
 						(spec.tokenBudget?.maxCostUsd ?? Infinity) - usage.cost,
@@ -694,16 +1271,23 @@ async function runRequest(
 				};
 			},
 			reserve(tokens, usd) {
-				reservePrimary(0, 0);
-				heldTokens += tokens;
-				heldUsd += usd;
-				routing.reserve?.(tokens, usd);
+				// Every request replacement reserves here, even a preemptive cooldown switch.
+				mixedModels = true;
+				reserveAttempt(tokens + omittedTokens, usd);
 			},
 		},
 		{
-			charge,
+			charge(actual) {
+				// Routing included the failed primary in the replacement hold. Move it to actuals once.
+				reserveAttempt(provisionalTokens - billedTokens(actual), provisionalUsd - actual.cost.total);
+				charge(actual);
+			},
 			// Release unused capacity immediately, before siblings choose a replacement.
-			settlePrimary: (actual) => reservePrimary(actual.totalTokens, actual.cost.total),
+			settlePrimary: (actual) => {
+				// Routing deducts the provider total when testing and reserving a replacement.
+				omittedTokens = billedTokens(actual) - actual.totalTokens;
+				reserveAttempt(actual.totalTokens + omittedTokens, actual.cost.total);
+			},
 			blocked: () =>
 				Boolean(
 					recovery.blocked ||
@@ -725,36 +1309,38 @@ async function runRequest(
 		const available = remaining();
 		budgetError = checkRequestBudget(available);
 		if (budgetError) throw new Error(budgetError);
-		const [source, context, request] = args;
+		omittedTokens = 0;
+		limitedOutput = false;
+		if (available.maxTotalTokens === Infinity && available.maxCostUsd === Infinity) return route(...args);
+		const [source, context, request, stream] = args;
+		const input = context.messages.reduce((sum, message) => sum + estimateTokens(message) + 8, 0);
+		const output = request.maxTokens ?? source.maxTokens;
+		const plan = planRequest(source, input, output, available, lastUsage);
+		if (plan.error) {
+			budgetError = plan.error;
+			throw new Error(budgetError);
+		}
 		const parent = routing.remaining();
 		const tokens = parent.maxTotalTokens ?? Infinity;
 		const usd = parent.maxCostUsd ?? Infinity;
 		if (tokens !== Infinity || usd !== Infinity) {
-			const input = context.messages.reduce((sum, message) => sum + estimateTokens(message) + 8, 0);
-			const output = request.maxTokens ?? source.maxTokens;
-			const rates = [source.cost, ...(source.cost.tiers ?? [])];
-			const cost = Math.max(
-				...rates.map(
-					(rate) => (input * Math.max(rate.input, rate.cacheRead, rate.cacheWrite) + output * rate.output) / 1e6,
-				),
-			);
-			reservePrimary(
-				tokens === Infinity ? 0 : Math.min(tokens, input + output),
-				usd === Infinity ? 0 : Math.min(usd, cost),
+			reserveAttempt(
+				tokens === Infinity ? 0 : Math.min(tokens, plan.input + output),
+				usd === Infinity ? 0 : Math.min(usd, plan.cost),
 			);
 		}
-		if (
-			!warned &&
-			turns > 0 &&
-			((available.maxTotalTokens ?? Infinity) < usage.totalTokens / turns ||
-				(available.maxCostUsd ?? Infinity) < usage.cost / turns)
-		) {
-			warned = true;
-			routing.notify(
-				`${spec.id}: remaining budget is below the average cost of one turn. Check /budget before continuing.`,
-			);
-		}
-		return route(...args);
+		return route(source, context, request, (target, attempt) => {
+			// Routing reserves the full original output for a replacement, even when the primary was clipped.
+			const primary = target.provider === source.provider && target.id === source.id;
+			const fit = fitProviderOutput(target, context, attempt, primary ? plan.output : output);
+			if (fit.kind === "blocked") {
+				budgetError = fit.error;
+				reserveAttempt(0, 0);
+				throw new Error(budgetError);
+			}
+			limitedOutput = fit.maxTokens < output;
+			return stream(target, limitedOutput ? { ...attempt, maxTokens: fit.maxTokens } : attempt);
+		});
 	};
 
 	const onAbort = () => {
@@ -775,7 +1361,16 @@ async function runRequest(
 					});
 				}
 				break;
+			case "message_end":
+				if (event.message.role === "assistant") {
+					assistantText = event.message.content
+						.map((part) => (part.type === "text" ? part.text : ""))
+						.join("")
+						.trim();
+				}
+				break;
 			case "tool_execution_start":
+				progress.start(event.toolCallId, event.toolName, event.args);
 				recovery.blocked = true;
 				options.onActivity?.({
 					kind: "start",
@@ -791,7 +1386,17 @@ async function runRequest(
 					args: (event.args ?? {}) as Record<string, unknown>,
 				});
 				break;
-			case "tool_execution_end":
+			case "tool_execution_end": {
+				const interrupted =
+					interruptedTools.delete(event.toolCallId) ||
+					(event.isError &&
+						(event.toolName === "bash" || event.toolName === "powershell") &&
+						shellInterrupted(event.result));
+				progress.end(event.toolName, event.isError, {
+					toolCallId: event.toolCallId,
+					result: event.result,
+					interrupted,
+				});
 				options.onActivity?.({
 					kind: "end",
 					id: `${activityRunId}:${event.toolCallId}`,
@@ -807,25 +1412,27 @@ async function runRequest(
 					isError: event.isError,
 				});
 				break;
+			}
 			case "turn_end": {
 				// The SDK emits a synthetic error turn when admission rejects a request.
 				if (budgetError) break;
 				turns += 1;
 				recordToolUsage(event, usage, readHistory, capture?.sources);
+				let parentError: string | undefined;
 				if (event.message.role === "assistant") {
-					charge(event.message.usage);
-					routing.reserve?.(usage.totalTokens - heldTokens, usage.cost - heldUsd);
-					heldTokens = usage.totalTokens;
-					heldUsd = usage.cost;
-					provisionalTokens = provisionalUsd = 0;
+					reserveAttempt(0, 0);
+					parentError = charge(event.message.usage);
 					modelName = `${event.message.provider}/${event.message.model}`;
+					lastModel = registry.find(event.message.provider, event.message.model) ?? lastModel;
+					if (modelName !== modelKey) mixedModels = true;
 					if (event.message.stopReason === "aborted") cancelled = true;
 					lastErrorMessage = undefined;
 					if (event.message.stopReason === "error") {
 						lastErrorMessage = event.message.errorMessage ?? "Model returned an error response";
-						// Disabled routing leaves SDK retries alone, but must not replay a chain after output.
+						// Never replay a phase after output or let the SDK retry after an interrupted shell.
 						if (!terminal && unsafeFailure(event.message)) recovery.blocked = true;
-						if (terminal && isRetryableAssistantError(event.message)) void session.abort();
+						if ((terminal || recovery.uncertainEffects) && isRetryableAssistantError(event.message))
+							void session.abort();
 					}
 				}
 				options.onEvent?.({
@@ -835,7 +1442,12 @@ async function runRequest(
 					...(activityRunId && { activityRunId, metrics: { totalTokens: usage.totalTokens, cost: usage.cost } }),
 				});
 
-				const exceeded = checkTokenBudget(usage, spec.tokenBudget);
+				const clipped =
+					limitedOutput && event.message.role === "assistant" && event.message.stopReason === "length";
+				const exceeded =
+					checkTokenBudget(usage, spec.tokenBudget) ??
+					parentError ??
+					(clipped ? "Budget-limited output ended before completion" : undefined);
 				if (exceeded) {
 					budgetError = exceeded;
 					void session.abort();
@@ -848,130 +1460,91 @@ async function runRequest(
 		}
 	});
 
-	options.onEvent?.({
-		kind: "start",
-		...(activityRunId && { activityRunId }),
-		harnessId: spec.id,
-		task,
-		...(options.phase ? { phase: options.phase } : {}),
-	});
-
 	let result: SubHarnessRunResult;
 	try {
-		const previous = handoff?.previous;
-		let prompt = task;
-		if (previous && previous.cwd === capture?.cwd) {
-			const status = await describeHandoffSources(previous.cwd, previous.sources);
-			if (status) prompt += `\n\nPhase ${previous.phaseNumber} only; earlier notes are unchecked.\n${status}`;
+		options.onEvent?.({
+			kind: "start",
+			...(activityRunId && { activityRunId }),
+			harnessId: spec.id,
+			task,
+			...(options.phase ? { phase: options.phase } : {}),
+		});
+		try {
+			const previous = handoff?.previous;
+			let prompt = task;
+			if (previous && previous.cwd === capture?.cwd) {
+				const status = await describeHandoffSources(previous.cwd, previous.sources);
+				if (status) prompt += `\n\nPhase ${previous.phaseNumber} only; earlier notes are unchecked.\n${status}`;
+			}
+			if (options.signal?.aborted) throw options.signal.reason;
+			await session.prompt(prompt, { expandPromptTemplates: !matchedSandboxTools });
+		} catch (error) {
+			lastErrorMessage = error instanceof Error ? error.message : String(error);
 		}
-		if (options.signal?.aborted) throw options.signal.reason;
-		await session.prompt(prompt);
-		const finalText = session.getLastAssistantText() ?? partialOutput;
-		const handoffNote = extractHandoffNote(finalText);
-		const phaseField = options.phase ? { phase: options.phase } : {};
+		const details = {
+			harnessId: spec.id,
+			...(options.phase ? { phase: options.phase } : {}),
+			task,
+			turns,
+			usage,
+			model: modelName,
+			...(recovery.uncertainEffects && { uncertainEffects: true }),
+		};
+		const incomplete = () => {
+			const text = assistantText || partialOutput;
+			return { ...details, partialOutput: text, handoffNote: extractHandoffNote(text) };
+		};
 
 		if (options.signal?.aborted || (cancelled && budgetError === undefined && !maxTurnsExceeded)) {
-			result = {
-				kind: "aborted",
-				harnessId: spec.id,
-				...phaseField,
-				task,
-				partialOutput: finalText,
-				handoffNote,
-				turns,
-				usage,
-				model: modelName,
-			};
+			result = { kind: "aborted", ...incomplete() };
 		} else if (budgetError !== undefined) {
 			const profile = formatContextProfile(usage);
 			result = {
 				kind: "failed",
-				harnessId: spec.id,
-				...phaseField,
-				task,
+				...incomplete(),
 				error:
 					`Sub-harness "${spec.id}": ${budgetError}; cumulative usage: input=${usage.input}, output=${usage.output}, ` +
 					`cache reads=${usage.cacheRead}, cache writes=${usage.cacheWrite}, cost=$${usage.cost}; ` +
 					`current attempt turns=${turns}${profile ? `; ${profile}` : ""}. ${unfinishedWorkDisclosure()}`,
-				partialOutput: finalText,
-				handoffNote,
-				turns,
-				usage,
-				model: modelName,
 			};
 		} else if (maxTurnsExceeded) {
 			result = {
 				kind: "failed",
-				harnessId: spec.id,
-				...phaseField,
-				task,
+				...incomplete(),
 				error: `Sub-harness "${spec.id}" reached maxTurns limit (${spec.maxTurns})`,
-				partialOutput: finalText,
-				handoffNote,
-				turns,
-				usage,
-				model: modelName,
 			};
 		} else if (lastErrorMessage !== undefined) {
-			result = {
-				kind: "failed",
-				harnessId: spec.id,
-				...phaseField,
-				task,
-				error: lastErrorMessage,
-				partialOutput: finalText,
-				handoffNote,
-				turns,
-				usage,
-				model: modelName,
-			};
+			result = { kind: "failed", ...incomplete(), error: lastErrorMessage };
 		} else {
+			// Stream deltas can include claims from earlier tool turns, even when the final reply is empty.
 			result = {
 				kind: "completed",
-				harnessId: spec.id,
-				...phaseField,
-				task,
-				output: finalText,
-				handoffNote,
-				turns,
-				usage,
-				model: modelName,
+				...details,
+				output: assistantText,
+				handoffNote: extractHandoffNote(assistantText),
 			};
 		}
-	} catch (error) {
-		const finalText = session.getLastAssistantText() ?? partialOutput;
-		const handoffNote = extractHandoffNote(finalText);
-		const phaseField = options.phase ? { phase: options.phase } : {};
-
-		if (options.signal?.aborted || (cancelled && budgetError === undefined && !maxTurnsExceeded)) {
-			result = {
-				kind: "aborted",
-				harnessId: spec.id,
-				...phaseField,
-				task,
-				partialOutput: finalText,
-				handoffNote,
-				turns,
-				usage,
-				model: modelName,
-			};
-		} else {
-			result = {
-				kind: "failed",
-				harnessId: spec.id,
-				...phaseField,
-				task,
-				error: error instanceof Error ? error.message : String(error),
-				partialOutput: finalText,
-				handoffNote,
-				turns,
-				usage,
-				model: modelName,
-			};
+		if (result.kind === "aborted" || budgetError || maxTurnsExceeded) {
+			const reason = result.kind === "aborted" ? "interrupted" : budgetError ? "budget limit" : "turn limit";
+			const activeCompaction = lastModel === model ? compaction : settingsManager.getCompactionSettings(lastModel);
+			const contextPressure = measureContextPressure(lastModel, lastUsage, activeCompaction.reserveTokens);
+			result.handoffNote = progress.handoff(reason, turns, usage, result.handoffNote, {
+				contextPressure,
+				remainingSteps: handoff?.remainingSteps,
+			});
 		}
 	} finally {
+		workerContexts.delete(session);
+		if (warming !== "idle") warmingBudgets.delete(session);
 		registry.sessionStream = undefined;
-		if (policyBlocks.delete(session) || partialOutput || cancelled || budgetError !== undefined || maxTurnsExceeded) {
+		if (
+			policyBlocks.delete(session) ||
+			assistantText ||
+			partialOutput ||
+			cancelled ||
+			budgetError !== undefined ||
+			maxTurnsExceeded
+		) {
 			recovery.blocked = true;
 		}
 		unsubscribe();
@@ -980,7 +1553,10 @@ async function runRequest(
 			session.dispose();
 		} else if (options.signal?.aborted && options.sessionKey && options.sessionPool) {
 			options.sessionPool.delete(spec.id, options.sessionKey);
+		} else {
+			options.sessionPool?.trim();
 		}
+		releasePoolKey?.();
 	}
 
 	if (
@@ -992,6 +1568,7 @@ async function runRequest(
 		const sources = citedSources(capture.sources, result.handoffNote);
 		if (sources.size) handoff.completed = { cwd: capture.cwd, sources };
 	}
+	if (mixedModels) result.mixedModels = true;
 	options.onEvent?.({ kind: "done", result, ...(activityRunId && { activityRunId }) });
 	return result;
 }
@@ -1009,6 +1586,15 @@ function stopped(task: SubHarnessTask, options: RunSubHarnessOptions, error?: st
 	const result: SubHarnessRunResult = error ? { ...base, kind: "failed", error } : { ...base, kind: "aborted" };
 	options.onEvent?.({ kind: "done", result });
 	return result;
+}
+
+function aggregate(mode: InvokeHarnessOutcome["mode"], results: SubHarnessRunResult[]): InvokeHarnessOutcome {
+	const outcome: InvokeHarnessOutcome = { mode, results, usage: createEmptyUsage() };
+	for (const result of results) {
+		addUsage(outcome.usage, result.usage);
+		if (result.uncertainEffects) outcome.uncertainEffects = true;
+	}
+	return outcome;
 }
 
 /** Orchestrates single, parallel and phased-handoff invocations backed by a HarnessRegistry. */
@@ -1037,10 +1623,8 @@ export class SubHarnessRunner {
 		return withParentBudget(options, async (child): Promise<InvokeHarnessOutcome> => {
 			const options = { ...child, signal: AbortSignal.any(signals), agySignal };
 			switch (request.kind) {
-				case "single": {
-					const res = await this.runTask(request.task, options);
-					return { mode: "single", results: [res], usage: { ...res.usage } };
-				}
+				case "single":
+					return aggregate("single", [await this.runTask(request.task, options)]);
 				case "parallel":
 					return this.runParallel(request.tasks, request.concurrency ?? DEFAULT_PARALLEL_CONCURRENCY, options);
 				case "chain":
@@ -1075,6 +1659,7 @@ export class SubHarnessRunner {
 			const spec = this.registry.get(task.harnessId);
 			if (task.harnessId === "agy") {
 				recovery.blocked = true;
+				if (options.sandboxTools) return reject("External AGY is forbidden in sandboxed sessions.");
 				if (spec !== AGY_SUB_HARNESS) return reject("External AGY is unavailable in this registry.");
 				return await this.executeAgy(task, options, signal);
 			}
@@ -1173,17 +1758,12 @@ export class SubHarnessRunner {
 
 		await Promise.all(Array.from({ length: limit }, () => worker()));
 
-		const totalUsage = createEmptyUsage();
-		for (const res of results) {
-			addUsage(totalUsage, res.usage);
-		}
-		return { mode: "parallel", results, usage: totalUsage };
+		return aggregate("parallel", results);
 	}
 
 	private async runChain(steps: SubHarnessTask[], options: InvocationOptions): Promise<InvokeHarnessOutcome> {
 		const results: SubHarnessRunResult[] = [];
 		const handoffHistory: Array<{ index: number; phase?: string; harnessId: string; handoffNote: string }> = [];
-		const totalUsage = createEmptyUsage();
 		let previousHandoff = "";
 		let previousFullOutput = "";
 		let previousSources: PhaseHandoff["previous"];
@@ -1196,7 +1776,15 @@ export class SubHarnessRunner {
 				step.harnessId === "agy"
 					? { task: step.task, includesPreviousNote: false }
 					: resolvePhaseTask(step.task, previousHandoff, previousFullOutput, allNotes);
-			const handoff: PhaseHandoff = { previous: includesPreviousNote ? previousSources : undefined };
+			const remainingSteps: UnfinishedStep[] = steps.slice(i + 1).map((nextStep, offset) => {
+				const phaseNum = i + 2 + offset;
+				const target = nextStep.phase ? `${nextStep.phase} (${nextStep.harnessId})` : nextStep.harnessId;
+				return { kind: "remaining_phase", label: `phase ${phaseNum}: ${target}` };
+			});
+			const handoff: PhaseHandoff = {
+				previous: includesPreviousNote ? previousSources : undefined,
+				...(remainingSteps.length > 0 ? { remainingSteps } : {}),
+			};
 
 			const phaseStarted = Date.now();
 			const maxAttempts = 1 + Math.max(0, Math.floor(step.maxRetries ?? 0));
@@ -1208,20 +1796,20 @@ export class SubHarnessRunner {
 				attempt += 1;
 				res = await this.executeTask({ ...step, task }, options, handoff, recovery);
 				recovery.priorUsage = res.usage;
-				if (res.kind !== "failed" || recovery.blocked || options.signal?.aborted) {
+				if (res.kind !== "failed" || res.uncertainEffects || recovery.blocked || options.signal?.aborted) {
 					break;
 				}
 			}
 
 			if (!res) break;
-			addUsage(totalUsage, res.usage);
 			const finalPhaseResult: SubHarnessRunResult = {
 				...res,
 				attempts: attempt,
 			};
 			options.performance?.record(finalPhaseResult, Date.now() - phaseStarted);
 			results.push(finalPhaseResult);
-			if (finalPhaseResult.kind !== "completed") {
+			// A final answer cannot reconcile interrupted shell effects. Leave that to explicit review.
+			if (finalPhaseResult.kind !== "completed" || finalPhaseResult.uncertainEffects) {
 				break;
 			}
 			previousSources = handoff.completed ? { ...handoff.completed, phaseNumber: i + 1 } : undefined;
@@ -1235,6 +1823,6 @@ export class SubHarnessRunner {
 			});
 		}
 
-		return { mode: "chain", results, usage: totalUsage };
+		return aggregate("chain", results);
 	}
 }

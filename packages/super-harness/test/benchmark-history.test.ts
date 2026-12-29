@@ -14,12 +14,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadHistory, saveRun } from "../src/benchmark/history.ts";
 import { formatHistory, formatReport } from "../src/benchmark/report.ts";
-import { tasks } from "../src/benchmark/tasks.ts";
+import { tasks, tasksForSuite } from "../src/benchmark/tasks.ts";
 import type { BenchmarkRun, Trial } from "../src/benchmark/types.ts";
 
-function fixture(index = 0): BenchmarkRun {
+function fixture(index = 0, suite: BenchmarkRun["suite"] = "engineering-v1"): BenchmarkRun {
 	const trials: Trial[] = [];
-	for (const { id } of tasks) {
+	for (const { id } of tasksForSuite(suite)) {
 		for (const arm of ["pi", "lyra"] as const) {
 			trials.push({
 				arm,
@@ -35,7 +35,7 @@ function fixture(index = 0): BenchmarkRun {
 		}
 	}
 	return {
-		suite: "engineering-v1",
+		suite,
 		model: "test/org/model:free",
 		thinking: "low",
 		date: new Date(index).toISOString(),
@@ -69,6 +69,24 @@ describe("benchmark history", () => {
 		const runs = Array.from({ length: 32 }, (_, i) => fixture(32 - i));
 		for (const run of runs) saveRun(cwd, run);
 		expect(loadHistory(cwd)).toEqual(runs.slice(-30));
+	});
+
+	it("bounds suites independently and rejects cross-suite and incomplete data", () => {
+		const suite = "engineering-50-v1";
+		const runs = Array.from({ length: 31 }, (_, i) => fixture(i, suite));
+		const small = fixture();
+		saveRun(cwd, small);
+		for (const run of runs) saveRun(cwd, run);
+		expect(loadHistory(cwd, suite)).toEqual(runs.slice(-30));
+		expect(loadHistory(cwd)).toEqual([small]);
+		expect(() => saveRun(cwd, { ...small, suite })).toThrow(/Invalid benchmark/);
+		const bad = fixture(32, suite);
+		bad.trials[99].task = bad.trials[1].task;
+		expect(() => saveRun(cwd, bad)).toThrow(/Invalid benchmark task pair/);
+		expect(loadHistory(cwd, suite)).toEqual(runs.slice(-30));
+		writeFileSync(join(dir, "benchmarks-50.json"), readFileSync(path));
+		expect(() => loadHistory(cwd, suite)).toThrow(/Invalid benchmark/);
+		expect(loadHistory(cwd)).toEqual([small]);
 	});
 
 	it.each([
@@ -191,6 +209,17 @@ describe("benchmark reports", () => {
 		expect(text).toContain("Lyra: -2 passed");
 		expect(text).toContain(`Recurring failures: Lyra ${tasks[0].id}.`);
 		expect(formatHistory(history)).toContain(text);
+	});
+
+	it("uses suite-specific denominators and never compares across suites", () => {
+		const first = fixture(0, "engineering-50-v1");
+		const next = fixture(1, "engineering-50-v1");
+		next.trials[99].status = "failed";
+		const report = formatHistory([first, next]);
+		expect(report).toContain("Pi 50/50 vs Lyra 50/50 passed");
+		expect(report).toContain("Lyra: 49/50 passed");
+		expect(report).toContain(`${next.trials[99].task} | passed | failed`);
+		expect(formatReport(next, [fixture(), next])).toContain("No comparable prior run.");
 	});
 
 	it("resets recurring failures on recovery and avoids advice without evidence", () => {

@@ -4,7 +4,7 @@
 // The published tarball vendors compiled Lyra packages so install never fetches
 // upstream @earendil-works/* from the registry.
 //
-// Usage: node scripts/pack-npm.mjs [--out <dir>] [--skip-build]
+// Usage: node scripts/pack-npm.ts [--out <dir>] [--skip-build]
 
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -25,7 +25,11 @@ const vendoredPackages = [
 		dir: "packages/coding-agent",
 		extras: ["docs", "examples", "schemas", "containerization.md", "CHANGELOG.md", "README.md"],
 	},
-	{ name: "@earendil-works/pi-mcp", dir: "packages/mcp", extras: ["README.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES"] },
+	{
+		name: "@earendil-works/pi-mcp",
+		dir: "packages/mcp",
+		extras: ["README.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES"],
+	},
 	{
 		name: "@earendil-works/pi-schema",
 		dir: "packages/schema",
@@ -35,22 +39,34 @@ const vendoredPackages = [
 	{ name: "@earendil-works/pi-tui", dir: "packages/tui", extras: ["native", "README.md"] },
 ];
 
-function readJson(path) {
+interface PackageManifest {
+	name: string;
+	version: string;
+	author?: string;
+	engines?: Record<string, string>;
+	dependencies?: Record<string, string>;
+	optionalDependencies?: Record<string, string>;
+	devDependencies?: Record<string, string>;
+	scripts?: Record<string, string>;
+	prepublishOnly?: string;
+}
+
+function readManifest(path: string): PackageManifest {
 	return JSON.parse(readFileSync(path, "utf8"));
 }
 
-function writeJson(path, value) {
+function writeJson(path: string, value: PackageManifest) {
 	writeFileSync(path, `${JSON.stringify(value, null, "\t")}\n`);
 }
 
-function isWorkspacePackage(name) {
+function isWorkspacePackage(name: string) {
 	return name.startsWith("@earendil-works/");
 }
 
-function collectThirdPartyDependencies(manifests) {
-	const dependencies = {};
+function collectThirdPartyDependencies(manifests: PackageManifest[]) {
+	const dependencies: Record<string, string> = {};
 	for (const manifest of manifests) {
-		for (const section of ["dependencies", "optionalDependencies"]) {
+		for (const section of ["dependencies", "optionalDependencies"] as const) {
 			for (const [name, version] of Object.entries(manifest[section] ?? {})) {
 				if (isWorkspacePackage(name)) continue;
 				if (dependencies[name] && dependencies[name] !== version) {
@@ -63,7 +79,7 @@ function collectThirdPartyDependencies(manifests) {
 	return Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-function rewriteVendoredManifest(manifest) {
+function rewriteVendoredManifest(manifest: PackageManifest) {
 	const rewritten = { ...manifest };
 	delete rewritten.devDependencies;
 	delete rewritten.scripts;
@@ -83,13 +99,13 @@ function rewriteVendoredManifest(manifest) {
 	return rewritten;
 }
 
-function copyIfPresent(source, destination) {
+function copyIfPresent(source: string, destination: string) {
 	if (!existsSync(source)) return;
 	cpSync(source, destination, { recursive: true });
 }
 
-function assemblePackage(outDir) {
-	const superHarnessManifest = readJson(join(superHarnessDir, "package.json"));
+function assemblePackage(outDir: string) {
+	const superHarnessManifest = readManifest(join(superHarnessDir, "package.json"));
 	const cliPath = join(superHarnessDir, "dist", "cli.js");
 	if (!existsSync(cliPath)) {
 		throw new Error("packages/super-harness/dist/cli.js is missing. Run npm run build first.");
@@ -99,7 +115,12 @@ function assemblePackage(outDir) {
 	mkdirSync(join(outDir, "dist"), { recursive: true });
 	cpSync(join(superHarnessDir, "dist"), join(outDir, "dist"), { recursive: true });
 	chmodSync(join(outDir, "dist", "cli.js"), 0o755);
-	copyIfPresent(join(repoRoot, "README.md"), join(outDir, "README.md"));
+	// npm renders the README without the repository's .github/assets directory.
+	const readme = readFileSync(join(repoRoot, "README.md"), "utf8").replaceAll(
+		'src=".github/assets/',
+		'src="https://raw.githubusercontent.com/xxpisal/lyra/main/.github/assets/',
+	);
+	writeFileSync(join(outDir, "README.md"), readme);
 	copyIfPresent(join(repoRoot, "LICENSE"), join(outDir, "LICENSE"));
 
 	const vendoredManifests = [superHarnessManifest];
@@ -111,7 +132,7 @@ function assemblePackage(outDir) {
 		if (!existsSync(distDir)) {
 			throw new Error(`${pkg.dir}/dist is missing. Run npm run build first.`);
 		}
-		const manifest = readJson(manifestPath);
+		const manifest = readManifest(manifestPath);
 		if (manifest.name !== pkg.name) {
 			throw new Error(`Expected ${pkg.name} in ${pkg.dir}/package.json`);
 		}
@@ -138,9 +159,7 @@ function assemblePackage(outDir) {
 		throw new Error("Vendored pi-coding-agent is missing theme assets. Run npm run build first.");
 	}
 	if (
-		!existsSync(
-			join(vendoredRoot, "pi-tui", "native", "linux", "prebuilds", "linux-x64", "linux-platform-x11.node"),
-		)
+		!existsSync(join(vendoredRoot, "pi-tui", "native", "linux", "prebuilds", "linux-x64", "linux-platform-x11.node"))
 	) {
 		throw new Error("Vendored pi-tui is missing native prebuilds.");
 	}
@@ -184,7 +203,7 @@ const { values } = parseArgs({
 });
 
 if (values.help) {
-	console.log(`Usage: node scripts/pack-npm.mjs [--out <dir>] [--skip-build]
+	console.log(`Usage: node scripts/pack-npm.ts [--out <dir>] [--skip-build]
 
 Builds the workspace (unless --skip-build) and writes a standalone
 @pisal.inc/lyra package directory. Default output: .artifacts/lyra-npm

@@ -69,14 +69,17 @@ async function calls(file = "calls"): Promise<string[][]> {
 		.map((line) => JSON.parse(line));
 }
 
-describe("full CLI container trials", () => {
-	it("drives the fixed bootstrap with identical CLI arguments in fresh workspaces", async () => {
-		await fakeDocker(`
+const bootstrapRunner = `
 const cwd = fs.mkdtempSync(__dirname + '/trial-');
-const child = require('node:child_process').spawnSync(process.execPath, args.slice(args.indexOf('-e')), {
+const source = args.at(-1).replace('/usr/local/bin/lyra-bench-claude', __dirname + '/adapter');
+const child = require('node:child_process').spawnSync(process.execPath, ['-e', source], {
   cwd, input: fs.readFileSync(0), stdio: ['pipe', 'inherit', 'inherit']
 });
-process.exit(child.status ?? 1);`);
+process.exit(child.status ?? 1);`;
+
+describe("full CLI container trials", () => {
+	it("drives the fixed bootstrap with identical CLI arguments in fresh workspaces", async () => {
+		await fakeDocker(bootstrapRunner);
 		for (const arm of ["pi", "lyra"] as const) {
 			await expect(runContainer(config, arm, task, controller.signal)).resolves.toEqual({
 				kind: "ok",
@@ -124,6 +127,54 @@ process.exit(child.status ?? 1);`);
 		]);
 	});
 
+	it("passes only JSON on stdin to the fixed Claude Code adapter and ignores its stdout", async () => {
+		await writeFile(
+			join(root, "adapter"),
+			`#!${process.execPath}
+const fs = require('node:fs');
+if (process.argv.length !== 2 || fs.readFileSync('a.js', 'utf8') !== 'starter') process.exit(1);
+fs.writeFileSync(__dirname + '/input', fs.readFileSync(0));
+fs.writeFileSync('a.js', 'changed');
+console.log(JSON.stringify({ cost: 0, sampledMaxMiB: 123 }));`,
+			{ mode: 0o700 },
+		);
+		await fakeDocker(bootstrapRunner);
+		await expect(runContainer(config, "claude", task, controller.signal)).resolves.toEqual({
+			kind: "ok",
+			files: { "a.js": "changed" },
+		});
+		expect(JSON.parse(await readFile(join(root, "input"), "utf8"))).toEqual({
+			provider: config.provider,
+			model: config.model,
+			thinking: config.thinking,
+			prompt: "Fix `demo` $(false).",
+		});
+	});
+
+	it("observes memory via a separate daemon stats request scoped to the trial", async () => {
+		await fakeDocker(
+			`
+const watcher = fs.watch(__dirname, (_, file) => {
+  if (file !== 'sampled') return;
+  watcher.close();
+  console.log(JSON.stringify({ kind: 'ok', files: { 'a.js': 'changed' } }));
+});
+setTimeout(() => process.exit(1), 4000).unref();`,
+			undefined,
+			`
+if (args[0] === 'stats') {
+  if (fs.existsSync(__dirname + '/first')) fs.writeFileSync(__dirname + '/sampled', '');
+  fs.writeFileSync(__dirname + '/first', '');
+  console.log('0.5GiB / 1GiB');
+}`,
+		);
+		await expect(runContainer(config, "claude", task, controller.signal)).resolves.toMatchObject({
+			sampledMaxMiB: 512,
+		});
+		const [, run, stats] = await calls();
+		expect(stats).toEqual(["stats", "--no-stream", "--format", "{{.MemUsage}}", run[run.indexOf("--name") + 1]]);
+	});
+
 	it("rejects mutable images, network options, path traversal and pre-cancellation before spawn", async () => {
 		await fakeDocker("process.exit(1)");
 		for (const change of [{ image: "local:latest" }, { network: "--help" }]) {
@@ -147,6 +198,8 @@ process.exit(child.status ?? 1);`);
 	it.each([
 		"process.exit(1)",
 		"console.log('bad')",
+		"console.log(JSON.stringify({kind:'failed',reason:'CLI exited nonzero'}))",
+		"console.log(JSON.stringify({kind:'ok',files:{'a.js':'changed'},sampledMaxMiB:50}))",
 		"console.log('{}')",
 		"console.log(JSON.stringify({'a.js':1}))",
 		"console.log(JSON.stringify({'a.js':'',extra:''}))",
@@ -158,12 +211,6 @@ process.exit(child.status ?? 1);`);
 	});
 
 	it("reports deleted or oversized fixture files as invalid trial output instead of throwing", async () => {
-		const bootstrapRunner = `
-const cwd = fs.mkdtempSync(__dirname + '/trial-');
-const child = require('node:child_process').spawnSync(process.execPath, args.slice(args.indexOf('-e')), {
-  cwd, input: fs.readFileSync(0), stdio: ['pipe', 'inherit', 'inherit']
-});
-process.exit(child.status ?? 1);`;
 		await fakeDocker(bootstrapRunner);
 		await writeFile(join(root, "pi"), `#!${process.execPath}\nrequire('node:fs').unlinkSync('a.js');`, {
 			mode: 0o700,
@@ -181,6 +228,55 @@ process.exit(child.status ?? 1);`;
 			kind: "invalid",
 			reason: "oversized file",
 		});
+	});
+
+	it.each([
+		["pi", 1],
+		["lyra", 42],
+	] as const)("stops and cleans up on ambiguous %s exit %i", async (arm, code) => {
+		await fakeDocker(bootstrapRunner);
+		await writeFile(join(root, arm), `#!${process.execPath}\nprocess.exit(${code})`);
+		await expect(runContainer(config, arm, task, controller.signal)).rejects.toThrow(/exited nonzero/);
+		const [, run, cleanup] = await calls();
+		expect(cleanup).toEqual(["rm", "--force", run[run.indexOf("--name") + 1]]);
+	});
+
+	it.each([
+		["process.kill(process.pid, 'SIGKILL')", "CLI crashed"],
+		["setInterval(() => {}, 1000)", "CLI timeout"],
+	])("confirms cleanup after %s", async (source, reason) => {
+		await fakeDocker(
+			reason === "CLI timeout"
+				? bootstrapRunner.replace("args.at(-1)", "args.at(-1).replace('115000', '200')")
+				: bootstrapRunner,
+		);
+		await writeFile(join(root, "pi"), `#!${process.execPath}\n${source}`);
+		await expect(runContainer(config, "pi", task, controller.signal)).resolves.toMatchObject({
+			kind: "failed",
+			reason,
+		});
+		const commands = await calls();
+		const run = commands[1];
+		expect(commands.at(-1)).toEqual(["rm", "--force", run[run.indexOf("--name") + 1]]);
+	});
+
+	it("stops on missing binaries, configuration errors and adapter refusals", async () => {
+		await fakeDocker(bootstrapRunner);
+		await rm(join(root, "pi"));
+		await writeFile(join(root, "lyra"), `#!${process.execPath}\nprocess.exit(78)`);
+		await writeFile(join(root, "adapter"), `#!${process.execPath}\nprocess.exit(1)`, { mode: 0o700 });
+		for (const arm of ["pi", "lyra", "claude"] as const) {
+			await expect(runContainer(config, arm, task, controller.signal)).rejects.toThrow(/unsupported/);
+		}
+	});
+
+	it("never returns a CLI failure if removal cannot be confirmed", async () => {
+		await fakeDocker(
+			"console.log(JSON.stringify({kind:'failed',reason:'CLI crashed'}))",
+			undefined,
+			"if (['rm','ps'].includes(args[0])) process.exit(1);",
+		);
+		await expect(runContainer(config, "pi", task, controller.signal)).rejects.toBeInstanceOf(ContainerCleanupError);
 	});
 
 	it.each(["cancel", "timeout"])(

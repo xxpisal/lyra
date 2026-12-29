@@ -8,7 +8,7 @@ import { ProviderHealthTracker } from "../src/failover.ts";
 import { type Performance, registerPerformance } from "../src/performance.ts";
 import { HarnessRegistry } from "../src/registry.ts";
 import { SubHarnessRunner } from "../src/runner.ts";
-import type { SubHarnessEvent } from "../src/types.ts";
+import type { SubHarnessEvent, TokenBudgetSpec } from "../src/types.ts";
 
 const step = { harnessId: "recovery", task: "Check notes", maxRetries: 2 };
 const path = "notes.txt";
@@ -31,7 +31,7 @@ describe("SubHarnessRunner recovery", () => {
 		vi.unstubAllEnvs();
 	});
 
-	async function setup(maxTotalTokens = 120_000) {
+	async function setup(tokenBudget: TokenBudgetSpec = { maxTotalTokens: 120_000 }) {
 		const agentDir = join(cwd, "agent");
 		mkdirSync(agentDir);
 		const registry = new HarnessRegistry({ cwd, agentDir });
@@ -45,7 +45,7 @@ describe("SubHarnessRunner recovery", () => {
 			tier: "fast",
 			tools: { kind: "allowlist", tools: ["read", "write"] },
 			permissionGate: { kind: "ask_first", tools: ["read"] },
-			tokenBudget: { maxTotalTokens },
+			tokenBudget,
 		});
 		expect(registered.kind).toBe("ok");
 		const modelRuntime = await ModelRuntime.create({
@@ -223,7 +223,7 @@ describe("SubHarnessRunner recovery", () => {
 
 	it("enforces the cumulative token cap after a pre-output failure before another retry", async () => {
 		const cap = 1800;
-		const { primary, billed, options } = await setup(cap);
+		const { primary, billed, options } = await setup({ maxTotalTokens: cap });
 		const failure = fauxAssistantMessage([], { stopReason: "error", errorMessage: "Incomplete reply" });
 		primary.setResponses([failure, failure]);
 		const outcome = await runner.execute(
@@ -249,7 +249,7 @@ describe("SubHarnessRunner recovery", () => {
 	});
 
 	it("does not replay partial output even when a chain requests retries", async () => {
-		const { primary, billed, run } = await setup(1800);
+		const { primary, billed, run } = await setup({ maxTotalTokens: 1800 });
 		const text = "x".repeat(4000);
 		primary.setResponses([
 			fauxAssistantMessage(text, { stopReason: "error", errorMessage: "Incomplete reply" }),
@@ -261,8 +261,22 @@ describe("SubHarnessRunner recovery", () => {
 		expect(outcome.results).toMatchObject([{ kind: "failed", attempts: 1, error: "Incomplete reply" }]);
 	});
 
+	it.each([{ maxCostUsd: 1 }, { maxTotalTokens: 120_000 }])(
+		"skips performance selection and uses the baseline with a finite budget %o",
+		async (budget) => {
+			const { primary, fallback, options, run } = await setup(budget);
+			options.performance.select.mockReturnValue(fallback.getModel());
+			primary.setResponses([fauxAssistantMessage("Baseline")]);
+			const outcome = await run();
+			expect(options.performance.select).not.toHaveBeenCalled();
+			expect(primary.state.callCount).toBe(1);
+			expect(fallback.state.callCount).toBe(0);
+			expect(outcome.results).toMatchObject([{ kind: "completed", output: "Baseline", attempts: 1 }]);
+		},
+	);
+
 	it("does not allow performance selection to bypass the approved same-provider set", async () => {
-		const { primary, fallback, options, run } = await setup();
+		const { primary, fallback, options, run } = await setup({});
 		options.performance.select.mockReturnValue(fallback.getModel());
 		primary.setResponses([fauxAssistantMessage("Selected")]);
 		const outcome = await run();

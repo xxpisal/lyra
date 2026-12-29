@@ -120,6 +120,13 @@ describe("createSuperHarnessExtension", () => {
 			noThemes: true,
 			noSkills: true,
 			extensionFactories: [
+				(pi) => {
+					pi.on("before_agent_start", ({ systemPromptOptions }) => {
+						systemPromptOptions.promptGuidelines.push("Report lock hazards before suggesting changes.");
+						systemPromptOptions.toolGuidelines.invoke_harness = ["Delegate migration audits read-only."];
+						systemPromptOptions.sections.migrations = "<docs>Follow the local migration policy.</docs>";
+					});
+				},
 				createSuperHarnessExtension({
 					registry,
 					modelRuntime,
@@ -156,6 +163,10 @@ describe("createSuperHarnessExtension", () => {
 			expect(capturedSuperSystemPrompt).toContain("## Lyra — Super Harness Orchestration");
 			expect(capturedSuperSystemPrompt).toContain("Smart Routing Ladder");
 			expect(capturedSuperSystemPrompt).not.toContain("running inside pi");
+			expect(capturedSuperSystemPrompt).not.toContain("Pi documentation (read only");
+			expect(capturedSuperSystemPrompt).toContain("- Report lock hazards before suggesting changes.");
+			expect(capturedSuperSystemPrompt).toContain("- Delegate migration audits read-only.");
+			expect(capturedSuperSystemPrompt).toContain("<docs>Follow the local migration policy.</docs>");
 			expect(capturedSuperSystemPrompt).toContain("Honor explicit user routes first, then any pinned harness");
 			expect(capturedSuperSystemPrompt).toContain("choose the cheapest route only among equally capable routes");
 			expect(capturedSuperSystemPrompt).toContain(
@@ -712,7 +723,7 @@ return total;`,
 	});
 
 	it("renders the one-line status strip and shortcut footer", () => {
-		expect(LYRA_VERSION).toBe("1.1.2");
+		expect(LYRA_VERSION).toBe("1.3.0");
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,

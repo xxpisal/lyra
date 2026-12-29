@@ -36,6 +36,35 @@ function expectBarrier(barrier: AgentMessage[]) {
 }
 
 describe("reuseReadContext", () => {
+	it("estimates pressure only for ambiguous repeats and only once per outgoing prompt", () => {
+		let checks = 0;
+		const pressure = () => ++checks > 1;
+		const input = [...read("1"), ...read("2"), ...read("3", medium)];
+		expect(reuseReadContext(input, pressure)).toEqual(reuseReadContext(input));
+		expect(checks).toBe(0);
+		const small = medium.slice(0, 256);
+		input.push(...read("4", medium), ...read("5", medium), ...read("6", small), ...read("7", small));
+		expect(reuseReadContext(input, pressure)).toEqual(reuseReadContext(input));
+		expect(checks).toBe(1);
+		expect(reuseReadContext(input, pressure)).toEqual(reuseReadContext(input, "pressure"));
+		expect(checks).toBe(2);
+	});
+
+	it("under pressure shortens only exact repeats with visible, complete evidence", () => {
+		const body = text.slice(0, 256);
+		const pair = [...read("1", body), ...read("2", body)];
+		expect(reuseReadContext(pair)).toBe(pair);
+		expect(reuseReadContext(pair, "pressure")).toEqual([...pair.slice(0, 3), result("2", marker)]);
+		expect(pair[3]).toEqual(result("2", body));
+		for (const changed of [`${body} `, `${body}[redacted]`, `${body}[truncated]`]) {
+			const input = [...read("1", body), ...read("2", changed), ...read("3", body)];
+			expect(reuseReadContext(input, "pressure")).toBe(input);
+		}
+		const summary: AgentMessage = { role: "compactionSummary", summary: "old", tokensBefore: 1, timestamp: 1 };
+		const separated = [...read("1", body), summary, ...read("2", body)];
+		expect(reuseReadContext(separated, "pressure")).toBe(separated);
+	});
+
 	it("saves only the third and later medium reads without changing request history", () => {
 		for (const body of [medium, text.slice(1)]) {
 			const pair = [...read("1", body), ...read("2", body)];

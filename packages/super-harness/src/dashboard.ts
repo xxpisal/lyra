@@ -1,8 +1,10 @@
 // Session-local worker metrics shared by the TUI and the opt-in local dashboard.
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { getTerminalColorMode, parseColor, styleText, Text, visibleWidth } from "@earendil-works/pi-tui";
 import type { ToolActivityEvent } from "./activity.ts";
 import { DashboardServer } from "./dashboard-web.ts";
+import { resolveIconMode } from "./icons.ts";
 import { BUILTIN_SUB_HARNESSES } from "./presets.ts";
 import type { SubHarnessEvent, SubHarnessRunResult } from "./types.ts";
 
@@ -46,6 +48,12 @@ const tools = new Set([
 const usage = "/dashboard show|hide|status|web|stop";
 const widget = "lyra-dashboard";
 const maxWorkers = 32;
+
+// Pinwheel #13 cropped to the ink and sampled at 8×8 dots for the two fixed summary rows.
+const pinwheel = [
+	{ dots: "⡀⢞⡩⣅", fg: parseColor("#a3ffdf") },
+	{ dots: "⠙⠶⠃⠜", fg: parseColor("#009ab8") },
+];
 
 function createRun(agent: string, state: "running" | "idle"): Run {
 	return {
@@ -266,7 +274,42 @@ export class Dashboard {
 			clearInterval(this.timer);
 			this.timer = undefined;
 		}
-		this.ui?.setWidget(widget, this.lines(3));
+		this.ui?.setWidget(widget, () => {
+			const lines = this.lines(3);
+			const text = new Text("", 1, 0);
+			return {
+				render: (width: number) => {
+					text.setText(this.widgetLines(lines, width).join("\n"));
+					return text.render(width);
+				},
+				invalidate: () => text.invalidate(),
+			};
+		});
+	}
+
+	private widgetLines(lines: string[], width: number): string[] {
+		if (process.env.TERM === "dumb" || resolveIconMode(process.env, process.stdout.isTTY) === "off") return lines;
+		// A wrapped row would split the mark. The widget also pads each side by one column.
+		const gutter = visibleWidth(pinwheel[0].dots) + 1;
+		if (lines.some((line) => visibleWidth(line) + gutter + 2 > width)) return lines;
+		const mode = getTerminalColorMode();
+		return lines.map((line, index) => {
+			const row = pinwheel[index];
+			const prefix = row ? `${styleText(row.dots, { fg: row.fg }, mode)} ` : " ".repeat(gutter);
+			return prefix + line;
+		});
+	}
+
+	/** Toggle the TUI dashboard widget and return true if it is now visible. */
+	toggle(ctx: Pick<ExtensionCommandContext, "hasUI" | "mode" | "ui">): boolean {
+		if (this.ui) {
+			this.hide();
+			return false;
+		}
+		if (!ctx.hasUI || ctx.mode !== "tui") return false;
+		this.ui = ctx.ui;
+		this.refresh();
+		return true;
 	}
 
 	private hide(): void {

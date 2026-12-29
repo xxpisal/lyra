@@ -25,13 +25,7 @@ it("discovers all bundled Lyra themes and uses their foregrounds for motion, hea
 	await loader.reload();
 	const { themes, diagnostics } = loader.getThemes();
 	expect(diagnostics).toEqual([]);
-	expect(themes.map((theme) => theme.name).sort()).toEqual([
-		"lyra-catppuccin-mocha",
-		"lyra-github-dark",
-		"lyra-min-dark",
-		"lyra-monokai",
-		"lyra-tokyo-night",
-	]);
+	expect(themes.map((theme) => theme.name).sort()).toEqual(["lyra-prism-twilight"]);
 
 	const display = new InvocationDisplay();
 	display.workerStarted("reviewer");

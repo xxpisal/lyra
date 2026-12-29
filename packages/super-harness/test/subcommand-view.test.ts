@@ -96,6 +96,7 @@ describe("withSubcommandMenus", () => {
 	it.each([
 		["budget", "session spending", "monthly off"],
 		["agy", "send a task", "cancel"],
+		["subscribe", "reminder", "2000m"],
 	])("rejects a different action entered in a /%s prompt", async (name, filter, value) => {
 		const { run, ctx, handler, input, confirm } = await register(name, (menu) => press(menu, ...filter, enter));
 		input.mockResolvedValue(value);
@@ -103,6 +104,29 @@ describe("withSubcommandMenus", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Invalid input"), "warning");
 		expect(handler).not.toHaveBeenCalled();
 		expect(confirm).not.toHaveBeenCalled();
+	});
+
+	it("dispatches 50-task and Claude benchmark options and /subscribe actions", async () => {
+		const bench = await register("benchmark", (menu) => {
+			press(menu, ..."installed", enter, ..."50", down, enter);
+		});
+		await bench.run("", bench.ctx);
+		expect(bench.handler).toHaveBeenCalledExactlyOnceWith("installed 50 claude", bench.ctx);
+
+		const sub = await register("subscribe", (menu) => {
+			press(menu, ..."reminder", enter);
+		});
+		sub.input.mockResolvedValue("15m");
+		await sub.run("", sub.ctx);
+		expect(sub.handler).toHaveBeenCalledExactlyOnceWith("remind 15m", sub.ctx);
+
+		const cancelSub = await register("subscribe", (menu) => {
+			press(menu, ..."cancel", enter);
+		});
+		cancelSub.confirm.mockResolvedValue(false);
+		await cancelSub.run("", cancelSub.ctx);
+		expect(cancelSub.confirm).toHaveBeenCalledOnce();
+		expect(cancelSub.handler).not.toHaveBeenCalled();
 	});
 
 	it("does not dispatch a denied reset", async () => {

@@ -15,6 +15,8 @@ export interface FactoryLedgerEntry {
 	costUsd: number;
 	durationMs: number;
 	status: "pass" | "fail";
+	/** Worker reports only; status does not imply a passing project gate. */
+	verification?: "unverified";
 }
 
 export interface FactoryMonthTotals {
@@ -218,5 +220,6 @@ function parseLedgerEntry(raw: unknown): FactoryLedgerEntry | undefined {
 		costUsd: entry.costUsd,
 		durationMs: entry.durationMs,
 		status: entry.status,
+		...(entry.verification === "unverified" ? { verification: entry.verification } : {}),
 	};
 }

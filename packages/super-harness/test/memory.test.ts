@@ -5,6 +5,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -13,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { registerMemory } from "../src/memory.ts";
+import { memoryPath, registerMemory } from "../src/memory.ts";
 
 let root: string;
 let cwd: string;
@@ -109,6 +110,54 @@ describe("project memory", () => {
 		vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, ".pi"));
 		await run("add Parser compromised");
 		expect(ui.confirm).not.toHaveBeenCalled();
+	});
+
+	it("rejects repository-local memory before confirmation from a nested directory", async () => {
+		const repo = cwd;
+		mkdirSync(join(repo, ".git"));
+		cwd = join(repo, "packages", "app");
+		mkdirSync(cwd, { recursive: true });
+		const local = join(repo, ".pi", "agent");
+		vi.stubEnv("PI_CODING_AGENT_DIR", local);
+		const { run, ui } = fixture();
+		await run("add Parser uses Rust");
+		expect(ui.confirm).not.toHaveBeenCalled();
+		expect(existsSync(local)).toBe(false);
+	});
+
+	it("distinguishes a case alias of the worktree from a separate case-sensitive sibling", () => {
+		mkdirSync(join(cwd, ".git"));
+		const nested = join(cwd, "app");
+		mkdirSync(nested);
+		const alias = join(realpathSync(root), "REPO");
+		const local = join(alias, ".pi", "agent");
+		vi.stubEnv("PI_CODING_AGENT_DIR", local);
+		if (!existsSync(alias)) {
+			mkdirSync(alias);
+			expect(() => memoryPath(nested)).not.toThrow();
+			return;
+		}
+		expect(() => memoryPath(nested)).toThrow("Project-local agent directory");
+		mkdirSync(agent);
+		symlinkSync(agent, join(cwd, "link"), "junction");
+		vi.stubEnv("PI_CODING_AGENT_DIR", join(alias, "link", "private"));
+		expect(() => memoryPath(nested, "project-checkpoints")).toThrow("Project-local agent directory");
+	});
+
+	it("checks both sides of storage links against the enclosing worktree without merging project keys", () => {
+		writeFileSync(join(cwd, ".git"), "gitdir: ../metadata\n");
+		const nested = join(cwd, "app");
+		mkdirSync(nested);
+		mkdirSync(agent);
+		expect(memoryPath(nested)).not.toBe(memoryPath(cwd));
+		const outward = join(realpathSync(cwd), "link");
+		const inward = join(root, "link");
+		symlinkSync(agent, outward, "junction");
+		symlinkSync(cwd, inward, "junction");
+		for (const link of [outward, inward]) {
+			vi.stubEnv("PI_CODING_AGENT_DIR", join(link, "private"));
+			expect(() => memoryPath(nested, "project-checkpoints")).toThrow("Project-local agent directory");
+		}
 	});
 
 	it("does not overwrite concurrent changes or expose corrupt or linked stores", async () => {

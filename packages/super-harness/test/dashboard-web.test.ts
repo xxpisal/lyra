@@ -1,4 +1,5 @@
 // Exercise the loopback dashboard over real HTTP, including overlapping lifecycle calls.
+import { readFileSync } from "node:fs";
 import { get } from "node:http";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -73,6 +74,17 @@ describe("DashboardServer", () => {
 			expect(response.headers.has("access-control-allow-origin")).toBe(false);
 			expect(await response.json()).toEqual(expected);
 		}
+	});
+
+	it("embeds the same approved Pinwheel in the heading and favicon without allowing network images", async () => {
+		const page = await fetch(await server.start());
+		const html = await page.text();
+		const svg = readFileSync(new URL("../../../.github/assets/lyra-logo.svg", import.meta.url), "utf8").trim();
+		const logo = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+		expect(html).toContain(`<link rel="icon" type="image/svg+xml" href="${logo}">`);
+		expect(html).toContain(`<h1><img src="${logo}" alt="">Lyra session</h1>`);
+		expect(page.headers.get("content-security-policy")).toContain("img-src data:;");
+		expect(read).not.toHaveBeenCalled();
 	});
 
 	it("shows Lyra first even when idle, uses session totals, and clears all metrics on expiry", async () => {

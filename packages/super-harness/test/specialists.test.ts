@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import { fauxProvider } from "@earendil-works/pi-ai";
+import type * as codingAgent from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as agy from "../src/agy.ts";
 import { ProviderHealthTracker } from "../src/failover.ts";
@@ -27,14 +28,15 @@ vi.mock("node:child_process", async (importOriginal) => ({
 }));
 
 // Keep native scheduling real, but never load extensions, credentials or a model runtime.
-vi.mock("@earendil-works/pi-coding-agent", () => ({
+vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => ({
 	DefaultResourceLoader: class {
 		async reload() {}
 	},
 	SessionManager: { inMemory: vi.fn() },
-	SettingsManager: { inMemory: vi.fn() },
-	createAgentSession: async () => ({
+	SettingsManager: (await importOriginal<typeof codingAgent>()).SettingsManager,
+	createAgentSession: async ({ settingsManager }: codingAgent.CreateAgentSessionOptions) => ({
 		session: {
+			settingsManager,
 			bindExtensions: vi.fn(),
 			extensionRunner: { getModelRegistry: () => ({}) },
 			subscribe: () => vi.fn(),

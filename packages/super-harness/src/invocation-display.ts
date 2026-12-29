@@ -9,6 +9,7 @@ import { motionFrame, reducedMotion } from "./motion.ts";
 import { redactSecrets } from "./secrets.ts";
 import type { SwarmRunOutcome } from "./swarm.ts";
 import type { InvokeHarnessOutcome, SubHarnessRunResult } from "./types.ts";
+import { reviewVerdict, verificationReport } from "./worker-reports.ts";
 
 const COLLAPSED_ROWS = 3;
 const specialistNames = new Map([
@@ -124,6 +125,23 @@ export class InvocationDisplay extends ToolActivity {
 		return this.finishedAt === undefined ? undefined : this.finishedAt - this.started;
 	}
 
+	/** Summarize observed activity only; the bounded preview is not a workspace diff or proof. */
+	observations(): string {
+		let writes = 0;
+		let errors = 0;
+		for (const { tool, end } of this.rows) {
+			if (!end) continue;
+			if (end.isError) errors++;
+			else if (tool === "edit" || tool === "write") writes++;
+		}
+		return [
+			writes && `${writes} WRITE${writes === 1 ? "" : "S"}`,
+			errors && `${errors} TOOL ERROR${errors === 1 ? "" : "S"}`,
+		]
+			.filter(Boolean)
+			.join(" · ");
+	}
+
 	override render(theme: Theme, expanded: boolean, finished: boolean): string {
 		const stopped = finished || this.finishedAt !== undefined;
 		const now = Date.now();
@@ -183,20 +201,76 @@ export class InvocationDisplay extends ToolActivity {
 	}
 }
 
+const verifyLabels = {
+	failed: "VERIFY REPORTED FAILURE",
+	blocked: "VERIFY BLOCKED",
+	unknown: "VERIFY EXIT UNKNOWN",
+	missing: "VERIFY REPORT MISSING",
+	reported: "VERIFICATION UNCONFIRMED",
+};
+
 export function invocationSummary(
 	theme: Theme,
 	outcome: InvokeHarnessOutcome,
 	usage: string,
 	activity?: InvocationDisplay,
+	view: "compact" | "expanded" = "compact",
 ): string {
-	const rows = aligned(
-		outcome.results.map(({ harnessId, kind }) => ({
-			name: paint(theme, "agent", label(harnessId)),
-			status: resultStatus(theme, kind),
-		})),
-	);
 	const elapsed = activity?.elapsed;
 	const totals = [usage.toUpperCase(), elapsed === undefined ? "" : duration(elapsed)].filter(Boolean).join(" · ");
+	if (view === "compact") {
+		const { results } = outcome;
+		const blockers: string[] = [];
+		let completed = 0;
+		const verify = new Set<ReturnType<typeof verificationReport>>();
+		let missingReview = false;
+		let changesRequested = false;
+		for (const result of results) {
+			const { kind, harnessId } = result;
+			if (kind !== "completed") {
+				blockers.push(`${label(harnessId)} ${kind === "failed" ? "FAILED" : "STOPPED"}`);
+				continue;
+			}
+			completed++;
+			if (harnessId === "verify") verify.add(verificationReport(result.output));
+			if (harnessId === "reviewer") {
+				const verdict = reviewVerdict(result.output);
+				if (verdict === "request_changes") changesRequested = true;
+				else if (!verdict) missingReview = true;
+			}
+		}
+		const subject = results.length === 1 ? label(results[0].harnessId) : `${completed}/${results.length} WORKERS`;
+		const headline = !results.length
+			? "NO RESULTS"
+			: results.length === 1 && !completed
+				? blockers.shift()
+				: `${subject} RETURNED`;
+		const remaining = blockers.slice(0, 2).join(" · ") + (blockers.length > 2 ? ` +${blockers.length - 2}` : "");
+		const observed = activity?.observations();
+		return [
+			paint(theme, completed < results.length ? "failed" : "heading", `  ${headline}`),
+			remaining && paint(theme, "running", remaining),
+			changesRequested && paint(theme, "running", "CHANGES REQUESTED"),
+			missingReview && paint(theme, "running", "NO REVIEW VERDICT"),
+			...Array.from(verify, (report) =>
+				paint(theme, report === "failed" ? "failed" : "running", verifyLabels[report]),
+			),
+			observed && paint(theme, "muted", `RECENT: ${observed}`),
+			totals && paint(theme, "muted", totals),
+		]
+			.filter(Boolean)
+			.join(" · ");
+	}
+	const rows = aligned(
+		outcome.results.map((result) => {
+			const name = paint(theme, "agent", label(result.harnessId));
+			if (result.kind === "completed" && result.harnessId === "verify") {
+				const report = verificationReport(result.output);
+				return { name, status: paint(theme, report === "failed" ? "failed" : "running", verifyLabels[report]) };
+			}
+			return { name, status: resultStatus(theme, result.kind) };
+		}),
+	);
 	return [rows, totals && `  ${paint(theme, "muted", totals)}`].filter(Boolean).join("\n");
 }
 
@@ -207,7 +281,9 @@ function isRailRow(row: unknown): boolean {
 		"harnessId" in row &&
 		typeof row.harnessId === "string" &&
 		"kind" in row &&
-		(row.kind === "completed" || row.kind === "failed" || row.kind === "aborted")
+		((row.kind === "completed" && "output" in row && typeof row.output === "string") ||
+			row.kind === "failed" ||
+			row.kind === "aborted")
 	);
 }
 
@@ -257,7 +333,16 @@ export function invocationRail(name: "invoke_harness" | "run_swarm", next: ToolR
 			if (!Array.isArray(results) || !results.every(isRailRow)) return original();
 			if (results.some((row) => row.kind === "failed")) context.setRailStatus?.("error");
 			else if (results.some((row) => row.kind === "aborted")) context.setRailStatus?.("cancelled");
-			else if (bucket === "degraded") context.setRailStatus?.("warning");
+			else if (
+				bucket === "degraded" ||
+				results.some(
+					(row) =>
+						row.kind === "completed" &&
+						row.harnessId === "verify" &&
+						verificationReport(row.output) !== "reported",
+				)
+			)
+				context.setRailStatus?.("warning");
 
 			if (options.expanded || (!bucket && context.durationMs === undefined)) return original();
 			const usage = `${totalTokens.toLocaleString("en-US")} TOKENS · $${cost.toFixed(4)}`;

@@ -75,6 +75,28 @@ describe("factory monthly ledger", () => {
 		});
 	});
 
+	it.each(["pass", "fail"] as const)(
+		"retains unverified worker-only runs with status %s and counts their spend",
+		(status) => {
+			const now = new Date();
+			const entry = {
+				timestamp: now.toISOString(),
+				task: "worker reports only",
+				branch: "main",
+				inputTokens: 10,
+				outputTokens: 20,
+				costUsd: 1.25,
+				durationMs: 100,
+				status,
+			} as const;
+			appendFactoryLedger({ ...entry, verification: "unverified" });
+			appendFactoryLedger(entry);
+			const entries = readFactoryLedger();
+			expect(entries).toStrictEqual([{ ...entry, verification: "unverified" }, entry]);
+			expect(sumFactoryMonth(entries, now)).toEqual({ tokens: 60, costUsd: 2.5 });
+		},
+	);
+
 	it("refuses a run when LYRA_MONTHLY_BUDGET_USD is already reached", () => {
 		appendFactoryLedger(
 			{

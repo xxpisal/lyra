@@ -1,5 +1,5 @@
 // vitest: isolated (mutates process.exitCode and Lyra budget/model env)
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -13,17 +13,21 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSuperHarnessExtension } from "../src/extension.ts";
 import {
+	buildFactoryPlan,
 	buildFactoryPrompt,
+	factoryBlockers,
 	factoryHeadlessExitCode,
 	parseFactoryMaxFixRounds,
 	recordFactoryHarnessResult,
+	recordFactoryOutcome,
 	rewriteFactoryCliArgs,
 	shouldBlockFactoryFix,
 	startFactoryRun,
 } from "../src/factory.ts";
 import { GENERAL_SUB_HARNESS } from "../src/presets.ts";
 import { HarnessRegistry } from "../src/registry.ts";
-import { runSubHarness } from "../src/runner.ts";
+import { createEmptyUsage, runSubHarness } from "../src/runner.ts";
+import type { InvokeHarnessOutcome } from "../src/types.ts";
 
 async function createTestModelRuntime(faux: ReturnType<typeof fauxProvider>, agentDir: string): Promise<ModelRuntime> {
 	const runtime = await ModelRuntime.create({
@@ -55,6 +59,137 @@ describe("factory helpers", () => {
 		expect(parseFactoryMaxFixRounds(undefined)).toBe(2);
 		expect(parseFactoryMaxFixRounds("3")).toBe(3);
 		expect(buildFactoryPrompt("add login", 2)).toContain("at most 2 fix rounds");
+	});
+
+	it("maps acceptance IDs onto a fork and join without spawning calls per item", () => {
+		const task = "- validate tokens\n  without logging them\n- document expiry";
+		const plan = buildFactoryPlan(task);
+		expect(plan.acceptance).toEqual([
+			{ id: "A1", scope: "- validate tokens\n  without logging them", dependsOn: [] },
+			{ id: "A2", scope: "- document expiry", dependsOn: [] },
+		]);
+		expect(plan.steps.map(({ id, dependsOn }) => [id, dependsOn])).toEqual([
+			["scout", []],
+			["implement", ["scout"]],
+			["verify", ["implement"]],
+			["review", ["implement"]],
+			["report", ["verify", "review"]],
+		]);
+		const prompt = buildFactoryPrompt(task, 1);
+		expect(prompt).toContain("A2: - document expiry");
+		expect(prompt).toContain("report [after: verify + review]");
+		expect(prompt).toContain("blockers");
+		expect(buildFactoryPrompt("1. migrate\n2. switch reads", 1)).toContain("A2 [after: A1]: 2. switch reads");
+		const fenced = "Check this example:\n```\n- not a requirement\n```";
+		expect(buildFactoryPlan(fenced).acceptance).toEqual([{ id: "A1", scope: fenced, dependsOn: [] }]);
+	});
+
+	it("requires current worker results and an observed project gate, not prose", () => {
+		const run = startFactoryRun();
+		const pass = { ran: true, ok: true };
+		const approve = '<review verdict="approve">No findings.</review>';
+		recordFactoryHarnessResult(run, "reviewer", approve);
+		expect(factoryHeadlessExitCode(run, pass)).toBe(1);
+		for (const report of [
+			"",
+			"tests failed",
+			"lint not run",
+			"2 errors",
+			"Tests exited with code 1",
+			"Checks blocked",
+			"ok",
+			"lint: exit 0; tests: exit 2",
+			"lint: exit 0; integration: exit code was 1",
+			"lint: exit 0; integration: exit status unavailable",
+			"lint: exit 0; integration: exit 0.5",
+			"lint: exit 0; integration: exit 0 or 1",
+			"lint and tests: exit 0, 1 respectively",
+			"exit 0/1",
+			"exit 0 and 1",
+			"exit 0 and/or 1",
+			'exit "0", "1"',
+			"exit '0' / '1'",
+			"lint: exit 0; tests: exit `0` or `1`",
+			"lint: exit 0; tests skipped",
+		]) {
+			recordFactoryHarnessResult(run, "verify", report);
+			expect(factoryHeadlessExitCode(run, "skipped")).toBe(1);
+			expect(factoryHeadlessExitCode(run, pass)).toBe(1);
+		}
+		recordFactoryHarnessResult(run, "verify", "All checks passed (exit 0), 0 failed, no errors");
+		expect(run.lastVerify).toBeUndefined();
+		expect(factoryHeadlessExitCode(run)).toBe(1);
+		expect(factoryHeadlessExitCode(run, { ran: false, ok: true })).toBe(1);
+		expect(factoryHeadlessExitCode(run, { ran: true, ok: false })).toBe(1);
+		expect(factoryHeadlessExitCode(run, pass)).toBe(0);
+		for (const output of [
+			"",
+			"approved",
+			`Example: ${approve}`,
+			`${approve}${approve}`,
+			'<review verdict="request_changes">Fix.</review>',
+		]) {
+			recordFactoryHarnessResult(run, "reviewer", output);
+			expect(factoryHeadlessExitCode(run, pass)).toBe(1);
+		}
+		recordFactoryHarnessResult(run, "reviewer", approve, "aborted");
+		expect(factoryHeadlessExitCode(run, pass)).toBe(1);
+		recordFactoryHarnessResult(run, "reviewer", approve);
+		recordFactoryHarnessResult(run, "verify", "ok", "failed");
+		expect(factoryHeadlessExitCode(run, pass)).toBe(1);
+		recordFactoryHarnessResult(run, "coding", "changed");
+		expect(factoryBlockers(run, pass)).toEqual(["verify report missing", "review approval missing"]);
+	});
+
+	it("discards previous, concurrent and same-batch proof but accepts checks after coding", () => {
+		const run = startFactoryRun();
+		const usage = createEmptyUsage();
+		const base = { kind: "completed", usage, turns: 1, task: "test", handoffNote: "" } as const;
+		const coding = { ...base, harnessId: "coding", output: "changed" };
+		const checks: InvokeHarnessOutcome = {
+			mode: "parallel",
+			usage,
+			results: [
+				{ ...base, harnessId: "verify", output: "test: exit 0" },
+				{ ...base, harnessId: "reviewer", output: '<review verdict="approve">Clean.</review>' },
+			],
+		};
+		const gate = { ran: true, ok: true };
+		const local = [run.cwd, run.cwd, run.cwd, run.cwd];
+		recordFactoryOutcome(run, checks, run.revision, ["isolated-1", "isolated-2"]);
+		expect(factoryBlockers(run, gate)).toEqual(["verify report missing", "review approval missing"]);
+		recordFactoryOutcome(run, checks, run.revision, [run.cwd, "alternate"]);
+		expect(factoryBlockers(run, gate)).toEqual(["review approval missing"]);
+		recordFactoryOutcome(
+			run,
+			{
+				...checks,
+				results: [
+					{ ...base, harnessId: "verify", output: "Checks blocked" },
+					{ ...base, harnessId: "reviewer", output: '<review verdict="request_changes">Fix.</review>' },
+					...checks.results,
+				],
+			},
+			run.revision,
+			local,
+		);
+		expect(factoryBlockers(run, gate)).toEqual(["verify worker blocked", "review requested changes"]);
+		for (const results of [
+			[coding, ...checks.results],
+			[...checks.results, coding],
+		]) {
+			const before = run.revision;
+			recordFactoryOutcome(run, checks, before, local);
+			expect(factoryBlockers(run, gate)).toEqual([]);
+			recordFactoryOutcome(run, { ...checks, results }, before, local);
+			recordFactoryOutcome(run, checks, before, local);
+			expect(factoryBlockers(run, gate)).toEqual(["verify report missing", "review approval missing"]);
+		}
+		const chain: InvokeHarnessOutcome = { ...checks, mode: "chain", results: [coding, ...checks.results] };
+		recordFactoryOutcome(run, chain, run.revision, ["alternate", run.cwd, run.cwd]);
+		expect(factoryBlockers(run, gate)).toEqual(["implementation interrupted"]);
+		recordFactoryOutcome(run, chain, run.revision, local);
+		expect(factoryBlockers(run, gate)).toEqual([]);
 	});
 
 	it("rewrites lyra factory <task> into a headless /factory prompt", () => {
@@ -164,31 +299,57 @@ describe("headless factory session", () => {
 			join(cwd, "package.json"),
 			JSON.stringify({
 				name: "factory-fixture",
-				scripts: { test: `node -e "process.exit(${exitCode})"` },
+				scripts: { check: `node -e "process.exit(${exitCode})"` },
 			}),
 		);
 	}
 
-	it("waits for /factory to call the model and exits 0 when verification passes", async () => {
-		writeVerifyScript(0);
+	it.each(["gate", "disabled", "interactive", "alternate"])("records factory status: %s", async (policy) => {
+		const interactive = policy === "interactive";
+		vi.stubEnv("LYRA_NO_VERIFY_GATE", policy === "disabled" ? "1" : "");
+		const notify = vi.fn();
+		writeVerifyScript(policy === "gate" || policy === "alternate" ? 0 : 1);
+		const verify = {
+			harnessId: "verify",
+			task: "Run the project tests.",
+			...(policy === "alternate" && { cwd: tempRoot }),
+		};
 		const faux = fauxProvider({
 			provider: "faux-factory-pass",
 			models: [{ id: "local", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
 		});
 		faux.setResponses([
-			fauxAssistantMessage(
-				[fauxToolCall("invoke_harness", { harnessId: "verify", task: "Run the project tests." })],
-				{ stopReason: "toolUse" },
-			),
-			fauxAssistantMessage("All checks passed."),
-			fauxAssistantMessage("Verified: tests passed."),
+			fauxAssistantMessage([fauxToolCall("invoke_harness", verify)], { stopReason: "toolUse" }),
+			fauxAssistantMessage("check: exit 0"),
+			fauxAssistantMessage([fauxToolCall("invoke_harness", { harnessId: "reviewer", task: "Review the change." })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage('<review verdict="approve">No findings.</review>'),
+			fauxAssistantMessage("Workers returned."),
 		]);
 		const { session } = await createSession(faux);
 		try {
-			await session.bindExtensions({ mode: "print" });
+			await session.bindExtensions({
+				mode: interactive ? "rpc" : "print",
+				uiContext: { ...session.extensionRunner.getUIContext(), notify },
+			});
 			await session.prompt("/factory add a hello function");
-			expect(faux.state.callCount).toBeGreaterThan(0);
-			expect(session.getLastAssistantText()).toContain("Verified");
+			if (interactive)
+				await vi.waitFor(() =>
+					expect(notify).toHaveBeenCalledWith(expect.stringContaining("worker reports only"), "warning"),
+				);
+			const entry = JSON.parse(readFileSync(join(tempRoot, "factory-ledger.jsonl"), "utf8"));
+			if (policy === "alternate") {
+				expect(entry.status).toBe("fail");
+				expect(process.exitCode).toBe(1);
+				expect(notify).toHaveBeenCalledWith(expect.stringContaining("verify report missing"), "warning");
+				return;
+			}
+			expect(entry.status).toBe("pass");
+			if (policy !== "gate") {
+				expect(entry.verification).toBe("unverified");
+				expect(notify).toHaveBeenCalledWith(expect.stringContaining("Unverified: project gate skipped"), "warning");
+			}
 			expect(process.exitCode).toBe(0);
 		} finally {
 			session.dispose();

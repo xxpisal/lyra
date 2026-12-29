@@ -47,6 +47,26 @@ export {
 	loadFeatureMap,
 } from "./feature-map.ts";
 export {
+	applyNightshiftDockerCliArg,
+	buildDockerRunArgs,
+	createDockerNightshiftSandbox,
+	type DockerExecRequest,
+	type DockerExecResponse,
+	type DockerExecutor,
+	type DockerNightshiftSandboxOptions,
+	isValidDockerImageRef,
+	NIGHTSHIFT_DOCKER_IMAGE_ENV,
+	NIGHTSHIFT_DOCKER_IMAGE_FLAG,
+	type NightshiftDockerCliResult,
+	resolveEnvDockerNightshiftSandbox,
+	toContainerPath,
+} from "./flow/docker-sandbox.ts";
+export type {
+	NightshiftSandbox,
+	SandboxCheckResult,
+	SandboxCommandResult,
+} from "./flow/execute.ts";
+export {
 	ASK_FIRST_DENIED_REASON,
 	checkTokenBudget,
 	createPermissionGateExtension,

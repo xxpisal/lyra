@@ -219,8 +219,9 @@ export const subcommands: ReadonlyMap<string, readonly SubAction[]> = new Map([
 	[
 		"recovery",
 		[
-			run("Show recovery status", ""),
-			run("Continue last task after review", "continue"),
+			run("Inspect task progress and tool effects", "inspect"),
+			run("Resume last task after review", "resume"),
+			run("Discard task progress", "discard"),
 			run("Review interrupted calls", "review"),
 			input(
 				"Acknowledge a call",
@@ -234,11 +235,42 @@ export const subcommands: ReadonlyMap<string, readonly SubAction[]> = new Map([
 		"benchmark",
 		[
 			run("Show latest results and command help", ""),
-			run("Show latest report", "report"),
-			run("Browse benchmark history", "history"),
-			run("Compare with a paid replay", "compare"),
-			run("Benchmark installed CLIs", "installed"),
+			group(
+				"Reports and history",
+				run("Latest 10-task report", "report"),
+				run("Latest 50-task report", "report 50"),
+				run("10-task history", "history"),
+				run("50-task history", "history 50"),
+			),
+			group("Paid replay comparison", run("Compare 10 tasks", "compare"), run("Compare 50 tasks", "compare 50")),
+			group(
+				"Installed CLI comparison",
+				run("Pi and Lyra (10 tasks)", "installed"),
+				run("Pi, Lyra, and Claude Code (10 tasks)", "installed claude"),
+				run("Pi and Lyra (50 tasks)", "installed 50"),
+				run("Pi, Lyra, and Claude Code (50 tasks)", "installed 50 claude"),
+			),
 			run("Cancel benchmark", "cancel", "Stop the running benchmark? Charges may already have accrued."),
+		],
+	],
+	[
+		"subscribe",
+		[
+			run("Show alert status", "status"),
+			run("Watch failed tests and CI", "checks"),
+			run("Review latest failure", "review"),
+			run("Mark CI failure", "report"),
+			input(
+				"Set one-shot reminder",
+				"remind ",
+				"Minutes followed by m (1–1440m, for example 15m)",
+				undefined,
+				(value) => {
+					const match = /^([1-9]\d{0,3})m$/.exec(value);
+					return match !== null && Number(match[1]) <= 1440;
+				},
+			),
+			run("Cancel alerts and clear history", "cancel", "Cancel session alerts, reminder, and failure history?"),
 		],
 	],
 	["evaluate", [run("Run offline harness checks", ""), run("Evaluate the selected model on coding tasks", "coding")]],

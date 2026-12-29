@@ -6,6 +6,7 @@ import { withLyraCommandMenu } from "./command-menu.ts";
 import { createSuperHarnessExtension } from "./extension.ts";
 import { isVerifyGateDisabled, rewriteFactoryCliArgs } from "./factory.ts";
 import { parseFactoryIssueArgs, runFactoryIssuePr } from "./factory-pr.ts";
+import { applyNightshiftDockerCliArg, createDockerNightshiftSandbox } from "./flow/docker-sandbox.ts";
 import { LYRA_VERSION } from "./header.ts";
 import { applyMonthlyBudgetCliArg, monthlyFactoryCapMessage } from "./ledger.ts";
 import { runLyraUpdate } from "./update.ts";
@@ -34,6 +35,16 @@ if (monthlyBudgetCli.error) {
 	process.exit(1);
 }
 rawArgs = monthlyBudgetCli.args;
+
+const nightshiftDockerCli = applyNightshiftDockerCliArg(rawArgs);
+if (nightshiftDockerCli.error) {
+	console.error(nightshiftDockerCli.error);
+	process.exit(1);
+}
+rawArgs = nightshiftDockerCli.args;
+const nightshiftSandbox = nightshiftDockerCli.image
+	? createDockerNightshiftSandbox({ image: nightshiftDockerCli.image })
+	: undefined;
 
 if (rawArgs.includes("factory") && rawArgs.some((arg) => arg === "--issue" || arg.startsWith("--issue="))) {
 	const issueRequest = parseFactoryIssueArgs(rawArgs);
@@ -103,7 +114,10 @@ await main(cliArgs.includes("--no-themes") ? cliArgs : ["--theme", themes, ...cl
 				pi.on("session_start", (_event, ctx) => {
 					if (ctx.mode === "tui") ctx.ui.addAutocompleteProvider(withLyraCommandMenu);
 				});
-				return createSuperHarnessExtension({ commandMenus: true })(pi);
+				return createSuperHarnessExtension({
+					commandMenus: true,
+					...(nightshiftSandbox ? { nightshiftSandbox } : {}),
+				})(pi);
 			},
 		},
 	],

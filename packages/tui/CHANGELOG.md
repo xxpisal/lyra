@@ -11,6 +11,10 @@
 - Markdown h1 uses the primary heading color and h2+ can use `headingSub`. Horizontal rules render as short dividers.
 - Editor can draw a thin boxed prompt with a leading prefix and a bottom-right label.
 
+### Fixed
+
+- Select lists activate the item pressed on mouse-down even if scrolling moves a group heading under the pointer before mouse-up.
+
 ## [1.12.0] - 2026-12-25
 
 ## [1.11.0] - 2026-12-21

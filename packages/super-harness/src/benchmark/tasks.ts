@@ -1,13 +1,14 @@
-// Engineering fixtures and private behavioral checks for engineering-v1.
+// Engineering fixtures and private behavioral checks shared by replay and installed comparisons.
 import { runSolution } from "../coding-sandbox.ts";
 import { testing } from "../engineering-challenges.ts";
 import { measureMaxNestingDepth } from "../guardrails.ts";
-import type { BenchmarkTask, Workspace } from "./types.ts";
+import { scenarios } from "./scenarios.ts";
+import type { BenchmarkSuite, BenchmarkTask, Workspace } from "./types.ts";
 import { workspaceTools } from "./workspace.ts";
 
-type Case = [input: number[][], expected: number];
+type Case = [input: number[][], expected: number, display?: string];
 
-interface Script {
+export interface Script {
 	path: string;
 	name: string;
 	call?: string;
@@ -17,7 +18,7 @@ interface Script {
 	maxDepth?: number;
 }
 
-type Fixture = BenchmarkTask & ({ kind: "scripts"; scripts: Script[] } | { kind: "vectors" });
+export type Fixture = BenchmarkTask & ({ kind: "scripts"; scripts: Script[] } | { kind: "vectors" });
 
 const fixtures: Fixture[] = [
 	{
@@ -470,18 +471,28 @@ function quote(cents) { return cents + localTax(cents); }`,
 ];
 
 /** Only public instructions and starter files go to the trial runner. */
-export const tasks: BenchmarkTask[] = fixtures.map(({ id, prompt, files, kind }) => ({
-	id,
-	prompt:
-		kind === "scripts"
-			? `${prompt} Use standalone synchronous JavaScript functions without imports or exports. Inputs are frozen. Run visible tests with test.`
-			: prompt,
-	files: { ...files },
-}));
+export const tasks = fixtures.map(publicTask);
+const expanded = [...tasks, ...scenarios.map(publicTask)];
+
+/** Return the ordered public task list for both arms of a suite. */
+export function tasksForSuite(suite: BenchmarkSuite): BenchmarkTask[] {
+	return suite === "engineering-50-v1" ? expanded : tasks;
+}
+
+function publicTask({ id, prompt, files, kind }: Fixture): BenchmarkTask {
+	return {
+		id,
+		prompt:
+			kind === "scripts"
+				? `${prompt} Use standalone synchronous JavaScript functions without imports or exports. Inputs are frozen. Run visible tests with test.`
+				: prompt,
+		files: { ...files },
+	};
+}
 
 /** Each trial owns its edits; visible tests never determine the final grade. */
 export function createWorkspace(task: BenchmarkTask): Workspace {
-	const fixture = fixtures.find(({ id }) => id === task.id);
+	const fixture = fixtures.find(({ id }) => id === task.id) ?? scenarios.find(({ id }) => id === task.id);
 	if (!fixture) throw new Error("Unknown benchmark task");
 	const files = new Map(Object.entries(task.files));
 	if (fixture.kind === "vectors") {
@@ -517,9 +528,11 @@ export function createWorkspace(task: BenchmarkTask): Workspace {
 		tools: workspaceTools(files, async (signal) => {
 			const report: string[] = [];
 			for (const script of scripts) {
-				const [input, expected] = script.example;
+				const [input, expected, display] = script.example;
 				const ok = await check(files, script, [script.example], signal);
-				report.push(`${script.path}: ${JSON.stringify(input)} expected ${expected}: ${ok ? "PASS" : "FAIL"}`);
+				report.push(
+					`${script.path}: ${JSON.stringify(display ?? input)} expected ${expected}: ${ok ? "PASS" : "FAIL"}`,
+				);
 			}
 			return report.join("\n");
 		}),

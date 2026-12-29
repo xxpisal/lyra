@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DefaultResourceLoader, type ExtensionCommandContext, SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { Component } from "@earendil-works/pi-tui";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createSuperHarnessExtension } from "../src/extension.ts";
 import { SubHarnessRunner } from "../src/runner.ts";
@@ -77,12 +78,17 @@ it("routes approved tasks to built-in research, displays live activity and retir
 		await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
 		throw signal.reason;
 	});
+	let widget: Component | undefined;
+	ui.setWidget.mockImplementation((_key: string, factory?: () => Component) => {
+		widget = factory?.();
+	});
 	await run("dashboard", "show");
 	await run("tasks", `start ${task.task}`);
 	const signal = ui.confirm.mock.calls[0][2]?.signal;
 	expect(signal?.aborted).toBe(false);
 	expect(runner).toHaveBeenCalledWith({ kind: "single", task }, expect.objectContaining({ signal }));
-	expect(ui.setWidget).toHaveBeenLastCalledWith(expect.any(String), [
+	expect(ui.setWidget).toHaveBeenLastCalledWith("lyra-dashboard", expect.any(Function));
+	expect(widget?.render(80)).toEqual([
 		expect.stringContaining("Lyra · idle"),
 		expect.stringContaining("Live session · 1 worker · 1 tool ·"),
 		expect.stringContaining("research · running · read"),
@@ -90,7 +96,7 @@ it("routes approved tasks to built-in research, displays live activity and retir
 	ui.notify.mockClear();
 	await shutdown();
 	expect(signal?.aborted).toBe(true);
-	expect(ui.setWidget).toHaveBeenLastCalledWith(expect.any(String), undefined);
+	expect(ui.setWidget).toHaveBeenLastCalledWith("lyra-dashboard", undefined);
 	await run("tasks", "start Stale request");
 	expect(ui.confirm).toHaveBeenCalledTimes(1);
 	expect(runner).toHaveBeenCalledTimes(1);

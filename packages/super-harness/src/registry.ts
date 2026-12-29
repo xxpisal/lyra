@@ -41,6 +41,7 @@ export class HarnessRegistry {
 	private readonly allowedTools?: ReadonlySet<string>;
 
 	private readonly specs = new Map<string, SubHarnessSpec>();
+	private catalog?: string;
 	private readonly diagnostics: HarnessRegistryDiagnostic[] = [];
 
 	constructor(options: HarnessRegistryOptions = {}) {
@@ -72,6 +73,7 @@ export class HarnessRegistry {
 	/** Reload built-in, user, and (if trusted) project harnesses while preserving ephemeral ones. */
 	reload(): void {
 		const ephemerals = [...this.specs.values()].filter((spec) => spec.source.kind === "ephemeral");
+		this.catalog = undefined;
 		this.specs.clear();
 		this.diagnostics.length = 0;
 
@@ -128,6 +130,7 @@ export class HarnessRegistry {
 				createdAt: new Date().toISOString(),
 			},
 		};
+		this.catalog = undefined;
 		this.specs.set(spec.id, spec);
 		return { kind: "ok", value: spec };
 	}
@@ -151,6 +154,7 @@ export class HarnessRegistry {
 			...definition,
 			source: scope === "user" ? { kind: "user", path: targetPath } : { kind: "project", path: targetPath },
 		};
+		this.catalog = undefined;
 		this.specs.set(spec.id, spec);
 		return { kind: "ok", value: spec };
 	}
@@ -200,7 +204,8 @@ export class HarnessRegistry {
 
 	/** Format a compact catalog of registered sub-harnesses for the Super Harness system prompt. */
 	formatCatalogForPrompt(): string {
-		return formatCatalogForPrompt(this.list());
+		this.catalog ??= formatCatalogForPrompt(this.list());
+		return this.catalog;
 	}
 
 	private loadFromDirectory(dir: string, scope: HarnessPersistScope): void {
@@ -267,6 +272,22 @@ export class HarnessRegistry {
 export function formatCatalogForPrompt(specs: readonly SubHarnessSpec[]): string {
 	const lines: string[] = [];
 	for (const spec of specs) {
+		// Only abbreviate the actual presets. A user or session definition can shadow a native ID.
+		if (spec === AGY_SUB_HARNESS) {
+			lines.push(
+				"- `agy` Antigravity CLI: external coder (commands/edits), ask_first (user approval); not read-only.",
+			);
+			continue;
+		}
+		if (BUILTIN_SUB_HARNESSES.includes(spec) && spec.tier && spec.tokenBudget?.maxTotalTokens !== undefined) {
+			const tools = spec.tools.kind === "preset" ? spec.tools.preset : spec.tools.tools.join(",");
+			const gate = formatPermissionGate(spec.permissionGate);
+			const domains = spec.domains.filter((domain) => domain !== spec.id);
+			lines.push(
+				`- \`${spec.id}\` ${domains.join(",")} [${spec.tier}|${tools}|${gate}|${spec.tokenBudget.maxTotalTokens / 1000}k]`,
+			);
+			continue;
+		}
 		const domains = spec.domains.length > 0 ? ` | domains: ${spec.domains.join(", ")}` : "";
 		const tier = spec.tier ? ` | tier: ${spec.tier}` : "";
 		const gate = spec.permissionGate ? ` | gate: ${formatPermissionGate(spec.permissionGate)}` : "";

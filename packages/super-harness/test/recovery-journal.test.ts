@@ -36,7 +36,7 @@ async function setup(extra?: ExtensionFactory) {
 	});
 	const settingsManager = SettingsManager.inMemory();
 	const manager = SessionManager.inMemory(cwd);
-	const extension = createSuperHarnessExtension({ cwd, agentDir: cwd });
+	const extension = createSuperHarnessExtension({ cwd, agentDir: cwd, modelRuntime, settingsManager });
 	const resourceLoader = new DefaultResourceLoader({
 		cwd,
 		agentDir: cwd,
@@ -68,7 +68,7 @@ async function setup(extra?: ExtensionFactory) {
 		faux.setResponses([fauxAssistantMessage(calls, { stopReason: "toolUse" }), fauxAssistantMessage("done")]);
 		await session.prompt("Run the requested tools");
 	}
-	return { cwd, manager, session, notify, bind, entries, run };
+	return { cwd, manager, session, notify, bind, entries, run, faux };
 }
 
 function write(id: string, path = "result.txt") {
@@ -140,16 +140,38 @@ describe("branch-local recovery journal", () => {
 	});
 
 	it("leaves an aborted execution unresolved and blocks subsequent writes", async () => {
-		const { bind, entries, run, cwd, notify } = await setup((pi) => {
+		const { bind, entries, run, cwd, notify, session } = await setup((pi) => {
 			pi.on("tool_result", (_, ctx) => ctx.abort());
 		});
 		await bind();
 		await run(write("aborted"));
 		expect(existsSync(join(cwd, "result.txt"))).toBe(true);
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Unresolved"), "warning");
+		await session.prompt("/recovery inspect");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining(": cancelled."), "warning");
 		await run(write("next", "next.txt"));
 		expect(entries()).toMatchObject([{ state: "started" }]);
 		expect(existsSync(join(cwd, "next.txt"))).toBe(false);
+	});
+
+	it.each(["invoke_harness", "run_swarm"])("keeps %s unresolved after a child shell timeout", async (tool) => {
+		const { bind, entries, session, faux, notify } = await setup();
+		await bind();
+		const worker = { harnessId: "coding", task: "Run a command" };
+		const params = tool === "run_swarm" ? { surfaceTasks: [worker] } : worker;
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall(tool, params), { stopReason: "toolUse" }),
+			fauxAssistantMessage(fauxToolCall("bash", { command: 'node -e "setTimeout(() => {}, 2000)"', timeout: 0.1 }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("Child finished"),
+			fauxAssistantMessage("Done"),
+			fauxAssistantMessage("Done"),
+		]);
+		await session.prompt("Run the worker");
+		expect(entries()).toMatchObject([{ state: "started", tool }]);
+		await session.prompt("/recovery review");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining(`unresolved ${tool}`), "warning");
 	});
 
 	it("distinguishes execution failure from a skipped call", async () => {

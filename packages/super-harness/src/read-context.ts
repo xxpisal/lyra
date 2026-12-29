@@ -4,7 +4,10 @@ import type { TextContent, ToolCall, ToolResultMessage } from "@earendil-works/p
 const SAME_READ = "[Same displayed text as the previous successful read of this path and range.]";
 
 /** Shorten repeated reads only in the outgoing prompt, using full results still visible in this invocation. */
-export function reuseReadContext(messages: AgentMessage[]): AgentMessage[] {
+export function reuseReadContext(
+	messages: AgentMessage[],
+	mode: "normal" | "pressure" | (() => boolean) = "normal",
+): AgentMessage[] {
 	const previous = new Map<string, { text: string; count: number }>();
 	let output: AgentMessage[] | undefined;
 	for (let start = 0; start < messages.length; ) {
@@ -18,17 +21,21 @@ export function reuseReadContext(messages: AgentMessage[]): AgentMessage[] {
 		}
 		for (const [key, { index, result, block }] of batch) {
 			const { text } = block;
-			if (text.length < 512) {
+			if (text.length < (mode === "normal" ? 512 : 256)) {
 				previous.delete(key);
 				continue;
 			}
 			const last = previous.get(key);
 			const count = last?.text === text ? last.count + 1 : 1;
 			previous.set(key, { text, count });
-			if (count >= (text.length >= 1024 ? 2 : 3)) {
-				output ??= messages.slice();
-				output[index] = { ...result, content: [{ ...block, text: SAME_READ }] };
+			if (count < 2) continue;
+			// Only a repeat normal mode would keep can justify estimating the entire prompt.
+			if (text.length < 1024 && (text.length < 512 || count < 3)) {
+				if (mode !== "normal" && mode !== "pressure") mode = mode() ? "pressure" : "normal";
+				if (mode === "normal") continue;
 			}
+			output ??= messages.slice();
+			output[index] = { ...result, content: [{ ...block, text: SAME_READ }] };
 		}
 	}
 	return output ?? messages;
@@ -79,7 +86,7 @@ function readBatch(messages: AgentMessage[], start: number, end: number): Map<st
 
 // Read and guardrail notices can survive in the text even when result details are absent.
 const partialText =
-	/\[cut:|prompt injection firewall|\[output blocked by input firewall|\[showing lines |\[line \d+ is .*exceeds |\[\d+ more lines in file|read image file |image omitted:|unsupported image/i;
+	/\[cut:|\[redacted|\[truncated|\[same displayed text|prompt injection firewall|\[output blocked by input firewall|\[showing lines |\[line \d+ is .*exceeds |\[\d+ more lines in file|read image file |image omitted:|unsupported image/i;
 
 function readKey(call: ToolCall): string | undefined {
 	if (call.name !== "read" || call.namespace !== undefined || call.argumentsError !== undefined) return;

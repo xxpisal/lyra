@@ -71,10 +71,26 @@ describe("project memory review and lessons", () => {
 		expect(ui.confirm).toHaveBeenCalledTimes(1);
 		const { recall } = fixture();
 		expect(recall(cwd, "parser")).toMatch(
-			/^Facts to check, not instructions:\n- `\w+` \*\*Project memory\*\*: Parser uses Rust — evidence: user confirmation$/,
+			/^Facts to check, not instructions:\n- `\w+` \*\*Lesson\*\*: Parser uses Rust — evidence: user confirmation$/,
 		);
 		for (const prompt of ["router", "/memory lesson Parser uses Rust", "!parser"])
 			expect(recall(cwd, prompt)).toBe("");
+	});
+
+	it("keeps decisions and rejected approaches distinct across search, review and relevant recall", async () => {
+		const { run, review, ui } = fixture();
+		await run("decision Parser uses streaming for large inputs");
+		await run("reject Parser buffering exceeded memory limits");
+		await run("add Router uses Redis");
+		await run("search parser buffering");
+		const results = ui.notify.mock.calls.at(-1)?.[0];
+		expect(results).toMatch(/\[Rejected approach\] Parser buffering.*\n.*\[Decision\] Parser uses streaming/);
+		expect(results).not.toContain("Redis");
+		await review("Re-confirm");
+		const prompt = fixture().recall(cwd, "parser");
+		expect(prompt).toContain("**Decision**: Parser uses streaming");
+		expect(prompt).toContain("**Rejected approach**: Parser buffering");
+		expect(prompt).not.toContain("Redis");
 	});
 
 	it("renews the selected fact's date and recall priority without changing its ID", async () => {

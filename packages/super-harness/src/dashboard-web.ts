@@ -72,7 +72,7 @@ function respond(req: IncomingMessage, res: ServerResponse, token: string, read:
 		const nonce = randomBytes(16).toString("base64");
 		res.setHeader("Content-Security-Policy", [
 			"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; " +
-				`connect-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'`,
+				`connect-src 'self'; img-src data:; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'`,
 		]);
 		res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(page(nonce));
 	} else if (req.url !== "/api/dashboard") {
@@ -89,6 +89,20 @@ function respond(req: IncomingMessage, res: ServerResponse, token: string, read:
 	}
 }
 
+// Embed Pinwheel #13 so installed builds need neither a checkout nor an image endpoint.
+const pinwheel = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-label="Lyra Pinwheel">
+  <defs>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="20" y1="8" x2="70" y2="88">
+      <stop stop-color="#a3ffdf"/>
+      <stop offset="1" stop-color="#009ab8"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#g)"><g transform="translate(-7 -7) scale(1.1458)"><g transform="rotate(0 48 48)"><path d="M48 40C75 24 91 60 54 85C77 60 66 36 48 40Z"/></g>
+<g transform="rotate(120 48 48)"><path d="M48 40C75 24 91 60 54 85C77 60 66 36 48 40Z"/></g>
+<g transform="rotate(240 48 48)"><path d="M48 40C75 24 91 60 54 85C77 60 66 36 48 40Z"/></g><path transform="translate(48 48) scale(0.9)" d="M0-10Q1-1 10 0Q1 1 0 10Q-1 1-10 0Q-1-1 0-10Z"/></g></g>
+</svg>`;
+const logoUrl = `data:image/svg+xml,${encodeURIComponent(pinwheel)}`;
+
 function page(nonce: string): string {
 	return `<!doctype html>
 <html lang="en">
@@ -96,10 +110,12 @@ function page(nonce: string): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lyra session</title>
+<link rel="icon" type="image/svg+xml" href="${logoUrl}">
 <style nonce="${nonce}">
 body { color-scheme: dark; margin: 5vw auto; padding: 0 1rem; max-width: 68rem; background: #10141b; color: #eef3fa; font: 1rem system-ui; font-variant-numeric: tabular-nums; }
 header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
 h1 { margin: 0; font-size: 1.5rem; }
+h1 img { width: 1.5em; height: 1.5em; vertical-align: middle; margin-right: .5rem; }
 p, dt, th { margin: 0; color: #b4c2d3; font-size: .875rem; font-weight: 500; }
 dl { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; margin: 1.5rem 0; padding: 1rem; background: #1a222d; border-radius: .5rem; }
 dd { margin: .25rem 0 0; font-size: 1.25rem; font-weight: 600; overflow-wrap: anywhere; }
@@ -112,7 +128,7 @@ tbody tr:first-child td:first-child { color: #8bdecc; font-weight: 600; }
 </style>
 </head>
 <body>
-<header><h1>Lyra session</h1><p role="status">Connecting…</p></header>
+<header><h1><img src="${logoUrl}" alt="">Lyra session</h1><p role="status">Connecting…</p></header>
 <dl aria-label="Session totals">
 <div><dt>Tokens</dt><dd id="tokens">—</dd></div>
 <div><dt>Cost</dt><dd id="cost">—</dd></div>

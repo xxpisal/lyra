@@ -211,10 +211,11 @@ export type SubHarnessEvent =
 	  }
 	| { kind: "done"; result: SubHarnessRunResult; activityRunId?: string };
 
-/** Outcome of running a single sub-harness. */
+/** Outcome of running a single sub-harness. Interrupted shell effects need review even on completion. */
 export type SubHarnessRunResult =
 	| {
 			kind: "completed";
+			uncertainEffects?: boolean;
 			harnessId: string;
 			phase?: string;
 			task: string;
@@ -222,11 +223,13 @@ export type SubHarnessRunResult =
 			handoffNote: string;
 			turns: number;
 			attempts?: number;
+			mixedModels?: boolean;
 			usage: SubHarnessUsage;
 			model?: string;
 	  }
 	| {
 			kind: "failed";
+			uncertainEffects?: boolean;
 			harnessId: string;
 			phase?: string;
 			task: string;
@@ -235,11 +238,13 @@ export type SubHarnessRunResult =
 			handoffNote: string;
 			turns: number;
 			attempts?: number;
+			mixedModels?: boolean;
 			usage: SubHarnessUsage;
 			model?: string;
 	  }
 	| {
 			kind: "aborted";
+			uncertainEffects?: boolean;
 			harnessId: string;
 			phase?: string;
 			task: string;
@@ -247,6 +252,7 @@ export type SubHarnessRunResult =
 			handoffNote: string;
 			turns: number;
 			attempts?: number;
+			mixedModels?: boolean;
 			usage: SubHarnessUsage;
 			model?: string;
 	  };
@@ -274,6 +280,8 @@ export type InvokeHarnessRequest =
 export interface InvokeHarnessOutcome {
 	mode: "single" | "parallel" | "chain";
 	results: SubHarnessRunResult[];
+	/** At least one worker reported effects that need review before replay. */
+	uncertainEffects?: boolean;
 	usage: SubHarnessUsage;
 }
 

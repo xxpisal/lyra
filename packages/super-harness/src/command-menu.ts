@@ -47,6 +47,15 @@ const commandGroups = {
 		phased: "Scout, implement and verify a task",
 		prototype: "Build a quick prototype",
 		promote: "Save a temporary harness to disk",
+		workflow: "Select workflow mode or view risk guidance",
+		grill: "Run a repo-grounded alignment interview",
+		prd: "Draft or persist a scoped PRD",
+		slice: "Plan or persist vertical slices",
+		board: "Inspect task readiness and approvals",
+		tdd: "Run behavioral red-green-refactor TDD",
+		qa: "Run the 6-level QA checklist and report",
+		architect: "Run read-only deep module investigation",
+		nightshift: "Preview or run one confirmed AFK batch",
 	},
 	Workspace: {
 		changes: "Review verified file edits",
@@ -55,6 +64,7 @@ const commandGroups = {
 		decisions: "View project decisions",
 		pstack: "Model and validate a statechart",
 		performance: "View performance and tune routing",
+		subscribe: "Watch failed tests, CI alerts and reminders",
 	},
 	"Memory & Intelligence": {
 		memory: "Manage private project facts",
