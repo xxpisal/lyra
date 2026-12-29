@@ -10,12 +10,16 @@ import type {
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { registerAccounts } from "./accounts.ts";
-import { activityName, type ToolActivity } from "./activity.ts";
+import { activityName, type ToolActivity, type ToolActivityEvent } from "./activity.ts";
+import { getAppearance, registerAppearance } from "./appearance.ts";
 import { appendAuditEntry } from "./audit.ts";
+import { BackgroundTasks } from "./background.ts";
 import { formatBehaviorSpecForPrompt } from "./behavior-spec.ts";
 import { registerBenchmark } from "./benchmark/command.ts";
+import { ChangeReview } from "./change-review.ts";
 import { CheckpointManager } from "./checkpoint.ts";
 import { CODING_PROMPT, CODING_SUITE, CODING_TASKS, gradeCodingAnswer } from "./coding-evaluation.ts";
+import { Dashboard } from "./dashboard.ts";
 import { appendDecision, formatDecisionsForPrompt, loadDecisions } from "./decisions.ts";
 import {
 	type EvaluationRun,
@@ -53,11 +57,12 @@ import {
 	sumFactoryMonth,
 	writeSavedMonthlyBudgetUsd,
 } from "./ledger.ts";
+import { registerLsRenderer } from "./ls-renderer.ts";
 import { registerMemory } from "./memory.ts";
 import { safeLabel, workingFrames } from "./motion.ts";
 import { loadOAuthProvidersFile, registerGenericOAuthProviders } from "./oauth-provider.ts";
 import { registerPerformance } from "./performance.ts";
-import { AGY_SUB_HARNESS, CODING_SUB_HARNESS, NATIVE_SUB_HARNESSES } from "./presets.ts";
+import { AGY_SUB_HARNESS, CODING_SUB_HARNESS, NATIVE_SUB_HARNESSES, RESEARCH_SUB_HARNESS } from "./presets.ts";
 import { registerRecovery } from "./recovery.ts";
 import { formatCatalogForPrompt, HarnessRegistry, type HarnessRegistryOptions } from "./registry.ts";
 import {
@@ -637,7 +642,21 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		let registry = options.registry ?? new HarnessRegistry(options);
 		const specialists = new SpecialistSession();
 		let runner = new SubHarnessRunner(registry, specialists);
-		const checkpoints = new CheckpointManager();
+		let checkpoints = new CheckpointManager();
+		if (options.commandMenus) {
+			registerAppearance(pi, options.agentDir);
+			if (getAppearance().transparent) registerLsRenderer(pi);
+		}
+		const dashboard = new Dashboard(pi);
+		const review = new ChangeReview(pi, () => {
+			// A whole-workspace checkpoint could reintroduce a discarded edit.
+			checkpoints = new CheckpointManager();
+		});
+		let reviewingTurn = false;
+		function reportWorker(event: SubHarnessEvent) {
+			dashboard.event(event);
+			options.onSubHarnessEvent?.(event);
+		}
 		// Keep previews local to the TUI, never serialized into session history or model messages.
 		const previews = new WeakMap<object, ToolActivity>();
 		const completedDisplays = new WeakMap<InvokeHarnessOutcome, InvocationDisplay>();
@@ -831,6 +850,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		};
 
 		const resetSpecialists = () => {
+			review.clear();
+			reviewingTurn = false;
 			specialists.reset();
 			if (pinnedHarnessId === "agy") pinnedHarnessId = undefined;
 			runner.disposeSessions();
@@ -927,7 +948,15 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			updateIdleStatus(ctx);
 		});
 
-		// Provider IDs can repeat, even across tools. Each start owns one matching end.
+		// Start tracking lazily: ordinary conversations should never launch Git.
+		function trackChange(ctx: ExtensionContext, event: ToolActivityEvent) {
+			if (ctx.mode !== "tui" || (event.tool !== "edit" && event.tool !== "write")) return;
+			if (!reviewingTurn && event.kind === "start") {
+				review.begin(ctx.cwd);
+				reviewingTurn = true;
+			}
+			review.track(event);
+		}
 		const runningTools: { toolCallId: string; toolName: string; motion: string }[] = [];
 		function showMotion(ctx: ExtensionContext, name: string) {
 			const display = safeLabel(name);
@@ -948,6 +977,13 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.on("tool_execution_start", (event, ctx) => {
+			trackChange(ctx, {
+				kind: "start",
+				id: event.toolCallId,
+				harnessId: "lyra",
+				tool: event.toolName,
+				args: event.args,
+			});
 			const motion =
 				event.toolName === "invoke_harness"
 					? Array.isArray(event.args?.chain)
@@ -973,6 +1009,14 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.on("tool_execution_end", (event, ctx) => {
+			trackChange(ctx, {
+				kind: "end",
+				id: event.toolCallId,
+				harnessId: "lyra",
+				tool: event.toolName,
+				result: event.result,
+				isError: event.isError,
+			});
 			const index = runningTools.findIndex(
 				(tool) => tool.toolCallId === event.toolCallId && tool.toolName === event.toolName,
 			);
@@ -1029,7 +1073,50 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			}
 		});
 
-		const recovery = registerRecovery(pi);
+		const background = new BackgroundTasks(pi, async (task, ctx, signal) => {
+			if (
+				!pi.getActiveTools().includes("invoke_harness") ||
+				registry.get("research") !== RESEARCH_SUB_HARNESS ||
+				specialists.mode === "only" ||
+				specialists.externalActive ||
+				sessionLimitMessage() ||
+				factoryRun ||
+				(pinnedHarnessId && pinnedHarnessId !== "research")
+			) {
+				ctx.ui.notify(
+					"Background research is unavailable under the current routing, tool or budget policy.",
+					"warning",
+				);
+				throw new Error("Research unavailable");
+			}
+			const outcome = await runner.execute(
+				{ kind: "single", task: { harnessId: "research", task } },
+				{
+					cwd: ctx.cwd,
+					agentDir: options.agentDir,
+					signal,
+					modelRuntime: options.modelRuntime,
+					modelRegistry: ctx.modelRegistry,
+					defaultModel: ctx.model,
+					modelTiers: options.modelTiers,
+					defaultThinkingLevel: pi.getThinkingLevel(),
+					accountProvider: accountProvider(),
+					settingsManager: options.settingsManager,
+					routing: resilience.routing(ctx),
+					performance,
+					onEvent: reportWorker,
+					onActivity: (event) => dashboard.activity(event),
+				},
+			);
+			addUsage(sessionUsage, outcome.usage);
+			const result = outcome.results[0];
+			if (result.kind !== "completed") throw new Error("Research did not complete");
+			return result.output;
+		});
+		const recovery = registerRecovery(
+			pi,
+			() => !background.busy() && !factoryRun && !specialists.externalActive && !sessionLimitMessage(),
+		);
 		let directAgy: Promise<void> | undefined;
 		const agyAccess = (ctx: ExtensionContext, origin: "direct" | "router"): RunSubHarnessOptions["agy"] => ({
 			origin,
@@ -1079,13 +1166,14 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 							performance,
 							routing: resilience.routing(ctx),
 							agy: agyAccess(ctx, "direct"),
+							onActivity: (event) => dashboard.activity(event),
 							onEvent(event) {
 								if (event.kind === "start") {
 									finish = recovery.beginDirectAgy(ctx);
 									started.resolve();
 									ctx.ui.notify("Running AGY. Use /agy cancel to stop.", "info");
 								}
-								options.onSubHarnessEvent?.(event);
+								reportWorker(event);
 							},
 						},
 					)
@@ -1162,6 +1250,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.on("agent_end", (_event, ctx) => {
+			if (reviewingTurn) review.end();
+			reviewingTurn = false;
 			runningTools.length = 0;
 			if (ctx.mode === "tui") {
 				ctx.ui.setWorkingMessage?.();
@@ -1346,7 +1436,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 
 		pi.registerTool<typeof InvokeHarnessParams, InvokeHarnessDetails>({
 			name: "invoke_harness",
-			renderShell: "self",
+			renderShell: getAppearance().transparent ? "self" : "default",
 			label: "Invoke Harness",
 			description:
 				"Invoke one or more specialized sub-harnesses in isolated sessions. Supports single (`harnessId` + `task`), parallel (`tasks`), or sequential chain (`chain` with `{previous}`).",
@@ -1412,6 +1502,13 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					return { content: [{ type: "text", text: error }], details: { kind: "error", error } };
 				}
 				const activity = ctx.mode === "tui" ? new InvocationDisplay() : undefined;
+				const local =
+					(request.kind === "single"
+						? [request.task]
+						: request.kind === "parallel"
+							? request.tasks
+							: request.steps
+					).every((task) => task.cwd === undefined) && !(workspaces() && request.kind === "parallel");
 				let outcome: InvokeHarnessOutcome;
 				if (workspaces() && parsed.request.kind === "parallel") {
 					const { tasks } = parsed.request;
@@ -1443,7 +1540,13 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				try {
 					outcome = await runner.execute(parsed.request, {
 						agy: agyAccess(ctx, "router"),
-						onActivity: activity?.record.bind(activity),
+						onActivity:
+							activity &&
+							((event) => {
+								activity.record(event);
+								dashboard.activity(event);
+								if (local) trackChange(ctx, event);
+							}),
 						performance,
 						cwd: ctx.cwd,
 						agentDir: options.agentDir,
@@ -1458,7 +1561,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						confirm: ctx.hasUI ? (title, message) => ctx.ui.confirm(title, message) : undefined,
 						signal,
 						onEvent: (event) => {
-							options.onSubHarnessEvent?.(event);
+							reportWorker(event);
 							if (event.kind === "done" && event.activityRunId) activity?.workerDone(event.activityRunId);
 							if (event.kind === "start") {
 								activity?.workerStarted(event.harnessId, event.activityRunId);
@@ -1630,7 +1733,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 
 		pi.registerTool<typeof RunSwarmParams, RunSwarmDetails>({
 			name: "run_swarm",
-			renderShell: "self",
+			renderShell: getAppearance().transparent ? "self" : "default",
 			label: "Run Swarm",
 			description:
 				"Run a multi-surface swarm investigation: parallel surface-area agents + optional cross-surface pattern agents -> triage judge (page_now / queue_review / clean_run / degraded if any source failed).",
@@ -1662,7 +1765,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						{
 							cwd: ctx.cwd,
 							agentDir: options.agentDir,
-							onActivity: activity?.record.bind(activity),
+							onActivity:
+								activity &&
+								((event) => {
+									activity.record(event);
+									dashboard.activity(event);
+								}),
 							performance,
 							modelRuntime: options.modelRuntime,
 							accountProvider: accountProvider(),
@@ -1675,7 +1783,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 							confirm: ctx.hasUI ? (title, message) => ctx.ui.confirm(title, message) : undefined,
 							signal,
 							onEvent: (event) => {
-								options.onSubHarnessEvent?.(event);
+								reportWorker(event);
 								if (event.kind === "done" && event.activityRunId) activity?.workerDone(event.activityRunId);
 								if (event.kind === "start") {
 									activity?.workerStarted(event.harnessId, event.activityRunId);
@@ -1793,6 +1901,19 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			description: "Restore the workspace to the git checkpoint taken before the last mutating sub-harness run",
 			handler: async (_args, ctx) => {
 				if (specialists.externalActive) return ctx.ui.notify("Wait for AGY before undoing changes.", "warning");
+				if (ctx.mode === "tui" && checkpoints.size() > 0) {
+					const checkpoint = checkpoints.list().at(-1);
+					if (
+						!ctx.isIdle() ||
+						!ctx.hasUI ||
+						!(await ctx.ui.confirm(
+							"Restore the whole workspace?",
+							"This can replace tracked and staged changes and remove new files, including unrelated edits. Use /changes for selective review.",
+						))
+					)
+						return;
+					if (!ctx.isIdle() || specialists.externalActive || checkpoints.list().at(-1) !== checkpoint) return;
+				}
 				const result = checkpoints.undoLatest(ctx.cwd);
 				switch (result.kind) {
 					case "empty":

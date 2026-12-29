@@ -34,6 +34,7 @@ export interface RequestRouting {
 }
 
 interface RequestGuard {
+	settlePrimary?: (usage: Usage) => void;
 	blocked: () => boolean;
 	charge: (usage: Usage) => void;
 	terminal: () => void;
@@ -66,6 +67,7 @@ export function routeRequests(registry: ModelRegistry, routing: RequestRouting, 
 				const result = yield* attempt(source, { ...options, maxRetries: 0 }, stream, health);
 				if (!result) return;
 				const { event, unsafe, failure } = result;
+				guard.settlePrimary?.(event.error.usage);
 				if (!unsafe && failure.kind !== "none" && canSwitch()) {
 					reason = failure.reason;
 					target = choose(event.error.usage);

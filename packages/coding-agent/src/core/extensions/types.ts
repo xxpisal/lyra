@@ -528,6 +528,10 @@ export interface ToolRenderContext<TState = any, TArgs = any> extends Keybinding
 	 * for results stored before durations were recorded.
 	 */
 	durationMs: number | undefined;
+	/** The host draws a status rail and handles padding around the renderer. */
+	rail?: boolean;
+	/** Report nested outcomes that are not represented by the tool's own error flag. */
+	setRailStatus?: (status: "warning" | "error" | "cancelled") => void;
 	/** Horizontal padding configured by the outputPad setting. Renderers with `renderShell: "self"` apply it themselves. */
 	outputPad: number;
 }
@@ -638,8 +642,8 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	parameters: TParams;
 	/** Optional provider-side constrained sampling request for this tool. Set false to explicitly disable it, equivalent to leaving it undefined. */
 	constrainedSampling?: false | ConstrainedSamplingConfig;
-	/** Controls whether ToolExecutionComponent renders the standard colored shell or the tool renders its own framing. */
-	renderShell?: "default" | "self";
+	/** Use the standard colored shell, tool-owned framing, or a transparent shell with a status rail. */
+	renderShell?: "default" | "self" | "rail";
 
 	/** Optional compatibility shim to prepare raw tool call arguments before schema validation. Must return an object conforming to TParams. */
 	prepareArguments?: (args: unknown) => Static<TParams>;

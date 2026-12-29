@@ -202,7 +202,13 @@ export type SubHarnessEvent =
 	| { kind: "tool_blocked"; harnessId: string; toolName: string; reason: string }
 	| { kind: "tool_injection_flagged"; harnessId: string; toolName: string; mode: InputFirewallMode; matches: string[] }
 	| { kind: "tool_end"; harnessId: string; toolName: string; isError: boolean }
-	| { kind: "turn_end"; harnessId: string; turn: number }
+	| {
+			kind: "turn_end";
+			harnessId: string;
+			turn: number;
+			activityRunId?: string;
+			metrics?: { totalTokens: number; cost: number };
+	  }
 	| { kind: "done"; result: SubHarnessRunResult; activityRunId?: string };
 
 /** Outcome of running a single sub-harness. */

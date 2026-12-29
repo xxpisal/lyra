@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { reuseReadContext } from "../src/read-context.ts";
 
 const text = "a".repeat(1024);
+const medium = text.slice(0, 512);
 const marker = "[Same displayed text as the previous successful read of this path and range.]";
 
 function call(id: string, args: ToolCall["arguments"] = { path: "notes" }) {
@@ -26,7 +27,48 @@ function read(id: string, body = text, args?: ToolCall["arguments"]): AgentMessa
 	return [fauxAssistantMessage(call(id, args), { stopReason: "toolUse" }), result(id, body)];
 }
 
+function expectBarrier(barrier: AgentMessage[]) {
+	const large = [...read("1"), ...barrier, ...read("2")];
+	expect(reuseReadContext(large)).toBe(large);
+	const pair = [...read("1", medium), ...read("2", medium)];
+	const input = [...pair, ...barrier, ...read("3", medium), ...read("4", medium)];
+	expect(reuseReadContext(input)).toBe(input);
+}
+
 describe("reuseReadContext", () => {
+	it("saves only the third and later medium reads without changing request history", () => {
+		for (const body of [medium, text.slice(1)]) {
+			const pair = [...read("1", body), ...read("2", body)];
+			expect(reuseReadContext(pair)).toBe(pair);
+			const input = [...pair, ...read("3", body), ...read("4", body)];
+			const original = structuredClone(input);
+			const output = reuseReadContext(input);
+			expect(output).toEqual([...pair, input[4], result("3", marker), input[6], result("4", marker)]);
+			const size = (messages: AgentMessage[]) =>
+				messages.reduce((sum, message) => {
+					if (message.role !== "toolResult") return sum;
+					const block = message.content[0];
+					return block.type === "text" ? sum + block.text.length : sum;
+				}, 0);
+			expect(size(input) - size(output)).toBe(2 * (body.length - marker.length));
+			expect(input).toEqual(original);
+			expect(reuseReadContext(pair)).toBe(pair);
+		}
+	});
+
+	it("restarts medium evidence when the displayed text changes", () => {
+		for (const changed of [`${medium} `, "b".repeat(512), "short", text]) {
+			const input = [
+				...read("1", medium),
+				...read("2", medium),
+				...read("3", changed),
+				...read("4", medium),
+				...read("5", medium),
+			];
+			expect(reuseReadContext(input)).toBe(input);
+			expect(reuseReadContext([...input, ...read("6", medium)]).at(-1)).toEqual(result("6", marker));
+		}
+	});
 	it("copies only the repeated result and its text block, with a stable prefix on replay", () => {
 		const input = [...read("1"), ...read("2")];
 		const original = structuredClone(input);
@@ -83,10 +125,7 @@ describe("reuseReadContext", () => {
 			[fauxAssistantMessage(edit), { ...result("edit"), toolName: "edit" }],
 			[fauxAssistantMessage([call("r"), edit]), result("r"), { ...result("edit"), toolName: "edit" }],
 		];
-		for (const barrier of barriers) {
-			const input = [...read("1"), ...barrier, ...read("2")];
-			expect(reuseReadContext(input)).toBe(input);
-		}
+		for (const barrier of barriers) expectBarrier(barrier);
 	});
 
 	it("rejects incomplete, ambiguous and unsuccessful batches as a whole", () => {
@@ -114,15 +153,12 @@ describe("reuseReadContext", () => {
 				},
 			],
 		];
-		for (const barrier of barriers) {
-			const input = [...read("1"), ...barrier, ...read("2")];
-			expect(reuseReadContext(input)).toBe(input);
-		}
+		for (const barrier of barriers) expectBarrier(barrier);
 	});
 
 	it("keeps short, blank, partial, screened and image placeholder text in full", () => {
 		for (const body of [
-			text.slice(1),
+			medium.slice(1),
 			" ".repeat(1024),
 			`${text}\n[cut: 5 more characters. Ask for a smaller part.]`,
 			`${text}\n[Showing lines 1-2 of 10. Use offset=3 to continue.]`,
@@ -131,7 +167,7 @@ describe("reuseReadContext", () => {
 			`Read image file ${text} [image/png]`,
 			`${text}\n(tool image omitted: model does not support images)`,
 		]) {
-			const input = [...read("1", body), ...read("2", body)];
+			const input = [...read("1", body), ...read("2", body), ...read("3", body)];
 			expect(reuseReadContext(input)).toBe(input);
 		}
 	});

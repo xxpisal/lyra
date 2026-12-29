@@ -35,6 +35,31 @@ describe("MCP tool renderers", () => {
 		}
 	});
 
+	it("renders resumed unknown MCP calls when middleware supplies only a rail shell", async () => {
+		initTheme("dark");
+		const harness = await createHarness({
+			extensionFactories: [
+				mcpExtension,
+				(pi) => pi.registerToolRenderer((_name, next) => ({ ...next(), renderShell: "rail" })),
+			],
+		});
+		try {
+			const name = "mcp__my_docs__search";
+			const renderers = harness.session.extensionRunner.resolveToolRenderers(name, () =>
+				harness.session.getToolDefinition(name),
+			);
+			expect(renderers?.renderShell).toBe("rail");
+			expect(renderers?.renderResult).toBeTypeOf("function");
+			const call = renderers?.renderCall?.({ query: "pi" }, theme, {
+				rail: true,
+				expanded: false,
+			} as ToolRenderContext);
+			expect(stripAnsi(call?.render(100).join("") ?? "")).toContain("MCP  my_docs/search");
+		} finally {
+			harness.cleanup();
+		}
+	});
+
 	it("renders them in HTML exports too", async () => {
 		initTheme("dark");
 		const dir = mkdtempSync(join(tmpdir(), "pi-10285-"));

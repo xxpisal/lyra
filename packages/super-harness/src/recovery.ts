@@ -25,20 +25,92 @@ const knownTools = new Set([
 	"promote_harness",
 	"record_decision",
 ]);
-const usage = "/recovery [status | review | ack <id>]";
+const usage = "/recovery [status | review | ack <id> | continue]";
+const followUp =
+	"Continue the last user task on this branch. Review the transcript and verify current state first. Do not replay interrupted calls or repeat side effects. If uncertain, stop and ask me. Respect all existing budgets and permissions.";
 const warning = "Unresolved tool effects. Verify external state before continuing. Use /recovery review.";
 
 type Outcome = "completed" | "failed" | "skipped" | "acknowledged";
 type RecordEntry = { id: string; state: "started"; tool: string } | { id: string; state: Outcome };
 
 /** Register after permission checks so rejected requests are not journaled as attempts. */
-export function registerRecovery(pi: ExtensionAPI) {
+export function registerRecovery(pi: ExtensionAPI, canContinue?: (ctx: ExtensionContext) => boolean) {
 	const pending = new Map<string, { tool: string; started: number }>();
 	const recent = new Map<string, { tool: string; state: Outcome }>();
 	// Only calls admitted in this run can finish. A rejected duplicate also emits an execution end.
 	const running = new Map<string, number>();
 	const uncertain = new Set<string>();
 	let directId: string | undefined;
+	let queuedAt: number | undefined;
+	let revision = 0;
+
+	pi.on("agent_start", () => {
+		queuedAt = undefined;
+		revision++;
+	});
+
+	function continuationTask(ctx: ExtensionContext) {
+		if (ctx.mode !== "tui" || !ctx.hasUI) {
+			ctx.ui.notify("Continue requires the interactive TUI.", "warning");
+			return;
+		}
+		// Pi reports asynchronous submission errors outside this handler. A later explicit,
+		// confirmed retry is possible if no run started and no message is pending.
+		if (
+			(queuedAt !== undefined && Date.now() - queuedAt < 30_000) ||
+			!ctx.isIdle() ||
+			ctx.hasPendingMessages() ||
+			running.size ||
+			(canContinue && !canContinue(ctx))
+		) {
+			ctx.ui.notify("Cannot continue now. Wait for pending work to finish.", "warning");
+			return;
+		}
+		if (pending.size) {
+			ctx.ui.notify(warning, "warning");
+			return;
+		}
+		const task = ctx.sessionManager.getBranch().findLast((entry) => {
+			if (entry.type !== "message" || entry.message.role !== "user") return false;
+			const { content } = entry.message;
+			const text =
+				typeof content === "string"
+					? content
+					: content.map((part) => (part.type === "text" ? part.text : "")).join("");
+			return text.trim() !== "" && text.trim() !== followUp;
+		});
+		if (!task) ctx.ui.notify("No user task on this branch.", "warning");
+		return task?.id;
+	}
+
+	async function continueTask(ctx: ExtensionContext) {
+		const task = continuationTask(ctx);
+		if (!task) return;
+		const { sessionManager } = ctx;
+		const session = sessionManager.getSessionId();
+		const leaf = sessionManager.getLeafId();
+		const before = revision;
+		if (!(await ctx.ui.confirm("Continue the last user task?", followUp))) return;
+		const current = continuationTask(ctx);
+		if (!current) return;
+		if (
+			before !== revision ||
+			session !== ctx.sessionManager.getSessionId() ||
+			leaf !== ctx.sessionManager.getLeafId() ||
+			task !== current
+		) {
+			ctx.ui.notify("Branch or task changed. Review it before continuing.", "warning");
+			return;
+		}
+		// Pi dispatches asynchronously; idle alone cannot exclude a second submission.
+		queuedAt = Date.now();
+		try {
+			pi.sendUserMessage(followUp);
+		} catch {
+			queuedAt = undefined;
+			ctx.ui.notify("Could not send the recovery follow-up.", "error");
+		}
+	}
 
 	function apply(record: RecordEntry, started: number): void {
 		const { id, state } = record;
@@ -66,6 +138,7 @@ export function registerRecovery(pi: ExtensionAPI) {
 	}
 
 	function restore(ctx: ExtensionContext): void {
+		revision++;
 		pending.clear();
 		recent.clear();
 		uncertain.clear();
@@ -142,6 +215,7 @@ export function registerRecovery(pi: ExtensionAPI) {
 		description: `Review interrupted tools without replaying them: ${usage}`,
 		async handler(args, ctx) {
 			const action = args.trim();
+			if (action === "continue") return continueTask(ctx);
 			const ack = /^ack\s+([a-f0-9]{24})$/.exec(action);
 			if (ack) {
 				const id = ack[1];

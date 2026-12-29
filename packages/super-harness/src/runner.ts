@@ -8,6 +8,7 @@ import {
 	createAgentSession,
 	DefaultResourceLoader,
 	type ExtensionFactory,
+	estimateTokens,
 	getAgentDir,
 	type InlineExtension,
 	type ModelRegistry,
@@ -22,6 +23,7 @@ import { unfinishedWorkDisclosure } from "./behavior-spec.ts";
 import { isFastFallbackDisabled } from "./factory.ts";
 import { configuredModel, type FallbackPolicy, ProviderHealthTracker, resolveFailoverModel } from "./failover.ts";
 import {
+	checkRequestBudget,
 	checkTokenBudget,
 	createSubHarnessGuardrailsExtension,
 	DEFAULT_ASK_FIRST_TOOLS,
@@ -648,24 +650,60 @@ async function runRequest(
 		const promptTokens = delta.input + delta.cacheRead + delta.cacheWrite;
 		addUsage(usage, { ...delta, cost: delta.cost.total, peakPromptTokens: promptTokens });
 	};
+	const remaining = () => {
+		const parent = routing.remaining();
+		return {
+			maxTotalTokens: Math.min(
+				parent.maxTotalTokens ?? Infinity,
+				(spec.tokenBudget?.maxTotalTokens ?? Infinity) - usage.totalTokens,
+			),
+			maxCostUsd: Math.min(parent.maxCostUsd ?? Infinity, (spec.tokenBudget?.maxCostUsd ?? Infinity) - usage.cost),
+		};
+	};
+	// Parent usage settles after the whole invocation. Hold actual usage across siblings and retries,
+	// replacing any provisional fallback reservation when its turn finishes.
+	let heldTokens = usage.totalTokens;
+	let heldUsd = usage.cost;
+	let provisionalTokens = 0;
+	let provisionalUsd = 0;
+	let warned = false;
+	function reservePrimary(tokens: number, usd: number) {
+		routing.reserve?.(tokens - provisionalTokens, usd - provisionalUsd);
+		heldTokens += tokens - provisionalTokens;
+		heldUsd += usd - provisionalUsd;
+		provisionalTokens = tokens;
+		provisionalUsd = usd;
+	}
 	const registry = session.extensionRunner.getModelRegistry();
-	registry.sessionStream = routeRequests(
+	const route = routeRequests(
 		registry,
 		{
 			...routing,
-			remaining: () => {
-				const parent = routing.remaining();
+			remaining() {
+				// A fallback replaces this primary attempt, not another worker's reservation.
+				const budget = routing.remaining();
 				return {
-					maxTotalTokens:
-						Math.min(parent.maxTotalTokens ?? Infinity, spec.tokenBudget?.maxTotalTokens ?? Infinity) -
-						usage.totalTokens,
-					maxCostUsd:
-						Math.min(parent.maxCostUsd ?? Infinity, spec.tokenBudget?.maxCostUsd ?? Infinity) - usage.cost,
+					maxTotalTokens: Math.min(
+						(budget.maxTotalTokens ?? Infinity) + provisionalTokens,
+						(spec.tokenBudget?.maxTotalTokens ?? Infinity) - usage.totalTokens,
+					),
+					maxCostUsd: Math.min(
+						(budget.maxCostUsd ?? Infinity) + provisionalUsd,
+						(spec.tokenBudget?.maxCostUsd ?? Infinity) - usage.cost,
+					),
 				};
+			},
+			reserve(tokens, usd) {
+				reservePrimary(0, 0);
+				heldTokens += tokens;
+				heldUsd += usd;
+				routing.reserve?.(tokens, usd);
 			},
 		},
 		{
 			charge,
+			// Release unused capacity immediately, before siblings choose a replacement.
+			settlePrimary: (actual) => reservePrimary(actual.totalTokens, actual.cost.total),
 			blocked: () =>
 				Boolean(
 					recovery.blocked ||
@@ -682,6 +720,42 @@ async function runRequest(
 			},
 		},
 	);
+
+	registry.sessionStream = (...args) => {
+		const available = remaining();
+		budgetError = checkRequestBudget(available);
+		if (budgetError) throw new Error(budgetError);
+		const [source, context, request] = args;
+		const parent = routing.remaining();
+		const tokens = parent.maxTotalTokens ?? Infinity;
+		const usd = parent.maxCostUsd ?? Infinity;
+		if (tokens !== Infinity || usd !== Infinity) {
+			const input = context.messages.reduce((sum, message) => sum + estimateTokens(message) + 8, 0);
+			const output = request.maxTokens ?? source.maxTokens;
+			const rates = [source.cost, ...(source.cost.tiers ?? [])];
+			const cost = Math.max(
+				...rates.map(
+					(rate) => (input * Math.max(rate.input, rate.cacheRead, rate.cacheWrite) + output * rate.output) / 1e6,
+				),
+			);
+			reservePrimary(
+				tokens === Infinity ? 0 : Math.min(tokens, input + output),
+				usd === Infinity ? 0 : Math.min(usd, cost),
+			);
+		}
+		if (
+			!warned &&
+			turns > 0 &&
+			((available.maxTotalTokens ?? Infinity) < usage.totalTokens / turns ||
+				(available.maxCostUsd ?? Infinity) < usage.cost / turns)
+		) {
+			warned = true;
+			routing.notify(
+				`${spec.id}: remaining budget is below the average cost of one turn. Check /budget before continuing.`,
+			);
+		}
+		return route(...args);
+	};
 
 	const onAbort = () => {
 		void session.abort();
@@ -734,10 +808,16 @@ async function runRequest(
 				});
 				break;
 			case "turn_end": {
+				// The SDK emits a synthetic error turn when admission rejects a request.
+				if (budgetError) break;
 				turns += 1;
 				recordToolUsage(event, usage, readHistory, capture?.sources);
 				if (event.message.role === "assistant") {
 					charge(event.message.usage);
+					routing.reserve?.(usage.totalTokens - heldTokens, usage.cost - heldUsd);
+					heldTokens = usage.totalTokens;
+					heldUsd = usage.cost;
+					provisionalTokens = provisionalUsd = 0;
 					modelName = `${event.message.provider}/${event.message.model}`;
 					if (event.message.stopReason === "aborted") cancelled = true;
 					lastErrorMessage = undefined;
@@ -748,7 +828,12 @@ async function runRequest(
 						if (terminal && isRetryableAssistantError(event.message)) void session.abort();
 					}
 				}
-				options.onEvent?.({ kind: "turn_end", harnessId: spec.id, turn: turns });
+				options.onEvent?.({
+					kind: "turn_end",
+					harnessId: spec.id,
+					turn: turns,
+					...(activityRunId && { activityRunId, metrics: { totalTokens: usage.totalTokens, cost: usage.cost } }),
+				});
 
 				const exceeded = checkTokenBudget(usage, spec.tokenBudget);
 				if (exceeded) {

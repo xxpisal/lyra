@@ -3,10 +3,60 @@ import { isRetryableAssistantError, type Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { appendAuditEntry } from "./audit.ts";
 import { isFastFallbackDisabled } from "./factory.ts";
-import { configuredModel, formatProviderHealthSummary, loadFallbackPolicy, ProviderHealthTracker } from "./failover.ts";
+import {
+	configuredModel,
+	type FallbackPolicy,
+	formatProviderHealthSummary,
+	isFreeLocalModel,
+	loadFallbackPolicy,
+	ProviderHealthTracker,
+	resolveFailoverModel,
+} from "./failover.ts";
 import { type RequestRouting, routeRequests } from "./routing.ts";
 
-const usage = "/fallback on|off | order <provider/id,...> | paid on|off | cross-provider on|off";
+const usage = "/fallback on|off | order <provider/id,...> | cost | paid on|off | cross-provider on|off";
+
+async function previewCostOrder(policy: FallbackPolicy, ctx: ExtensionContext) {
+	if (!ctx.hasUI || ctx.mode !== "tui") {
+		ctx.ui.notify("/fallback cost requires an interactive terminal.", "warning");
+		return;
+	}
+	const original = policy.models;
+	if (original.length < 2) {
+		ctx.ui.notify("Set at least two models with /fallback order first.", "info");
+		return;
+	}
+	const available = ctx.modelRegistry.getAvailable();
+	const ranked = original.map((spec) => {
+		const model = configuredModel(available, spec);
+		let estimate = Infinity;
+		if (model && model.api !== "pi-virtual") {
+			const { input, output } = model.cost;
+			if (isFreeLocalModel(model)) estimate = 0;
+			else if (input > 0 && output > 0) estimate = (10_000 * input + 1_000 * output) / 1_000_000;
+		}
+		return { spec, estimate };
+	});
+	ranked.sort((a, b) => a.estimate - b.estimate);
+	const preview = [
+		"Advertised standard rates for 10,000 uncached input and 1,000 output tokens (USD estimate, not a bill).",
+		`Current: ${original.join(" -> ")}`,
+		"Proposed order (unknown or zero remote rates last):",
+		...ranked.map(({ spec, estimate }) => `${spec}: ${Number.isFinite(estimate) ? `$${estimate}` : "unknown"}`),
+	].join("\n");
+	if (ranked.every(({ spec }, i) => spec === original[i])) {
+		ctx.ui.notify(`${preview}\nOrder unchanged.`, "info");
+		return;
+	}
+	if (!(await ctx.ui.confirm("Apply this fallback order for this session?", preview))) return;
+	// Every order edit replaces the readonly array, including another confirmed preview.
+	if (policy.models !== original) {
+		ctx.ui.notify("Fallback order changed during confirmation. Run /fallback cost again.", "warning");
+		return;
+	}
+	policy.models = ranked.map(({ spec }) => spec);
+	ctx.ui.notify(`Fallback order: ${policy.models.join(" -> ")}`, "info");
+}
 
 export function registerSessionRouting(
 	pi: ExtensionAPI,
@@ -70,6 +120,7 @@ export function registerSessionRouting(
 		handler: async (args, ctx) => {
 			const [command, ...values] = args.trim().split(/\s+/);
 			const value = values[0];
+			if (command === "cost" && !values.length) return previewCostOrder(policy, ctx);
 			if (command === "order" && values.length) {
 				const models = values.flatMap((x) => x.split(",")).filter(Boolean);
 				const available = ctx.modelRegistry.getAvailable();
@@ -114,17 +165,35 @@ export function registerSessionRouting(
 		pi.registerCommand(command, {
 			description: `Passive provider health, limits and fallback order (/${command} [reset])`,
 			handler: async (args, ctx) => {
-				const available = ctx.modelRegistry.getAvailable();
 				if (args.trim().toLowerCase() === "reset") {
-					for (const m of available) health.markHealthy(m.provider);
+					health.reset();
 					usingFallback = false;
 					ctx.ui.notify("Reset health status for all providers.", "info");
 					return;
 				}
-				ctx.ui.notify(
-					`${formatProviderHealthSummary(available, health, ctx.model, policy.models)}\n${status()}`,
-					"info",
-				);
+				const available = ctx.modelRegistry.getAvailable();
+				const now = Date.now();
+				const lines = [formatProviderHealthSummary(available, health, ctx.model, policy.models, now), status()];
+				if (policy.enabled && !isFastFallbackDisabled() && ctx.model && policy.models.length) {
+					const scoped = ctx.scopedModels;
+					const target = resolveFailoverModel({
+						...policy,
+						configuredFallbacks: policy.models,
+						failedModel: ctx.model,
+						availableModels: available,
+						health,
+						now,
+						thinkingLevel: pi.getThinkingLevel(),
+						eligible: (m) =>
+							!scoped.length || scoped.some(({ model }) => model.provider === m.provider && model.id === m.id),
+					});
+					lines.push(
+						target
+							? `Eligible fallback: ${target.provider}/${target.id} (subject to request limits and budget)`
+							: "No eligible fallback. Check cooldowns, /fallback permissions, model scope and capabilities.",
+					);
+				}
+				ctx.ui.notify(lines.join("\n"), "info");
 			},
 		});
 	}

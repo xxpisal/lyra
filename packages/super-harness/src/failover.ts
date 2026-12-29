@@ -125,7 +125,11 @@ export function classifyProviderError(
 /** Per-session health. Quota is provider-wide; transient errors can be model-specific. */
 export class ProviderHealthTracker {
 	private readonly states = new Map<string, ProviderHealthState>();
-	private readonly cooldowns = new Map<string, Map<string, number>>();
+	// The undefined key is shared by all models. A late success cannot release a pool pause.
+	private readonly cooldowns = new Map<
+		string,
+		Map<string | undefined, Extract<ProviderHealthState, { kind: "cooldown" }>>
+	>();
 
 	recordResponse(
 		provider: string,
@@ -149,6 +153,21 @@ export class ProviderHealthTracker {
 		}
 		this.states.set(provider, state);
 		if (modelId) this.cooldowns.get(provider)?.delete(modelId);
+		// A successful request can consume the last unit. Never guess a reset deadline.
+		if (!modelId || (state.remainingRequests !== 0 && state.remainingTokens !== 0)) return;
+		let delay = 0;
+		for (const [key, value] of Object.entries(headers)) {
+			const reset = /^(?:x-ratelimit-reset-(requests|tokens)|anthropic-ratelimit-(requests|tokens)-reset)$/i.exec(
+				key,
+			);
+			if (!reset) continue;
+			const dimension = (reset[1] ?? reset[2]).toLowerCase();
+			if ((dimension === "requests" ? state.remainingRequests : state.remainingTokens) !== 0) continue;
+			const seconds = /^(\d+(?:\.\d+)?)s$/.exec(value);
+			const ms = seconds ? Number(seconds[1]) * 1000 : /^\d{4}-\d\d-\d\dT/.test(value) ? Date.parse(value) - now : 0;
+			if (ms > 0 && ms <= MAX_COOLDOWN_MS) delay = Math.max(delay, ms);
+		}
+		if (delay) this.recordError(provider, "", now, 429, { "retry-after-ms": String(delay) }, modelId);
 	}
 
 	recordError(
@@ -162,18 +181,24 @@ export class ProviderHealthTracker {
 		const failure = classifyProviderError(message, status, headers, now);
 		if (failure.kind === "exhausted") {
 			this.states.set(provider, { kind: "exhausted", sinceMs: now, reason: failure.reason, updatedAt: now });
-		} else if (failure.kind === "cooldown" && this.states.get(provider)?.kind !== "exhausted") {
-			// All models using the same pool share its last eligible account.
+		} else if (failure.kind === "cooldown") {
 			if (message.includes(POOL_PAUSED)) modelId = undefined;
 			const untilMs = now + failure.retryAfterMs;
-			this.states.set(provider, { kind: "cooldown", untilMs, reason: failure.reason, updatedAt: now, modelId });
-			if (modelId) {
-				const models = this.cooldowns.get(provider) ?? new Map<string, number>();
-				models.set(modelId, untilMs);
+			let models = this.cooldowns.get(provider);
+			if (!models) {
+				models = new Map();
 				this.cooldowns.set(provider, models);
+			}
+			if ((models.get(modelId)?.untilMs ?? -Infinity) < untilMs) {
+				models.set(modelId, { kind: "cooldown", untilMs, reason: failure.reason, updatedAt: now, modelId });
 			}
 		}
 		return failure;
+	}
+
+	reset(): void {
+		this.states.clear();
+		this.cooldowns.clear();
 	}
 
 	markHealthy(provider: string, now = Date.now()): void {
@@ -181,17 +206,25 @@ export class ProviderHealthTracker {
 		this.states.set(provider, { kind: "healthy", updatedAt: now });
 	}
 
-	getState(provider: string, now = Date.now()): ProviderHealthState {
+	getState(provider: string, now = Date.now(), modelId?: string): ProviderHealthState {
 		const state = this.states.get(provider);
-		if (!state || (state.kind === "cooldown" && now >= state.untilMs)) return { kind: "healthy", updatedAt: now };
-		return state;
+		if (state?.kind === "exhausted") return state;
+		const models = this.cooldowns.get(provider);
+		const pool = models?.get(undefined);
+		if (pool && pool.untilMs > now) return pool;
+		if (models) {
+			if (modelId === undefined) {
+				for (const cooldown of models.values()) if (cooldown.untilMs > now) return cooldown;
+			} else {
+				const cooldown = models.get(modelId);
+				if (cooldown && cooldown.untilMs > now) return cooldown;
+			}
+		}
+		return state ?? { kind: "healthy", updatedAt: now };
 	}
 
 	isAvailable(provider: string, now = Date.now(), modelId?: string): boolean {
-		const state = this.getState(provider, now);
-		if (!modelId || state.kind === "exhausted" || (state.kind === "cooldown" && !state.modelId))
-			return state.kind === "healthy";
-		return (this.cooldowns.get(provider)?.get(modelId) ?? 0) <= now;
+		return this.getState(provider, now, modelId).kind === "healthy";
 	}
 }
 
@@ -315,15 +348,26 @@ export function formatProviderHealthSummary(
 				if (state.remainingTokens !== undefined) status += ` tok:${state.remainingTokens}`;
 				break;
 			case "cooldown":
-				status = `cooldown ${Math.ceil((state.untilMs - now) / 1000)}s (${state.reason})`;
+				if (state.modelId === undefined) {
+					status = `cooldown ${Math.ceil((state.untilMs - now) / 1000)}s (${state.reason}, all models)`;
+				} else {
+					const cooling = models.flatMap(({ id }) => {
+						const model = health.getState(provider, now, id);
+						return model.kind === "cooldown"
+							? [`${id} ${Math.ceil((model.untilMs - now) / 1000)}s (${model.reason})`]
+							: [];
+					});
+					status = cooling.length
+						? `cooldown (${cooling.length}/${models.length}) cooling: ${cooling.join(", ")}`
+						: "ok";
+				}
 				break;
 			case "exhausted":
 				status = `exhausted (${state.reason})`;
 				break;
 		}
-		const cooling = models.filter((m) => !health.isAvailable(provider, now, m.id) && state.kind !== "exhausted");
 		lines.push(
-			`- ${provider}${activeModel?.provider === provider ? " (active)" : ""}: ${status} [${models.length} models]${cooling.length ? ` cooling: ${cooling.map((m) => m.id).join(", ")}` : ""}`,
+			`- ${provider}${activeModel?.provider === provider ? " (active)" : ""}: ${status} [${models.length} models]`,
 		);
 	}
 	lines.push(`Fallback order: ${configuredFallbacks.join(" -> ") || "none"}`);

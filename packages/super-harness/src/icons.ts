@@ -1,4 +1,6 @@
 // Nerd Font glyphs for Lyra's interactive menus and execution log.
+import { getAppearance } from "./appearance.ts";
+
 const icons = new Map<string, string>();
 for (const [glyph, names] of [
 	["\u{f018d}", ["session", "bash", "terminal"]],
@@ -23,7 +25,7 @@ for (const [glyph, names] of [
 
 // Font coverage isn't queryable. Only trust direct terminals with bundled symbol fallbacks.
 export function resolveIconMode(env: NodeJS.ProcessEnv, isTTY: boolean): "nerd" | "unicode" | "off" {
-	const mode = env.LYRA_ICONS ?? "auto";
+	const mode = env.LYRA_ICONS ?? getAppearance().icons;
 	if (mode === "off") return "off";
 	if (env.TERM === "dumb") return "unicode";
 	if (mode === "nerd") return "nerd";

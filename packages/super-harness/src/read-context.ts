@@ -5,7 +5,7 @@ const SAME_READ = "[Same displayed text as the previous successful read of this 
 
 /** Shorten repeated reads only in the outgoing prompt, using full results still visible in this invocation. */
 export function reuseReadContext(messages: AgentMessage[]): AgentMessage[] {
-	const previous = new Map<string, string>();
+	const previous = new Map<string, { text: string; count: number }>();
 	let output: AgentMessage[] | undefined;
 	for (let start = 0; start < messages.length; ) {
 		let end = start + 1;
@@ -17,11 +17,18 @@ export function reuseReadContext(messages: AgentMessage[]): AgentMessage[] {
 			continue;
 		}
 		for (const [key, { index, result, block }] of batch) {
-			if (block.text.length >= 1024 && previous.get(key) === block.text) {
+			const { text } = block;
+			if (text.length < 512) {
+				previous.delete(key);
+				continue;
+			}
+			const last = previous.get(key);
+			const count = last?.text === text ? last.count + 1 : 1;
+			previous.set(key, { text, count });
+			if (count >= (text.length >= 1024 ? 2 : 3)) {
 				output ??= messages.slice();
 				output[index] = { ...result, content: [{ ...block, text: SAME_READ }] };
 			}
-			previous.set(key, block.text);
 		}
 	}
 	return output ?? messages;

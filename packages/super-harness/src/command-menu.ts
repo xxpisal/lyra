@@ -37,6 +37,8 @@ const commandGroups = {
 	},
 	"Agents & Workflows": {
 		harnesses: "List available harnesses",
+		dashboard: "Monitor live workers and costs",
+		tasks: "Manage background research",
 		harness: "Pin a harness or restore auto-routing",
 		agy: "Manage the Antigravity specialist",
 		parallel: "Set specialist concurrency",
@@ -47,6 +49,7 @@ const commandGroups = {
 		promote: "Save a temporary harness to disk",
 	},
 	Workspace: {
+		changes: "Review verified file edits",
 		workspaces: "Manage parallel Git workspaces",
 		features: "Show the project feature map",
 		decisions: "View project decisions",
@@ -70,6 +73,7 @@ const commandGroups = {
 	},
 	"Settings & Utilities": {
 		settings: "Open settings",
+		appearance: "Set theme, icons, motion and layout",
 		hotkeys: "Show keyboard shortcuts",
 		reload: "Reload extensions and configuration",
 		copy: "Copy the last agent reply",

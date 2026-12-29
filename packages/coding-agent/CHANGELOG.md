@@ -2,7 +2,17 @@
 
 ## [Unreleased]
 
+### New Features
+
+- **Unified Tool Execution** — Transparent left-rail layouts, status colors, compact previews and expandable results across built-in tools, MCP and specialists.
+- **Live Agent Dashboard** — Monitor agent activity, token consumption, execution time and cost from the terminal or an authenticated local web dashboard.
+- **Intelligent Recovery** — Improved [provider fallback](../super-harness/README.md#model-fallback-and-health), budget forecasting and [confirmed task continuation](../super-harness/README.md#interrupted-tools).
+- **Interactive Code Review** — Review individual files, selectively restore verified edits and retain backups.
+- **Background Research and Project Memory** — Run cancellable research and save [confirmed project knowledge](../super-harness/README.md#project-memory-and-session-controls).
+
 ### Added
+
+- Extension tool renderers can select `renderShell: "rail"` for a transparent view with a status-colored left border. `ToolRenderContext.rail` identifies this layout, and `setRailStatus()` lets renderers report nested warnings, errors or cancellations.
 
 - Lyra’s `/` menu groups commands by category. Use Left and Right to switch groups or type to search across all commands.
 
@@ -12,6 +22,8 @@
 
 ### Changed
 
+- In rail mode, Bash, read, write, edit, grep and MCP calls show compact previews with the configured expand shortcut. MCP results keep the full-output path visible when expanded.
+- The prompt label, shortcut strip, streaming status labels and time units use uppercase. Commands, paths and tool output retain their original case.
 - The streaming status sits directly above the prompt, with the action on the left and timing on the right. The normal prompt border is bright white.
 - MCP startup alerts list servers that require sign-in and group connection and configuration problems.
 
@@ -20,6 +32,7 @@
 
 ### Fixed
 
+- Resumed MCP calls retain their server and tool labels before the server connects, even when an extension selects a render shell without providing a renderer.
 - Account managers can use `AuthStorage.deleteIf()` to remove a saved login only if it still matches, protecting credentials replaced by a concurrent sign-in.
 
 ## [1.12.0] - 2026-12-25

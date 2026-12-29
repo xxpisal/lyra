@@ -427,6 +427,17 @@ export function checkTokenBudget(usage: SubHarnessUsage, budget: TokenBudgetSpec
 	return undefined;
 }
 
+/** Equality permits a finished answer, but not another provider request. */
+export function checkRequestBudget(remaining: TokenBudgetSpec): string | undefined {
+	if (remaining.maxTotalTokens !== undefined && remaining.maxTotalTokens <= 0) {
+		return `Token budget exhausted (${remaining.maxTotalTokens} tokens remaining). Stop and hand off verified findings.`;
+	}
+	if (remaining.maxCostUsd !== undefined && remaining.maxCostUsd <= 0) {
+		return `Cost budget exhausted ($${remaining.maxCostUsd} remaining). Stop and hand off verified findings.`;
+	}
+	return undefined;
+}
+
 export interface SubHarnessGuardrailsOptions {
 	harnessId: string;
 	/** Workspace root used to enforce canonical path boundary checks on write/edit. */

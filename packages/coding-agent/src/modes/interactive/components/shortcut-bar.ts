@@ -8,9 +8,9 @@ export class ShortcutBar implements Component {
 
 	render(width: number): string[] {
 		const hints = [
-			`${keyText("app.thinking.cycle")}:mode`,
-			`${keyText("app.interrupt")}:cancel`,
-			`${keyText("app.tools.expand")}:shortcuts`,
+			`${keyText("app.thinking.cycle").toUpperCase()}:MODE`,
+			`${keyText("app.interrupt").toUpperCase()}:CANCEL`,
+			`${keyText("app.tools.expand").toUpperCase()}:SHORTCUTS`,
 		].join("   ");
 		return [truncateToWidth(theme.fg("dim", `  ${hints}`), width)];
 	}

@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-29
+
+### Added
+
+- `/appearance` lets you choose a Pi theme and save Lyra preferences for icons, motion, specialist activity density, welcome logo, timestamps and transparent tool backgrounds across projects. Pi saves the theme separately. Reload Lyra after changing transparency.
+- `/dashboard show` tracks Lyra and its specialists in the terminal, with current activity, elapsed time, tool calls, tokens and cost. `/dashboard hide` hides the panel. `/dashboard web` asks before starting a token-authenticated, read-only dashboard on the local machine. `/dashboard stop` or session shutdown stops the server.
+- `/changes` shows per-file diffs for verified `edit` and `write` calls after a turn. Keep individual files or accept all without staging. Confirm a restore to recover an existing file's pre-edit contents, keep a local backup beside it and clear older `/undo` checkpoints. New files can only be kept. Lyra refuses stale or unsafe restores.
+- `/tasks start <goal>` asks for approval before starting one read-only research task in the background. Use `/tasks list`, `/tasks show <id>` or `/tasks cancel <id>` to manage it. Results stay out of chat and the task stops when the session ends.
+- `/memory lesson <fact>` asks before saving a non-sensitive project fact for recall on relevant turns. `/memory review` lets you reconfirm a fact to refresh its priority or confirm its removal.
+- `/recovery continue` asks before sending a follow-up to verify the current state and resume the last user task on this branch. Finish pending work and acknowledge interrupted calls first. Lyra does not replay those calls.
+- `/fallback cost` previews the configured models in ascending estimated cost for 10,000 uncached input tokens and 1,000 output tokens. Free local models come first, unknown or zero remote rates last. Confirm to change only the session order, not paid or cross-provider permissions.
+
+### Changed
+
+- Built-in tools, MCP calls, specialists and swarms now default to transparent views with a colored left rail for running, successful, warning, failed or cancelled calls. Expand compact previews with the configured shortcut. `ls` and `find` show entry counts and adapt to terminal width.
+- Prompt, shortcut, streaming status and tool labels use uppercase without changing the case of paths, commands or results. Specialist activity shows how many workers are running in parallel.
+- `/health` and `/providers` show the next eligible fallback when routing is enabled. Lyra tracks model and provider cooldowns separately and skips depleted models until their reported reset, without probing providers.
+- Native specialists warn when the remaining token or dollar budget falls below their average usage for one turn. Concurrent requests reserve estimates against the shared budget. A fallback replaces the primary estimate, and reported usage counts for both attempts. Estimates are not guaranteed spending limits.
+
+### Fixed
+
+- A specialist can finish exactly at its token or cost cap, but cannot start another provider request with an exhausted budget.
+
 ## [1.1.1] - 2026-12-29
 
 ### Added

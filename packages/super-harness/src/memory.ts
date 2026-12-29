@@ -12,7 +12,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionUIContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { arr, compile, lit, obj, str } from "@earendil-works/pi-schema";
 import { formatProjectFactsForPrompt, type ProjectFact, recordProjectFact } from "./decisions.ts";
 import { redactSecrets } from "./secrets.ts";
@@ -21,6 +21,7 @@ const limit = 32;
 const maxLength = 240;
 const title = "Project memory";
 const evidence = "user confirmation";
+const usage = "add <fact> | lesson <fact> | list | review | forget <id> | clear";
 const store = compile(
 	obj({
 		facts: arr(
@@ -41,7 +42,7 @@ const store = compile(
 /** Register /memory and return a read-only context provider for ordinary turns. */
 export function registerMemory(pi: ExtensionAPI): (cwd: string, prompt: string) => string {
 	pi.registerCommand("memory", {
-		description: "Manage private project facts: add <fact> | list | forget <id> | clear",
+		description: `Manage private project facts: ${usage}`,
 		async handler(args, ctx) {
 			const { ui } = ctx;
 			if (!ctx.hasUI) return ui.notify("Project memory requires an interactive session.", "warning");
@@ -56,9 +57,11 @@ export function registerMemory(pi: ExtensionAPI): (cwd: string, prompt: string) 
 					);
 				}
 				let next: ProjectFact[];
-				let question: string;
-				if (command.startsWith("add ")) {
-					const fact = command.slice(4).trim().replace(/ +/g, " ");
+				if (command.startsWith("add ") || command.startsWith("lesson ")) {
+					const fact = command
+						.slice(command.indexOf(" ") + 1)
+						.trim()
+						.replace(/ +/g, " ");
 					if (!safe(fact))
 						return ui.notify(
 							`Use one non-sensitive fact of at most ${maxLength} characters, not instructions.`,
@@ -67,7 +70,8 @@ export function registerMemory(pi: ExtensionAPI): (cwd: string, prompt: string) 
 					if (facts.some((entry) => entry.fact.toLowerCase() === fact.toLowerCase()))
 						return ui.notify("Fact already saved.", "info");
 					if (facts.length >= limit) return ui.notify("Memory full. Forget a fact first.", "warning");
-					question = `Save this fact for this project and share it with the model on relevant turns?\n${fact}`;
+					const question = `Save this fact for this project and share it with the model on relevant turns?\n${fact}`;
+					if (!(await ui.confirm(title, question))) return;
 					next = [
 						...facts,
 						recordProjectFact({
@@ -78,18 +82,31 @@ export function registerMemory(pi: ExtensionAPI): (cwd: string, prompt: string) 
 							verified: true,
 						}),
 					];
-				} else if (command.startsWith("forget ")) {
-					const entry = facts.find((item) => item.id === command.slice(7).trim());
-					if (!entry) return ui.notify("Unknown fact ID. See /memory list.", "warning");
-					question = `Forget ${entry.id}: ${entry.fact}?`;
+				} else if (command === "review" || command.startsWith("forget ")) {
+					const entry =
+						command === "review"
+							? await selectFact(facts, ui)
+							: facts.find((item) => item.id === command.slice(7).trim());
+					if (!entry) {
+						if (command === "review") return;
+						return ui.notify("Unknown fact ID. See /memory list.", "warning");
+					}
+					const action = command === "review" ? await ui.select(entry.fact, ["Re-confirm", "Forget"]) : "Forget";
+					if (action === "Re-confirm") {
+						if (!(await ui.confirm(title, `Still accurate and OK to share on relevant turns?\n${entry.fact}`)))
+							return;
+					} else if (action === "Forget") {
+						if (!(await ui.confirm(title, `Forget ${entry.id}: ${entry.fact}?`))) return;
+					} else return;
 					next = facts.filter((item) => item !== entry);
+					// Recall breaks ties by insertion order, so a renewed fact belongs at the end.
+					if (action === "Re-confirm") next.push(recordProjectFact(entry));
 				} else if (command === "clear") {
-					question = `Forget all ${facts.length} facts for this project?`;
+					if (!(await ui.confirm(title, `Forget all ${facts.length} facts for this project?`))) return;
 					next = [];
 				} else {
-					return ui.notify("Usage: /memory add <fact> | list | forget <id> | clear", "warning");
+					return ui.notify(`Usage: /memory ${usage}`, "warning");
 				}
-				if (!(await ui.confirm(title, question))) return;
 				mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 				const target = memoryPath(ctx.cwd);
 				if (target !== join(realpathSync(dirname(path)), basename(path)))
@@ -102,6 +119,20 @@ export function registerMemory(pi: ExtensionAPI): (cwd: string, prompt: string) 
 		},
 	});
 	return recall;
+}
+
+async function selectFact(facts: ProjectFact[], ui: ExtensionUIContext): Promise<ProjectFact | undefined> {
+	if (!facts.length) {
+		ui.notify("No project facts to review.", "info");
+		return;
+	}
+	const rows = facts.map(({ id, fact, recordedAt }) => {
+		const time = Date.parse(recordedAt);
+		const date = Number.isFinite(time) ? new Date(time).toISOString().slice(0, 10) : "Unknown date";
+		return `${date} · ${id}: ${fact}`;
+	});
+	const selected = await ui.select("Review project facts · oldest confirmation first", rows);
+	return selected ? facts[rows.indexOf(selected)] : undefined;
 }
 
 // Reject rather than persist redacted fragments. Consent and private storage, not keyword filtering, establish provenance.
@@ -197,11 +228,16 @@ function save(path: string, previous: ProjectFact[], facts: ProjectFact[]): void
 	const fd = openSync(lock, "wx", 0o600);
 	try {
 		try {
-			// Don't clear or overwrite facts added while the confirmation dialog was open.
+			// A concurrent re-confirmation can change only the timestamp.
 			const current = load(path);
 			if (
 				current.length !== previous.length ||
-				current.some((entry, i) => entry.id !== previous[i].id || entry.fact !== previous[i].fact)
+				current.some(
+					(entry, i) =>
+						entry.id !== previous[i].id ||
+						entry.fact !== previous[i].fact ||
+						entry.recordedAt !== previous[i].recordedAt,
+				)
 			)
 				throw new Error("Memory changed");
 			writeFileSync(fd, `${JSON.stringify({ facts })}\n`);

@@ -37,26 +37,24 @@ it("restores the remaining parallel tool's TUI working message before returning 
 	const { cwd, extension } = await loadExtension();
 	const setWorkingMessage = vi.fn();
 	const ctx = { cwd, mode: "tui", hasUI: true, ui: { setWorkingMessage } };
-	const start = extension.handlers.get("tool_execution_start")![0];
-	const end = extension.handlers.get("tool_execution_end")![0];
-	const shutdown = extension.handlers.get("session_shutdown")![0];
-	onTestFinished(async () => {
-		await shutdown({ type: "session_shutdown", reason: "quit" }, ctx);
-	});
+	async function emit(type: string, fields = {}) {
+		for (const handler of extension.handlers.get(type) ?? []) await handler({ type, ...fields }, ctx);
+	}
+	onTestFinished(() => emit("session_shutdown", { reason: "quit" }));
 
 	const read = { toolCallId: "read-1", toolName: "read" };
 	const grep = { toolCallId: "grep-1", toolName: "grep" };
-	await start({ type: "tool_execution_start", ...read, args: { path: "src/index.ts" } }, ctx);
+	await emit("tool_execution_start", { ...read, args: { path: "src/index.ts" } });
 	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › READ");
-	await start({ type: "tool_execution_start", ...grep, args: { pattern: "export" } }, ctx);
+	await emit("tool_execution_start", { ...grep, args: { pattern: "export" } });
 	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › GREP");
-	await end({ type: "tool_execution_end", ...grep, result: { content: [] }, isError: false }, ctx);
+	await emit("tool_execution_end", { ...grep, result: { content: [] }, isError: false });
 	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › READ");
-	await end({ type: "tool_execution_end", ...read, result: { content: [] }, isError: false }, ctx);
+	await emit("tool_execution_end", { ...read, result: { content: [] }, isError: false });
 	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › THINKING");
-	await start({ type: "tool_execution_start", toolCallId: "missing", toolName: "invoke_harness", args: null }, ctx);
+	await emit("tool_execution_start", { toolCallId: "missing", toolName: "invoke_harness", args: null });
 	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › WORKING");
-	await start({ type: "tool_execution_start", toolCallId: "bad", toolName: "read\x1b[2J\n", args: {} }, ctx);
+	await emit("tool_execution_start", { toolCallId: "bad", toolName: "read\x1b[2J\n", args: {} });
 	expect(setWorkingMessage).toHaveBeenLastCalledWith("LYRA › READ");
 });
 

@@ -178,3 +178,16 @@ export function renderToolPath(
 	if (!value) return theme.fg("toolOutput", "...");
 	return linkPath(theme.fg("accent", shortenPath(value)), value, cwd);
 }
+
+export function railHint(hidden: number, theme: Theme, context: ToolRenderContext, position = "MORE"): string {
+	const key = context.keyText("app.tools.expand").toUpperCase();
+	return theme.fg(
+		"muted",
+		`... ${hidden} ${position} ${hidden === 1 ? "LINE" : "LINES"}${key ? ` · ${key} TO EXPAND` : ""}`,
+	);
+}
+export function railPreview(body: string, theme: Theme, context: ToolRenderContext): string {
+	if (!context.rail || context.expanded) return body;
+	const lines = body.split("\n");
+	return lines.length <= 5 ? body : [...lines.slice(0, 5), railHint(lines.length - 5, theme, context)].join("\n");
+}

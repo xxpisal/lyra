@@ -3,7 +3,7 @@ import { stripVTControlCharacters as plain } from "node:util";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { InvocationDisplay, invocationSummary, invocationTitle } from "../src/invocation-display.ts";
+import { InvocationDisplay, invocationRail, invocationSummary, invocationTitle } from "../src/invocation-display.ts";
 import type { InvokeHarnessOutcome } from "../src/types.ts";
 
 const theme = { getColorMode: () => "truecolor", fg: (_color: string, text: string) => text } as Theme;
@@ -38,11 +38,11 @@ describe("InvocationDisplay", () => {
 
 	it("labels invocation modes and honors terminal color depth", () => {
 		const title = invocationTitle(theme, "parallel", 2);
-		expect(plain(title)).toBe("INVOKE-HARNESS · PARALLEL · 2 AGENTS");
+		expect(plain(title)).toBe("HARNESS · PARALLEL · 2 AGENTS");
 		expect(title).toContain("38;2;255;255;255");
 		const indexed = { getColorMode: () => "256color" } as Theme;
 		expect(invocationTitle(indexed, "single", 1, "reviewer")).toContain("38;5;");
-		expect(plain(invocationTitle(theme, "chain", 1))).toBe("INVOKE-HARNESS · CHAIN · 1 STEP");
+		expect(plain(invocationTitle(theme, "chain", 1))).toBe("HARNESS · CHAIN · 1 STEP");
 	});
 
 	it("animates waiting and running rows without shifting columns or animating finished tools", () => {
@@ -97,6 +97,7 @@ describe("InvocationDisplay", () => {
 		display.workerStarted("verify");
 		const live = display.live(theme, false);
 		expect(plain(live.render(80).join(""))).toContain("VERIFY » VERIFY");
+		expect(plain(live.render(80).join(""))).toContain("2 RUNNING IN PARALLEL");
 		display.workerDone("verify");
 		const frame = plain(live.render(80).join(""));
 		expect(frame).not.toContain("VERIFY");
@@ -162,5 +163,68 @@ describe("InvocationDisplay", () => {
 			expect(plain(text)).toContain("AGENT [REDACTED");
 			expect(text).not.toMatch(/aaaa|\x1b\[2J|\n|\u202e/i);
 		}
+	});
+});
+
+it("shows swarm worker outcomes and persisted totals only in compact rail mode", () => {
+	const original = vi.fn();
+	const renderer = invocationRail("run_swarm", { renderCall: vi.fn(), renderResult: original });
+	const render = renderer.renderResult!;
+	const context = { rail: true, durationMs: 1500 } as Parameters<typeof render>[3];
+	const swarm = { surfaceResults: outcome.results, patternResults: [], usage, bucket: "degraded" };
+	const result = { content: [], details: { kind: "completed", outcome: swarm } };
+	const options = { expanded: false, isPartial: false };
+	const raw = render(result, options, theme, context).render(100).join("\n");
+	const text = plain(raw);
+	expect(text).toMatch(/FAILED[\s\S]*STOPPED[\s\S]*7 TOKENS · \$0.0000 · 1.5S[\s\S]*TRIAGE · DEGRADED/);
+	expect(swarm.bucket).toBe("degraded");
+	expect(raw).not.toContain("\x1b[48");
+	render(result, { ...options, expanded: true }, theme, context);
+	expect(original).toHaveBeenCalledOnce();
+});
+
+describe.each([false, true])("rail status with expanded=%s", (expanded) => {
+	const [done, failed, aborted] = outcome.results;
+	const swarm = { surfaceResults: [done], patternResults: [], usage, bucket: "degraded" };
+	it.each([
+		["invoke_harness", outcome, "error"],
+		["invoke_harness", { ...outcome, results: [aborted] }, "cancelled"],
+		["run_swarm", swarm, "warning"],
+		["run_swarm", { ...swarm, patternResults: [aborted] }, "cancelled"],
+		["run_swarm", { ...swarm, judgeResult: failed }, "error"],
+	] as const)("signals %s nested outcome %o as %s", (name, value, status) => {
+		const render = invocationRail(name, { renderCall: vi.fn(), renderResult: vi.fn() }).renderResult!;
+		const setRailStatus = vi.fn();
+		const context = { rail: true, setRailStatus } as unknown as Parameters<typeof render>[3];
+		render(
+			{ content: [], details: { kind: "completed", outcome: value } },
+			{ expanded, isPartial: false },
+			theme,
+			context,
+		);
+		expect(setRailStatus).toHaveBeenCalledExactlyOnceWith(status);
+	});
+
+	it("delegates malformed replay, partial and non-rail results without signalling", () => {
+		const original = vi.fn();
+		const render = invocationRail("invoke_harness", { renderCall: vi.fn(), renderResult: original }).renderResult!;
+		const setRailStatus = vi.fn();
+		const context = { rail: true, setRailStatus } as unknown as Parameters<typeof render>[3];
+		const error = { content: [], details: { kind: "error", error: "invalid" } };
+		const options = { expanded, isPartial: false };
+		render(error, { ...options, isPartial: true }, theme, context);
+		render(error, options, theme, { ...context, rail: false });
+		for (const results of [[done], [failed, null], undefined]) {
+			render(
+				{ content: [], details: { kind: "completed", outcome: { ...outcome, results } } },
+				options,
+				theme,
+				context,
+			);
+		}
+		expect(original).toHaveBeenCalledTimes(5);
+		expect(setRailStatus).not.toHaveBeenCalled();
+		render(error, options, theme, context);
+		expect(setRailStatus).toHaveBeenCalledExactlyOnceWith("error");
 	});
 });

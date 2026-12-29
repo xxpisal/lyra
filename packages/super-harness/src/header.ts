@@ -1,10 +1,11 @@
 import { homedir } from "node:os";
 import { keyText, type Theme } from "@earendil-works/pi-coding-agent";
 import { parseColor, styleText, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { getAppearance } from "./appearance.ts";
 import { formatFactoryMonthReadout } from "./ledger.ts";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.1.1";
+export const LYRA_VERSION = "1.1.2";
 
 export interface LyraHeaderState {
 	harnessCount: number;
@@ -70,9 +71,10 @@ export function renderLyraIdleLogoLines(
 	subtitle: string,
 	updateNotice?: string,
 ): string[] {
-	const art = [LYRA_WORDMARK, COMPACT_WORDMARK, ["LYRA"]].find(
-		(lines) => width <= 0 || lines.every((line) => visibleWidth(line) <= width),
-	) ?? ["LYRA"];
+	const { welcome } = getAppearance();
+	if (welcome === "off") return [];
+	const variants = welcome === "minimal" ? [["LYRA"]] : [LYRA_WORDMARK, COMPACT_WORDMARK, ["LYRA"]];
+	const art = variants.find((lines) => width <= 0 || lines.every((line) => visibleWidth(line) <= width)) ?? ["LYRA"];
 	const padding = " ".repeat(Math.max(0, Math.floor((width - Math.max(...art.map(visibleWidth))) / 2)));
 	const themed = theme.name?.startsWith("lyra-");
 	const rows = art.map(
@@ -140,9 +142,9 @@ export function renderLyraHeaderLines(theme: Theme, width: number, state: LyraHe
 /** One-line shortcut strip under the prompt. */
 export function renderLyraFooterLines(theme: Theme, width: number, _state: LyraFooterState): string[] {
 	const hints = [
-		`${keyText("app.thinking.cycle")}:mode`,
-		`${keyText("app.interrupt")}:cancel`,
-		`${keyText("app.tools.expand")}:shortcuts`,
+		`${keyText("app.thinking.cycle").toUpperCase()}:MODE`,
+		`${keyText("app.interrupt").toUpperCase()}:CANCEL`,
+		`${keyText("app.tools.expand").toUpperCase()}:SHORTCUTS`,
 	].join("   ");
 	const line = theme.fg("dim", `  ${hints}`);
 	return [width > 0 ? truncateToWidth(line, width) : line];

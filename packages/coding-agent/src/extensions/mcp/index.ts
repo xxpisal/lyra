@@ -417,7 +417,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		// A resumed session renders calls to MCP tools before their server connected, if it ever does.
 		pi.registerToolRenderer((toolName, next) => {
 			const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
-			return next() ?? (match ? createMcpToolRenderers(`${match[1]}/${match[2]}`) : undefined);
+			const renderers = next();
+			// Middleware can select a shell without supplying either renderer.
+			if (!match || renderers?.renderCall || renderers?.renderResult) return renderers;
+			return { ...renderers, ...createMcpToolRenderers(`${match[1]}/${match[2]}`) };
 		});
 
 		const registerTools = (connection: McpServerConnection) => {

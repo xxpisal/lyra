@@ -15,7 +15,7 @@
 *Precision over noise. Verified code over blind generation.*
 *One constellation router commanding nine specialized minds — built on [Pi](https://pi.dev).*
 
-[![Version](https://img.shields.io/badge/lyra-v1.0.7-ff4d94?style=flat-square&labelColor=11131b)](https://github.com/xxpisal/lyra/releases)
+[![Version](https://img.shields.io/badge/lyra-v1.1.2-ff4d94?style=flat-square&labelColor=11131b)](https://github.com/xxpisal/lyra/releases)
 [![Built on Pi](https://img.shields.io/badge/engine-Pi%20Runtime-a63a72?style=flat-square&labelColor=11131b)](https://pi.dev)
 [![Harnesses](https://img.shields.io/badge/constellation-9%20harnesses-6ee7b7?style=flat-square&labelColor=11131b)](#02--the-constellation-built-in-sub-harnesses)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19.0-7aa2f7?style=flat-square&labelColor=11131b)](https://nodejs.org)
@@ -97,7 +97,7 @@ Verify your summoning:
 
 ```bash
 lyra --version
-# lyra 1.0.7
+# lyra 1.1.2
 ```
 
 ### First Run & Sign-In
@@ -124,7 +124,7 @@ You can also run Lyra directly as a Pi extension:
                              │
                              ▼
 ┌─────────────────────────────────────────────────────────────┐
-│             LYRA — Super Harness Router (v1.0.7)            │
+│             LYRA — Super Harness Router (v1.1.2)            │
 │  1. In context?          -> Answer directly (0 tools)       │
 │  2. Quick 1-2 file edit? -> Direct gated read/edit/write    │
 │  3. Broad / bash work?   -> Dispatch to specialist harness  │

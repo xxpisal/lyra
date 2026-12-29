@@ -33,6 +33,11 @@ export class CustomEditor extends Editor {
 		this.embedWorkingStatus = options?.embedWorkingStatus ?? false;
 	}
 
+	/** The app supplies the plain model and mode; the boxed editor styles them later. */
+	override setBottomLabel(label: string): void {
+		super.setBottomLabel(label.toUpperCase());
+	}
+
 	setWorkingStatusIndicator(indicator: StatusIndicator | undefined): void {
 		this.workingStatusIndicator = indicator;
 	}

@@ -117,7 +117,7 @@ describe("ProviderHealthTracker & failover", () => {
 			modelId: "gpt-5.4",
 			usingFallback: true,
 		}).replace(/\x1b\[[0-9;]*m/g, "");
-		expect(line).toContain("cancel");
+		expect(line).toContain(":CANCEL");
 		expect(line).not.toContain("gpt-5.4");
 	});
 });

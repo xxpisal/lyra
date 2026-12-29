@@ -1,11 +1,13 @@
 // Live invoke_harness log and completed invocation summary.
 import { stripVTControlCharacters } from "node:util";
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { foregroundAnsi, rgbColor, Text, visibleWidth } from "@earendil-works/pi-tui";
 import { ToolActivity } from "./activity.ts";
+import { getAppearance } from "./appearance.ts";
 import { iconPrefix } from "./icons.ts";
 import { motionFrame, reducedMotion } from "./motion.ts";
 import { redactSecrets } from "./secrets.ts";
+import type { SwarmRunOutcome } from "./swarm.ts";
 import type { InvokeHarnessOutcome, SubHarnessRunResult } from "./types.ts";
 
 const COLLAPSED_ROWS = 3;
@@ -95,10 +97,10 @@ export function invocationTitle(
 	count: number,
 	harnessId?: string,
 ): string {
-	const heading = `${iconPrefix("agents")}INVOKE-HARNESS · ${mode.toUpperCase()} · `;
+	const heading = `${iconPrefix("agents")}HARNESS · `;
 	if (mode === "single" && harnessId) return paint(theme, "heading", heading + label(harnessId));
 	const unit = mode === "chain" ? "STEP" : "AGENT";
-	return paint(theme, "heading", `${heading}${count} ${unit}${count === 1 ? "" : "S"}`);
+	return paint(theme, "heading", `${heading}${mode.toUpperCase()} · ${count} ${unit}${count === 1 ? "" : "S"}`);
 }
 
 export class InvocationDisplay extends ToolActivity {
@@ -126,7 +128,10 @@ export class InvocationDisplay extends ToolActivity {
 		const stopped = finished || this.finishedAt !== undefined;
 		const now = Date.now();
 		const reduced = reducedMotion();
-		const visible = expanded ? this.rows : this.rows.slice(-COLLAPSED_ROWS);
+		const appearance = getAppearance();
+		const visible = expanded
+			? this.rows
+			: this.rows.slice(appearance.density === "comfortable" ? -6 : -COLLAPSED_ROWS);
 		const rows: DisplayRow[] = [];
 		const running = paint(theme, "running", "RUNNING");
 		const agent = (id: string) => `${paint(theme, "agent", label(id))} ${paint(theme, "muted", "»")} `;
@@ -135,7 +140,14 @@ export class InvocationDisplay extends ToolActivity {
 			const file = path ? ` ${paint(theme, "muted", path)}` : "";
 			const interrupted = !end && stopped;
 			rows.push({
-				name: agent(harnessId) + paint(theme, "muted", iconPrefix(name)) + frame.label + file,
+				name:
+					(appearance.timestamps
+						? paint(theme, "muted", `${new Date(started).toTimeString().slice(0, 8)} `)
+						: "") +
+					agent(harnessId) +
+					paint(theme, "muted", iconPrefix(name)) +
+					frame.label +
+					file,
 				glyph: end || stopped ? "    " : frame.glyph,
 				status: end
 					? resultStatus(theme, end.isError ? "failed" : "completed")
@@ -153,7 +165,9 @@ export class InvocationDisplay extends ToolActivity {
 				rows.push({ name: agent(id) + frame.label, glyph: frame.glyph, status: running });
 			}
 		}
-		return aligned(rows);
+		const body = aligned(rows);
+		if (expanded || stopped || this.workers.size < 2) return body;
+		return `${paint(theme, "running", `${this.workers.size} RUNNING IN PARALLEL`)}\n${body}`;
 	}
 
 	// The existing TUI redraw clock drives both motion and elapsed time.
@@ -184,4 +198,72 @@ export function invocationSummary(
 	const elapsed = activity?.elapsed;
 	const totals = [usage.toUpperCase(), elapsed === undefined ? "" : duration(elapsed)].filter(Boolean).join(" · ");
 	return [rows, totals && `  ${paint(theme, "muted", totals)}`].filter(Boolean).join("\n");
+}
+
+function isRailRow(row: unknown): boolean {
+	return (
+		!!row &&
+		typeof row === "object" &&
+		"harnessId" in row &&
+		typeof row.harnessId === "string" &&
+		"kind" in row &&
+		(row.kind === "completed" || row.kind === "failed" || row.kind === "aborted")
+	);
+}
+
+/** Keep the registered live and expanded views; use persisted timing for compact rail results. */
+export function invocationRail(name: "invoke_harness" | "run_swarm", next: ToolRenderers): ToolRenderers {
+	const { renderCall, renderResult } = next;
+	if (!renderCall || !renderResult) return next;
+	return {
+		...next,
+		renderCall(args, theme, context) {
+			if (name !== "run_swarm" || !context.rail || context.expanded) return renderCall(args, theme, context);
+			const input = args && typeof args === "object" ? args : {};
+			const surfaces = "surfaceTasks" in input && Array.isArray(input.surfaceTasks) ? input.surfaceTasks.length : 0;
+			const patterns = "patternTasks" in input && Array.isArray(input.patternTasks) ? input.patternTasks.length : 0;
+			return new Text(theme.bold(`SWARM · ${surfaces} SURFACE + ${patterns} PATTERN → TRIAGE`), 0, 0);
+		},
+		renderResult(result, options, theme, context) {
+			const original = () => renderResult(result, options, theme, context);
+			if (!context.rail || options.isPartial) return original();
+			if (result.details?.kind === "error") context.setRailStatus?.("error");
+			if (result.details?.kind !== "completed") return original();
+
+			// Replay details are untyped. Check the fields used by the rail before reporting a status.
+			const outcome: InvokeHarnessOutcome | SwarmRunOutcome = result.details.outcome;
+			if (!Number.isFinite(outcome?.usage?.totalTokens) || !Number.isFinite(outcome?.usage?.cost)) return original();
+			let summary: InvokeHarnessOutcome;
+			let bucket: SwarmRunOutcome["bucket"] | undefined;
+			if (name === "run_swarm") {
+				const swarm = outcome as SwarmRunOutcome;
+				bucket = swarm.bucket;
+				if (
+					!Array.isArray(swarm.surfaceResults) ||
+					!Array.isArray(swarm.patternResults) ||
+					!["page_now", "queue_review", "clean_run", "degraded"].includes(bucket)
+				)
+					return original();
+				const results = [...swarm.surfaceResults, ...swarm.patternResults];
+				if (swarm.judgeResult !== undefined) results.push(swarm.judgeResult);
+				summary = { mode: "parallel", results, usage: swarm.usage };
+			} else {
+				summary = outcome as InvokeHarnessOutcome;
+			}
+			const {
+				results,
+				usage: { totalTokens, cost },
+			} = summary;
+			if (!Array.isArray(results) || !results.every(isRailRow)) return original();
+			if (results.some((row) => row.kind === "failed")) context.setRailStatus?.("error");
+			else if (results.some((row) => row.kind === "aborted")) context.setRailStatus?.("cancelled");
+			else if (bucket === "degraded") context.setRailStatus?.("warning");
+
+			if (options.expanded || (!bucket && context.durationMs === undefined)) return original();
+			const usage = `${totalTokens.toLocaleString("en-US")} TOKENS · $${cost.toFixed(4)}`;
+			const totals = context.durationMs === undefined ? usage : `${usage} · ${duration(context.durationMs)}`;
+			const rows = invocationSummary(theme, summary, totals);
+			return new Text(bucket ? `${rows}\n  TRIAGE · ${bucket.toUpperCase()}` : rows, 0, 0);
+		},
+	};
 }

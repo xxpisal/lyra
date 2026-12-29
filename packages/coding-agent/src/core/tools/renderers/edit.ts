@@ -9,10 +9,10 @@
 import { Box, Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { renderDiff } from "../../../modes/interactive/components/diff.ts";
 import type { Theme } from "../../../modes/interactive/theme/theme.ts";
-import type { ToolDefinition } from "../../extensions/types.ts";
+import type { ToolDefinition, ToolRenderContext } from "../../extensions/types.ts";
 import type { EditToolDetails } from "../edit.ts";
 import { computeEditsDiff, type Edit, type EditDiffError, type EditDiffResult } from "../edit-diff.ts";
-import { renderToolPath, str } from "../render-utils.ts";
+import { railPreview, renderToolPath, str } from "../render-utils.ts";
 
 type EditPreview = EditDiffResult | EditDiffError;
 export type EditRenderState = {
@@ -35,15 +35,16 @@ type EditCallRenderComponent = Box & {
 	previewPending?: boolean;
 	settledError?: boolean;
 };
-function createEditCallRenderComponent(): EditCallRenderComponent {
-	return Object.assign(new Box(1, 1, (text: string) => text), {
+function createEditCallRenderComponent(context: ToolRenderContext): EditCallRenderComponent {
+	return Object.assign(new Box(1, context.rail ? 0 : 1, (text: string) => text), {
 		preview: undefined as EditPreview | undefined,
 		previewArgsKey: undefined as string | undefined,
 		previewPending: false,
 		settledError: false,
 	});
 }
-function getEditCallRenderComponent(state: EditRenderState, lastComponent: unknown): EditCallRenderComponent {
+function getEditCallRenderComponent(context: ToolRenderContext<EditRenderState>): EditCallRenderComponent {
+	const { state, lastComponent } = context;
 	if (lastComponent instanceof Box) {
 		const component = lastComponent as EditCallRenderComponent;
 		state.callComponent = component;
@@ -52,7 +53,7 @@ function getEditCallRenderComponent(state: EditRenderState, lastComponent: unkno
 	if (state.callComponent) {
 		return state.callComponent;
 	}
-	const component = createEditCallRenderComponent();
+	const component = createEditCallRenderComponent(context);
 	state.callComponent = component;
 	return component;
 }
@@ -80,9 +81,9 @@ function getRenderablePreviewInput(args: RenderableEditArgs | undefined): { path
 
 	return null;
 }
-function formatEditCall(args: RenderableEditArgs | undefined, theme: Theme, cwd: string): string {
-	const pathDisplay = renderToolPath(str(args?.file_path ?? args?.path), theme, cwd);
-	return `${theme.fg("toolTitle", theme.bold("edit"))} ${pathDisplay}`;
+function formatEditCall(args: RenderableEditArgs | undefined, theme: Theme, context: ToolRenderContext): string {
+	const pathDisplay = renderToolPath(str(args?.file_path ?? args?.path), theme, context.cwd);
+	return `${theme.fg("toolTitle", theme.bold(context.rail ? "EDIT" : "edit"))} ${pathDisplay}`;
 }
 function formatEditResult(
 	args: RenderableEditArgs | undefined,
@@ -132,13 +133,13 @@ function buildEditCallComponent(
 	component: EditCallRenderComponent,
 	args: RenderableEditArgs | undefined,
 	theme: Theme,
-	cwd: string,
-	outputPad: number,
+
+	context: ToolRenderContext,
 ): EditCallRenderComponent {
-	component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
-	component.setPaddingX(outputPad);
+	component.setBgFn(context.rail ? undefined : getEditHeaderBg(component.preview, component.settledError, theme));
+	component.setPaddingX(context.rail ? 0 : context.outputPad);
 	component.clear();
-	component.addChild(new Text(formatEditCall(args, theme, cwd), 0, 0));
+	component.addChild(new Text(formatEditCall(args, theme, context), 0, 0));
 
 	if (!component.preview) {
 		return component;
@@ -146,8 +147,8 @@ function buildEditCallComponent(
 
 	const body =
 		"error" in component.preview ? theme.fg("error", component.preview.error) : renderDiff(component.preview.diff);
-	component.addChild(new Spacer(1));
-	component.addChild(new Text(body, 0, 0));
+	if (!context.rail) component.addChild(new Spacer(1));
+	component.addChild(new Text(railPreview(body, theme, context), 0, 0));
 	return component;
 }
 function setEditPreview(
@@ -172,7 +173,7 @@ function setEditPreview(
 
 export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
 	renderCall(args, theme, context) {
-		const component = getEditCallRenderComponent(context.state, context.lastComponent);
+		const component = getEditCallRenderComponent(context);
 		const previewInput = getRenderablePreviewInput(args as RenderableEditArgs | undefined);
 		const argsKey = previewInput ? JSON.stringify({ path: previewInput.path, edits: previewInput.edits }) : undefined;
 
@@ -198,8 +199,8 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 			component,
 			args as RenderableEditArgs | undefined,
 			theme,
-			context.cwd,
-			context.outputPad,
+
+			context,
 		);
 	},
 	renderResult(result, _options, theme, context) {
@@ -227,8 +228,8 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 					callComponent,
 					context.args as RenderableEditArgs | undefined,
 					theme,
-					context.cwd,
-					context.outputPad,
+
+					context,
 				);
 			}
 		}
@@ -245,8 +246,8 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 		if (!output) {
 			return component;
 		}
-		component.addChild(new Spacer(1));
-		component.addChild(new Text(output, context.outputPad, 0));
+		if (!context.rail) component.addChild(new Spacer(1));
+		component.addChild(new Text(railPreview(output, theme, context), context.rail ? 0 : context.outputPad, 0));
 		return component;
 	},
 };

@@ -9,6 +9,7 @@ import {
 	Text,
 	type TUI,
 	type TuiMouseEvent,
+	truncateToWidth,
 } from "@earendil-works/pi-tui";
 import type { ToolDefinition, ToolRenderContext, ToolRenderers } from "../../../core/extensions/types.ts";
 
@@ -35,7 +36,7 @@ export class ToolExecutionComponent extends Container {
 	private selfRenderContainer: Container;
 	private selfRenderHeight = 0;
 	// Self-rendered output for the content lines it was built from, so an unchanged tool returns the same array.
-	private selfLines?: { source: readonly string[]; lines: readonly string[] };
+	private selfLines?: { source: readonly string[]; width: number; lines: readonly string[] };
 	private callRendererComponent?: Component;
 	private resultRendererComponent?: Component;
 	private rendererState: any = {};
@@ -51,6 +52,7 @@ export class ToolExecutionComponent extends Container {
 	private imageWidthCells: number;
 	private outputPad: number;
 	private isPartial = true;
+	private railStatus?: "warning" | "error" | "cancelled";
 	private toolDefinition?: ToolRenderers;
 	private ui: TUI;
 	private cwd: string;
@@ -97,7 +99,7 @@ export class ToolExecutionComponent extends Container {
 		this.selfRenderContainer = new Container();
 
 		if (this.hasRendererDefinition()) {
-			this.addChild(this.getRenderShell() === "self" ? this.selfRenderContainer : this.contentBox);
+			this.addChild(this.getRenderShell() === "default" ? this.contentBox : this.selfRenderContainer);
 		} else {
 			this.addChild(this.contentTextRegion);
 		}
@@ -117,7 +119,7 @@ export class ToolExecutionComponent extends Container {
 		return this.toolDefinition !== undefined;
 	}
 
-	private getRenderShell(): "default" | "self" {
+	private getRenderShell() {
 		return this.toolDefinition?.renderShell ?? "default";
 	}
 
@@ -139,14 +141,25 @@ export class ToolExecutionComponent extends Container {
 			showImages: this.showImages,
 			isError: this.result?.isError ?? false,
 			durationMs: this.isPartial ? undefined : this.result?.durationMs,
-			outputPad: this.outputPad,
+			...(this.getRenderShell() === "rail"
+				? {
+						rail: true,
+						outputPad: 0,
+						setRailStatus: (status) => {
+							if (this.railStatus === status) return;
+							this.railStatus = status;
+							this.selfLines = undefined;
+						},
+					}
+				: { outputPad: this.outputPad }),
 			keyText,
 			keyHint,
 		};
 	}
 
 	private createCallFallback(): Component {
-		return new Text(formatToolCallWithArgs(this.toolName, this.args, theme, this.expanded), 0, 0);
+		const title = this.getRenderShell() === "rail" ? this.toolName.toUpperCase() : this.toolName;
+		return new Text(formatToolCallWithArgs(title, this.args, theme, this.expanded), 0, 0);
 	}
 
 	private createResultFallback(): Component | undefined {
@@ -159,7 +172,10 @@ export class ToolExecutionComponent extends Container {
 		const displayLines = this.expanded ? lines : lines.slice(0, FALLBACK_PREVIEW_LINES);
 		const remaining = lines.length - displayLines.length;
 		let text = displayLines.map((line) => theme.fg("toolOutput", line)).join("\n");
-		if (remaining > 0) {
+		if (remaining > 0 && this.getRenderShell() === "rail") {
+			const key = keyText("app.tools.expand");
+			text += theme.fg("muted", `\n… ${remaining} more lines${key ? ` (${key})` : ""}`);
+		} else if (remaining > 0) {
 			text += `${theme.fg("muted", `\n... (${remaining} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
 		}
 		return new Text(text, 0, 0);
@@ -235,27 +251,77 @@ export class ToolExecutionComponent extends Container {
 		this.updateDisplay();
 	}
 
+	private railColor(): "accent" | "success" | "warning" | "error" | "dim" {
+		if (this.isPartial || !this.result) return "accent";
+		const { content, details, isError } = this.result;
+		if (details?.cancelled === true || details?.canceled === true || details?.aborted === true) return "dim";
+		if (isError) {
+			// Only recognize agent abort errors and the final status appended by bash.
+			const text = content.length === 1 && content[0].type === "text" ? content[0].text : undefined;
+			if (
+				text &&
+				(/^(Operation aborted|Aborted after \d+ retry attempts?|Cancelled|Canceled|Aborted|Command aborted)$/i.test(
+					text,
+				) ||
+					text.endsWith("\n\nCommand aborted"))
+			) {
+				return "dim";
+			}
+			return "error";
+		}
+		if (this.railStatus) return this.railStatus === "cancelled" ? "dim" : this.railStatus;
+		if (
+			details?.warning ||
+			details?.warnings?.length ||
+			details?.truncated ||
+			details?.truncation?.truncated ||
+			details?.linesTruncated ||
+			details?.entryLimitReached ||
+			details?.matchLimitReached ||
+			details?.resultLimitReached
+		) {
+			return "warning";
+		}
+		return "success";
+	}
+
+	private contentBounds(width: number) {
+		if (this.getRenderShell() !== "rail") return { x: 0, width, pad: 0 };
+		const pad = Math.min(this.outputPad, Math.max(0, Math.floor((width - 3) / 2)));
+		const x = Math.min(width - 1, pad + 2);
+		return { x, width: width - x - pad, pad };
+	}
+
 	override render(width: number): readonly string[] {
 		if (this.argsPending) this.updateDisplay();
-		if (this.hideComponent) {
+		if (this.hideComponent || width <= 0) {
+			this.selfRenderHeight = 0;
 			this.selfLines = undefined;
 			return [];
 		}
 
-		if (this.hasRendererDefinition() && this.getRenderShell() === "self") {
-			const contentLines = this.selfRenderContainer.render(width);
+		if (this.getRenderShell() !== "default") {
+			const bounds = this.contentBounds(width);
+			const contentLines = this.selfRenderContainer.render(bounds.width);
 			this.selfRenderHeight = contentLines.length;
 			if (contentLines.length === 0 && this.imageComponents.length === 0) {
 				this.selfLines = undefined;
 				return [];
 			}
-			if (this.imageComponents.length === 0 && this.selfLines?.source === contentLines) return this.selfLines.lines;
+			if (this.selfLines?.source === contentLines && this.selfLines.width === width) return this.selfLines.lines;
 
 			const lines: string[] = [];
 			if (contentLines.length > 0) {
 				lines.push("");
 				// Append in a loop: spreading hundreds of thousands of wrapped lines exceeds V8's argument limit.
-				for (const line of contentLines) lines.push(line);
+				if (this.getRenderShell() === "rail") {
+					const pad = " ".repeat(bounds.pad);
+					const bar = bounds.x ? theme.fg(this.railColor(), "│") : "";
+					const prefix = pad + bar + (bounds.x >= 2 ? " " : "");
+					for (const line of contentLines) lines.push(prefix + truncateToWidth(line, bounds.width, "") + pad);
+				} else {
+					for (const line of contentLines) lines.push(line);
+				}
 			}
 			for (let i = 0; i < this.imageComponents.length; i++) {
 				const spacer = this.imageSpacers[i];
@@ -268,7 +334,7 @@ export class ToolExecutionComponent extends Container {
 				}
 			}
 			// Image lines depend on the image components, not on contentLines, so they are not kept.
-			this.selfLines = this.imageComponents.length === 0 ? { source: contentLines, lines } : undefined;
+			this.selfLines = this.imageComponents.length === 0 ? { source: contentLines, width, lines } : undefined;
 			return lines;
 		}
 
@@ -276,10 +342,15 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
-		if (!this.hasRendererDefinition() || this.getRenderShell() !== "self") return super.handleMouse(event);
+		if (this.getRenderShell() === "default") return super.handleMouse(event);
 		if (event.y <= 0 || event.y > this.selfRenderHeight) return undefined;
+		const bounds = this.contentBounds(event.width);
+		const x = event.x - bounds.x;
+		if (x < 0 || x >= bounds.width) return undefined;
 		return this.selfRenderContainer.handleMouse({
 			...event,
+			x,
+			width: bounds.width,
 			y: event.y - 1,
 			height: this.selfRenderHeight,
 		});
@@ -287,6 +358,8 @@ export class ToolExecutionComponent extends Container {
 
 	private updateDisplay(): void {
 		this.argsPending = false;
+		this.railStatus = undefined;
+		this.selfLines = undefined;
 		const bgFn = this.isPartial
 			? (text: string) => theme.bg("toolPendingBg", text)
 			: this.result?.isError
@@ -296,7 +369,7 @@ export class ToolExecutionComponent extends Container {
 		let hasContent = false;
 		this.hideComponent = false;
 		if (this.hasRendererDefinition()) {
-			const renderContainer = this.getRenderShell() === "self" ? this.selfRenderContainer : this.contentBox;
+			const renderContainer = this.getRenderShell() === "default" ? this.contentBox : this.selfRenderContainer;
 			if (renderContainer instanceof Box) {
 				renderContainer.setBgFn(bgFn);
 				renderContainer.setPaddingX(this.outputPad);

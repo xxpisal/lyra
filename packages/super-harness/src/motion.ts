@@ -2,6 +2,7 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { foregroundAnsi, type RgbColorValue, rgbColor, sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
+import { getAppearance } from "./appearance.ts";
 import { redactSecrets } from "./secrets.ts";
 
 export interface MotionPreset {
@@ -57,7 +58,7 @@ export function motionFrame(
 	const label = safeLabel(name);
 	const { color, frames } = byLabel.get(label) ?? motionPresets.Other;
 	const frame = frames[reduced ? 0 : Math.floor(now / 150) % frames.length];
-	const padded = frame + " ".repeat(4 - visibleWidth(frame));
+	const padded = motionOff() ? "    " : frame + " ".repeat(4 - visibleWidth(frame));
 	if (theme.name?.startsWith("lyra-"))
 		return { label: theme.fg("toolTitle", label), glyph: theme.fg("toolTitle", padded) };
 	const ansi = foregroundAnsi(color, theme.getColorMode());
@@ -72,10 +73,20 @@ export function safeLabel(name: string): string {
 }
 
 export function workingFrames(theme: Theme, name: string): string[] {
+	if (motionOff()) return [];
 	const count = reducedMotion() ? 1 : (byLabel.get(name) ?? motionPresets.Other).frames.length;
 	return Array.from({ length: count }, (_, i) => motionFrame(theme, name, i * 150, false).glyph);
 }
 
+function motionOff(): boolean {
+	return process.env.LYRA_REDUCED_MOTION === undefined && getAppearance().motion === "off";
+}
+
 export function reducedMotion(): boolean {
-	return process.env.LYRA_REDUCED_MOTION === "1" || process.env.TERM === "dumb";
+	return (
+		process.env.TERM === "dumb" ||
+		(process.env.LYRA_REDUCED_MOTION === undefined
+			? getAppearance().motion !== "normal"
+			: process.env.LYRA_REDUCED_MOTION === "1")
+	);
 }

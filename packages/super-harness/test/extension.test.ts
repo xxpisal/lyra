@@ -712,7 +712,7 @@ return total;`,
 	});
 
 	it("renders the one-line status strip and shortcut footer", () => {
-		expect(LYRA_VERSION).toBe("1.1.1");
+		expect(LYRA_VERSION).toBe("1.1.2");
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,
@@ -742,9 +742,10 @@ return total;`,
 			modelId: "gpt-6.2-sol",
 			thinkingLevel: "medium",
 		}).replace(/\x1b\[[0-9;]*m/g, "");
-		expect(footer).toContain("mode");
-		expect(footer).toContain("cancel");
-		expect(footer).toContain("shortcuts");
+		expect(footer).toContain(":MODE");
+		expect(footer).toContain(":CANCEL");
+		expect(footer).toContain(":SHORTCUTS");
+		expect(footer).toBe(footer.toUpperCase());
 		expect(footer).not.toContain("[gpt-6.2-sol]");
 	});
 

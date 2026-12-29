@@ -48,7 +48,7 @@ it("decorates headings and tool results without changing inserted commands", asy
 	expect(list.render(80)[0]).toContain("\u{f048d} Models & Providers");
 	expect(result.items[0].value).toBe("model");
 	const theme = { getColorMode: () => "truecolor" } as Theme;
-	expect(plain(invocationTitle(theme, "parallel", 2))).toContain("\u{f06a9} INVOKE-HARNESS");
+	expect(plain(invocationTitle(theme, "parallel", 2))).toContain("\u{f06a9} HARNESS");
 	const display = new InvocationDisplay();
 	const call = { id: "1", harnessId: "reviewer", tool: "read" };
 	display.record({ ...call, kind: "start", args: {} });

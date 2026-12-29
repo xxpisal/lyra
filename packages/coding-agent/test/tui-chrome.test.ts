@@ -1,4 +1,4 @@
-import { setKeybindings, TuiMainScreen } from "@earendil-works/pi-tui";
+import { getKeybindings, setKeybindings, TuiMainScreen } from "@earendil-works/pi-tui";
 import { describe, expect, test } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AgentSession } from "../src/core/agent-session.ts";
@@ -48,22 +48,25 @@ describe("interactive TUI chrome", () => {
 	test("boxed editor shows the prompt chevron and model/mode border label", () => {
 		initTheme("dark");
 		const keybindings = new KeybindingsManager();
-		setKeybindings(keybindings);
 		const editor = new CustomEditor(new TuiMainScreen(new VirtualTerminal(60, 12)), getEditorTheme(), keybindings);
-		editor.setBottomLabel("Grok 4.7 (medium) · factory");
+		editor.setText("Check /tmp/demo-repo");
+		editor.setBottomLabel("GPT-6.3 Astra · medium");
 		const lines = editor.render(60).map((line) => stripAnsi(line));
 		expect(lines[0]).toMatch(/^┌─+┐$/);
-		expect(lines.some((line) => line.includes("›"))).toBe(true);
-		expect(lines.at(-1)).toContain("Grok 4.7 (medium) · factory");
+		expect(lines.some((line) => line.includes("› Check /tmp/demo-repo"))).toBe(true);
+		expect(lines.at(-1)).toContain("GPT-6.3 ASTRA · MEDIUM");
 		expect(lines.at(-1)).toMatch(/^└─+.*┘$/);
 	});
 
 	test("shortcut strip lists real mode, cancel, and shortcuts bindings", () => {
 		initTheme("dark");
-		setKeybindings(new KeybindingsManager());
-		const line = stripAnsi(new ShortcutBar().render(80)[0] ?? "");
-		expect(line).toContain("mode");
-		expect(line).toContain("cancel");
-		expect(line).toContain("shortcuts");
+		const previous = getKeybindings();
+		try {
+			setKeybindings(new KeybindingsManager({ "app.thinking.cycle": "ctrl+g" }));
+			const line = stripAnsi(new ShortcutBar().render(80)[0] ?? "");
+			expect(line).toBe("  CTRL+G:MODE   ESCAPE:CANCEL   CTRL+O:SHORTCUTS");
+		} finally {
+			setKeybindings(previous);
+		}
 	});
 });

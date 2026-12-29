@@ -47,6 +47,7 @@ export const subcommands: ReadonlyMap<string, readonly SubAction[]> = new Map([
 		"fallback",
 		[
 			run("Show fallback settings", ""),
+			run("Preview cost-based order", "cost"),
 			toggle("Automatic fallback", "", "Enable automatic retries with the configured fallback models?"),
 			input(
 				"Set fallback order",
@@ -67,6 +68,25 @@ export const subcommands: ReadonlyMap<string, readonly SubAction[]> = new Map([
 		],
 	],
 	["providers", providerHealth],
+	[
+		"dashboard",
+		[
+			run("Show agent dashboard", "show"),
+			run("Hide agent dashboard", "hide"),
+			run("View session metrics", "status"),
+			run("Start local web dashboard", "web"),
+			run("Stop local web dashboard", "stop"),
+		],
+	],
+	[
+		"tasks",
+		[
+			run("List background tasks", "list"),
+			input("Start read-only research", "start ", "Research goal"),
+			input("Show result", "show ", "Task ID"),
+			input("Cancel task", "cancel ", "Task ID"),
+		],
+	],
 	["health", providerHealth],
 	[
 		"agy",
@@ -132,6 +152,8 @@ export const subcommands: ReadonlyMap<string, readonly SubAction[]> = new Map([
 		"memory",
 		[
 			run("List project facts", ""),
+			run("Review saved facts", "review"),
+			input("Save a project lesson", "lesson ", "Project observation"),
 			input("Save a fact", "add ", "One non-sensitive project fact"),
 			input("Forget a fact", "forget ", "Fact ID"),
 			run("Forget all project facts", "clear"),
@@ -198,6 +220,7 @@ export const subcommands: ReadonlyMap<string, readonly SubAction[]> = new Map([
 		"recovery",
 		[
 			run("Show recovery status", ""),
+			run("Continue last task after review", "continue"),
 			run("Review interrupted calls", "review"),
 			input(
 				"Acknowledge a call",

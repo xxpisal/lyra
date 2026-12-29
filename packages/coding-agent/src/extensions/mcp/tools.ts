@@ -29,6 +29,7 @@ import type {
 	ToolDefinition,
 	ToolExposure,
 	ToolNamespace,
+	ToolRenderContext,
 	ToolRenderers,
 } from "../../core/extensions/types.ts";
 import { READ_MCP_RESOURCE_TOOL } from "../../core/mcp-servers.ts";
@@ -165,12 +166,14 @@ export function createMcpToolDefinition(options: {
 /** Renderers of calls to an MCP tool, labeled `server/tool`, also used before the tool is registered. */
 export function createMcpToolRenderers(label: string): ToolRenderers {
 	return {
-		renderCall(args, theme, context) {
+		renderCall(args, theme, context: ToolRenderContext & { rail?: boolean }) {
 			const component = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-			component.setText(formatToolCallWithArgs(label, args, theme, context.expanded));
+			component.setText(
+				formatToolCallWithArgs(context.rail ? `MCP  ${label}` : label, args, theme, context.expanded),
+			);
 			return component;
 		},
-		renderResult(result, options, theme, context) {
+		renderResult(result, options, theme, context: ToolRenderContext & { rail?: boolean }) {
 			const component = (context.lastComponent as Container | undefined) ?? new Container();
 			component.clear();
 			const output = getTextOutput(result, context.showImages).trim();
@@ -180,7 +183,7 @@ export function createMcpToolRenderers(label: string): ToolRenderers {
 				.split("\n")
 				.map((line) => theme.fg(color, line))
 				.join("\n");
-			component.addChild(new Spacer(1));
+			if (!context.rail) component.addChild(new Spacer(1));
 			if (options.expanded) {
 				component.addChild(new Text(styled, 0, 0));
 			} else {
@@ -188,15 +191,23 @@ export function createMcpToolRenderers(label: string): ToolRenderers {
 				component.addChild(
 					new VisualLinePreview({
 						text: styled,
-						maxVisualLines: OUTPUT_PREVIEW_LINES,
+						maxVisualLines: context.rail ? 3 : OUTPUT_PREVIEW_LINES,
 						keep: "start",
 						formatHint: (hidden) =>
-							`${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+							context.rail
+								? theme.fg(
+										"muted",
+										`+ ${hidden} MORE  ${context.keyText("app.tools.expand").toUpperCase()} TO EXPAND`,
+									)
+								: `${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
 					}),
 				);
-				const fullOutputPath = (result.details as McpToolDetails | undefined)?.fullOutputPath;
-				if (fullOutputPath) component.addChild(new Text(theme.fg("muted", `Full output: ${fullOutputPath}`), 0, 0));
 			}
+			const fullOutputPath = (result.details as McpToolDetails | undefined)?.fullOutputPath;
+			if (fullOutputPath && (context.rail || !options.expanded))
+				component.addChild(
+					new Text(theme.fg("muted", `${context.rail ? "FULL OUTPUT" : "Full output"}: ${fullOutputPath}`), 0, 0),
+				);
 			return component;
 		},
 	};

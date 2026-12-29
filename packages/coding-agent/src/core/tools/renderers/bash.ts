@@ -10,18 +10,23 @@ import { Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
 import { VisualLinePreview } from "../../../modes/interactive/components/visual-truncate.ts";
 import { theme } from "../../../modes/interactive/theme/theme.ts";
-import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
+import type { ToolDefinition, ToolRenderContext, ToolRenderResultOptions } from "../../extensions/types.ts";
 import type { BashToolDetails } from "../bash.ts";
-import { getTextOutput, invalidArgText, startToolTimer, str, toolTimerText } from "../render-utils.ts";
+import { getTextOutput, invalidArgText, railHint, startToolTimer, str, toolTimerText } from "../render-utils.ts";
 import { DEFAULT_MAX_BYTES, formatSize } from "../truncate.ts";
 
 const BASH_PREVIEW_LINES = 5;
 export const BASH_UPDATE_THROTTLE_MS = 100;
-function formatShellCall(args: { command?: string; timeout?: number } | undefined, prompt: string): string {
+function formatShellCall(
+	args: { command?: string; timeout?: number } | undefined,
+	prompt: string,
+	rail: boolean,
+): string {
 	const command = str(args?.command);
 	const timeout = args?.timeout as number | undefined;
-	const timeoutSuffix = timeout ? theme.fg("muted", ` (timeout ${timeout}s)`) : "";
+	const timeoutSuffix = timeout ? theme.fg("muted", ` (${rail ? "TIMEOUT" : "timeout"} ${timeout}s)`) : "";
 	const commandDisplay = command === null ? invalidArgText(theme) : command ? command : theme.fg("toolOutput", "...");
+	if (rail) return `${theme.fg("toolTitle", theme.bold("BASH"))} ${commandDisplay}${timeoutSuffix}`;
 	return theme.fg("toolTitle", theme.bold(`${prompt} ${commandDisplay}`)) + timeoutSuffix;
 }
 function rebuildBashResultRenderComponent(
@@ -32,11 +37,12 @@ function rebuildBashResultRenderComponent(
 	},
 	options: ToolRenderResultOptions,
 	showImages: boolean,
+	rail: ToolRenderContext | undefined,
 	timerText: string | undefined,
 ): void {
 	component.clear();
 
-	let output = getTextOutput(result as any, showImages).trim();
+	let output = getTextOutput(result, showImages).trim();
 	const truncation = result.details?.truncation;
 	const fullOutputPath = result.details?.fullOutputPath;
 	const fullOutputError = result.details?.fullOutputError;
@@ -56,17 +62,19 @@ function rebuildBashResultRenderComponent(
 			.join("\n");
 
 		if (options.expanded) {
-			component.addChild(new Text(`\n${styledOutput}`, 0, 0));
+			component.addChild(new Text(`${rail ? "" : "\n"}${styledOutput}`, 0, 0));
 		} else {
-			component.addChild(new Spacer(1));
+			if (!rail) component.addChild(new Spacer(1));
 			component.addChild(
 				new VisualLinePreview({
 					text: styledOutput,
 					maxVisualLines: BASH_PREVIEW_LINES,
 					keep: "end",
 					formatHint: (hidden) =>
-						theme.fg("muted", `... (${hidden} earlier lines,`) +
-						` ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+						rail
+							? railHint(hidden, theme, rail, "EARLIER")
+							: theme.fg("muted", `... (${hidden} earlier lines,`) +
+								` ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
 				}),
 			);
 		}
@@ -75,23 +83,31 @@ function rebuildBashResultRenderComponent(
 	if (truncation?.truncated || fullOutputPath || fullOutputError) {
 		const warnings: string[] = [];
 		if (fullOutputPath) {
-			warnings.push(`Full output: ${fullOutputPath}`);
+			warnings.push(`${rail ? "FULL OUTPUT" : "Full output"}: ${fullOutputPath}`);
 		} else if (fullOutputError) {
-			warnings.push(`Could not save the full output: ${fullOutputError}`);
+			warnings.push(
+				`${rail ? "COULD NOT SAVE THE FULL OUTPUT" : "Could not save the full output"}: ${fullOutputError}`,
+			);
 		}
 		if (truncation?.truncated) {
+			const warning = (label: string) => (rail ? label.toUpperCase() : label);
 			if (truncation.truncatedBy === "lines") {
-				warnings.push(`Truncated: showing ${truncation.outputLines} of ${truncation.totalLines} lines`);
+				warnings.push(warning(`Truncated: showing ${truncation.outputLines} of ${truncation.totalLines} lines`));
 			} else {
 				warnings.push(
-					`Truncated: ${truncation.outputLines} lines shown (${formatSize(truncation.maxBytes ?? DEFAULT_MAX_BYTES)} limit)`,
+					warning(
+						`Truncated: ${truncation.outputLines} lines shown (${formatSize(truncation.maxBytes ?? DEFAULT_MAX_BYTES)} limit)`,
+					),
 				);
 			}
 		}
-		component.addChild(new Text(`\n${theme.fg("warning", `[${warnings.join(". ")}]`)}`, 0, 0));
+		component.addChild(new Text(`${rail ? "" : "\n"}${theme.fg("warning", `[${warnings.join(". ")}]`)}`, 0, 0));
 	}
 
-	if (timerText) component.addChild(new Text(`\n${theme.fg("muted", timerText)}`, 0, 0));
+	if (timerText)
+		component.addChild(
+			new Text(`${rail ? "" : "\n"}${theme.fg("muted", rail ? timerText.toUpperCase() : timerText)}`, 0, 0),
+		);
 }
 
 /** Shell renderers are shared by bash and powershell, which differ only in the prompt they display. */
@@ -100,13 +116,26 @@ export function createShellRenderers(prompt: string): Pick<ToolDefinition<any, a
 		renderCall(args, _theme, context) {
 			startToolTimer(context);
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-			text.setText(formatShellCall(args as { command?: string; timeout?: number } | undefined, prompt));
+			text.setText(
+				formatShellCall(
+					args as { command?: string; timeout?: number } | undefined,
+					prompt,
+					prompt === "$" && !!context.rail,
+				),
+			);
 			return text;
 		},
 		renderResult(result, options, _theme, context) {
 			const timerText = toolTimerText(context, options.isPartial);
 			const component = (context.lastComponent as Container | undefined) ?? new Container();
-			rebuildBashResultRenderComponent(component, result as any, options, context.showImages, timerText);
+			rebuildBashResultRenderComponent(
+				component,
+				result,
+				options,
+				context.showImages,
+				prompt === "$" && context.rail ? context : undefined,
+				timerText,
+			);
 			component.invalidate();
 			return component;
 		},

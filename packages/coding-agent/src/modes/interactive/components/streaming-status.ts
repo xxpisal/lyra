@@ -9,7 +9,15 @@ export interface StreamingStatusState {
 	message?: string;
 }
 
-/** Compact streaming line above the prompt: spinner + Responding, then elapsed / tokens / [stop]. */
+function formatElapsed(ms: number): string {
+	const tenths = Math.max(0, Math.round(ms / 100));
+	const hours = Math.floor(tenths / 36000);
+	const minutes = Math.floor(tenths / 600) % 60;
+	const seconds = ((tenths % 600) / 10).toFixed(1);
+	return `${hours ? `${hours}H ` : ""}${hours || minutes ? `${minutes}M ` : ""}${seconds}S`;
+}
+
+/** Compact streaming line above the prompt: message and spinner, then elapsed / tokens / [STOP]. */
 export class StreamingStatusLine extends StatusIndicator implements Component {
 	private getState: () => StreamingStatusState;
 
@@ -19,20 +27,19 @@ export class StreamingStatusLine extends StatusIndicator implements Component {
 			ui,
 			(spinner) => theme.fg("muted", spinner),
 			(text) => theme.fg("muted", text),
-			"Responding...",
+			"RESPONDING...",
 		);
 		this.getState = getState;
 	}
 
 	override render(width: number): string[] {
 		const state = this.getState();
-		const elapsed = Math.max(0, (Date.now() - state.startedAt) / 1000);
-		const elapsedText = `${elapsed.toFixed(1)}s`;
-		const message = state.message || `Responding... ${elapsedText}`;
+		const elapsedText = formatElapsed(Date.now() - state.startedAt);
+		const message = state.message || `RESPONDING... ${elapsedText}`;
 		const spinner = this.getRenderedIndicator();
 		const left = theme.fg("muted", message) + (spinner ? ` ${spinner}` : "");
-		const tokens = state.tokens > 0 ? ` · ${formatTokens(state.tokens).replace("k", "K")}` : "";
-		const right = theme.fg("dim", `${elapsedText}${tokens} · [stop]  `);
+		const tokens = state.tokens > 0 ? ` · ${formatTokens(state.tokens).toUpperCase()}` : "";
+		const right = theme.fg("dim", `${elapsedText}${tokens} · [STOP]  `);
 		const leftWidth = visibleWidth(left);
 		const rightWidth = visibleWidth(right);
 		if (width <= 0) return [`${left}  ${right}`.trimEnd()];

@@ -1,5 +1,12 @@
 import { join, resolve } from "node:path";
-import { resetCapabilitiesCache, setCapabilities, Text, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import {
+	resetCapabilitiesCache,
+	setCapabilities,
+	Text,
+	type TUI,
+	type TuiMouseEvent,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 
@@ -7,8 +14,9 @@ import { getReadmePath } from "../src/config.ts";
 import type { ToolDefinition } from "../src/core/extensions/types.ts";
 import { type BashOperations, createBashToolDefinition } from "../src/core/tools/bash.ts";
 import { createReadTool, createReadToolDefinition } from "../src/core/tools/read.ts";
-import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
+import { readRenderers, withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
 import { createWriteToolDefinition } from "../src/core/tools/write.ts";
+import { keyText } from "../src/modes/interactive/components/keybinding-hints.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -97,10 +105,10 @@ describe("ToolExecutionComponent parity", () => {
 		expect(rendered).toContain("custom result");
 	});
 
-	test("self-rendered empty tool rows take no layout space", () => {
+	test.each(["self", "rail"] as const)("%s empty tool rows take no layout space", (renderShell) => {
 		const toolDefinition: ToolDefinition = {
 			...createBaseToolDefinition(),
-			renderShell: "self",
+			renderShell,
 			renderCall: () => new Text("", 0, 0),
 			renderResult: () => new Text("", 0, 0),
 		};
@@ -126,6 +134,83 @@ describe("ToolExecutionComponent parity", () => {
 		);
 
 		expect(component.render(120)).toEqual([]);
+	});
+
+	test("rail frames both renderer slots once, preserves styling and caches unchanged lines", () => {
+		const definition: ToolDefinition = {
+			...createBaseToolDefinition(),
+			renderShell: "rail",
+			renderCall: (_, theme, ctx) => new Text(theme.bold(`call ${ctx.rail}:${ctx.outputPad}`), 0, 0),
+			renderResult: (_, __, ___, ctx) => new Text(`result ${ctx.rail}:${ctx.outputPad}`, 0, 0),
+		};
+		const component = new ToolExecutionComponent(
+			"tool",
+			"id",
+			{},
+			{ outputPad: 2 },
+			definition,
+			createFakeTui(),
+			".",
+		);
+		expect(component.render(30)[1]).toContain(`  ${theme.fg("accent", "│")} ${theme.bold("call true:0")}`);
+		component.updateResult({ content: [], isError: false });
+		const lines = component.render(30);
+		expect(component.render(30)).toBe(lines);
+		expect(lines[2]).toContain(`  ${theme.fg("success", "│")} result true:0`);
+		for (const width of [0, 1, 2, 3, 4, 5, 8]) {
+			for (const line of component.render(width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+		}
+	});
+
+	test("nested rail outcomes respect partial and error results and reset on display updates", () => {
+		let status: "warning" | "error" | "cancelled" | undefined = "warning";
+		const definition: ToolDefinition = {
+			...createBaseToolDefinition(),
+			renderShell: "rail",
+			renderResult: (_, __, ___, context) => {
+				if (status) context.setRailStatus?.(status);
+				return new Text("nested", 0, 0);
+			},
+		};
+		const component = new ToolExecutionComponent("tool", "id", {}, {}, definition, createFakeTui(), ".");
+		const result = { content: [], isError: false };
+		component.updateResult(result, true);
+		expect(component.render(40)[1]).toContain(theme.fg("accent", "│"));
+		component.updateResult(result);
+		expect(component.render(40)[1]).toContain(theme.fg("warning", "│"));
+		status = "error";
+		component.updateResult(result);
+		expect(component.render(40)[1]).toContain(theme.fg("error", "│"));
+		status = "cancelled";
+		component.updateResult({ ...result, isError: true });
+		expect(component.render(40)[1]).toContain(theme.fg("error", "│"));
+		component.updateResult(result);
+		expect(component.render(40)[1]).toContain(theme.fg("dim", "│"));
+		status = undefined;
+		component.setExpanded(true);
+		expect(component.render(40)[1]).toContain(theme.fg("success", "│"));
+	});
+
+	test("rail status uses metadata and exact error statuses, never successful output", () => {
+		const component = new ToolExecutionComponent("tool", "id", {}, {}, { renderShell: "rail" }, createFakeTui(), ".");
+		const content = [{ type: "text", text: "Operation aborted" }];
+		for (const details of [
+			{ entryLimitReached: 1 },
+			{ matchLimitReached: 2 },
+			{ resultLimitReached: 3 },
+			{ linesTruncated: true },
+			{ truncation: { truncated: true } },
+			{ warning: "notice" },
+		]) {
+			component.updateResult({ content, details, isError: false });
+			expect(component.render(40)[1]).toContain(theme.fg("warning", "│"));
+		}
+		component.updateResult({ content, isError: false });
+		expect(component.render(40)[1]).toContain(theme.fg("success", "│"));
+		component.updateResult({ content, isError: true });
+		expect(component.render(40)[1]).toContain(theme.fg("dim", "│"));
+		component.updateResult({ content: [], isError: true, details: { warning: true } });
+		expect(component.render(40)[1]).toContain(theme.fg("error", "│"));
 	});
 
 	test("uses built-in rendering for built-in overrides without custom renderers", () => {
@@ -485,9 +570,10 @@ describe("ToolExecutionComponent parity", () => {
 		expect(expandedLines[textLine + 1]).toMatch(/^\s+ {4}line two$/);
 	});
 
-	test("collapses fallback results until expanded", () => {
+	test.each(["default", "self", "rail"] as const)("collapses %s fallback results until expanded", (renderShell) => {
 		const toolDefinition: ToolDefinition = {
 			...createBaseToolDefinition(),
+			renderShell,
 		};
 
 		const component = new ToolExecutionComponent(
@@ -503,11 +589,16 @@ describe("ToolExecutionComponent parity", () => {
 		component.updateResult({ content: [{ type: "text", text: output }], details: {}, isError: false }, false);
 
 		const collapsed = stripAnsi(component.render(120).join("\n"));
-		expect(collapsed).toContain("custom_tool");
+		expect(collapsed).toContain(renderShell === "rail" ? "CUSTOM_TOOL" : "custom_tool");
 		expect(collapsed).toContain("line-10");
 		expect(collapsed).not.toContain("line-11");
-		expect(collapsed).toContain("5 more lines");
-		expect(collapsed).toContain("to expand");
+		const key = keyText("app.tools.expand");
+		if (renderShell === "rail") {
+			expect(collapsed).toContain(`… 5 more lines${key ? ` (${key})` : ""}`);
+			expect(collapsed).not.toContain("to expand");
+		} else {
+			expect(collapsed).toContain(`... (5 more lines, ${key} to expand)`);
+		}
 
 		component.setExpanded(true);
 		const expanded = stripAnsi(component.render(120).join("\n"));
@@ -623,13 +714,13 @@ describe("ToolExecutionComponent parity", () => {
 		expect(rendered).toContain(theme.fg("toolOutput", error));
 	});
 
-	test("expands a collapsed tool result when clicked", () => {
+	test.each(["default", "rail"] as const)("expands a collapsed %s tool result when clicked", (renderShell) => {
 		const component = new ToolExecutionComponent(
 			"read",
 			"tool-click-expand",
 			{ path: "notes.txt" },
 			{},
-			createReadToolDefinition(process.cwd()),
+			{ ...readRenderers, renderShell },
 			createFakeTui(),
 			process.cwd(),
 		);
@@ -644,9 +735,9 @@ describe("ToolExecutionComponent parity", () => {
 		const event: TuiMouseEvent = {
 			type: "click",
 			button: "left",
-			x: 2,
+			x: 3,
 			y: resultRow,
-			screenX: 2,
+			screenX: 3,
 			screenY: resultRow,
 			width,
 			height: lines.length,
@@ -655,6 +746,7 @@ describe("ToolExecutionComponent parity", () => {
 			ctrl: false,
 			clickCount: 1,
 		};
+		if (renderShell === "rail") expect(component.handleMouse({ ...event, x: 2 })).toBeUndefined();
 		expect(component.handleMouse(event)?.handled).toBe(true);
 		expect(stripAnsi(component.render(width).join("\n"))).toContain("hidden content");
 	});
