@@ -47,12 +47,12 @@ import {
 } from "./handoff.ts";
 import { citedSources, describeHandoffSources, type HandoffSources, observeHandoffRead } from "./handoff-sources.ts";
 import type { Performance } from "./performance.ts";
-import { AGY_SUB_HARNESS } from "./presets.ts";
+import { AGY_SUB_HARNESS, RESEARCH_SUB_HARNESS } from "./presets.ts";
 import { reuseReadContext } from "./read-context.ts";
 import { shellInterrupted } from "./recovery.ts";
 import type { HarnessRegistry } from "./registry.ts";
 import { type RequestRouting, routeRequests, unsafeFailure } from "./routing.ts";
-import { resolveToolLoadout } from "./schema.ts";
+import { BUILTIN_READONLY_TOOLS, resolveToolLoadout } from "./schema.ts";
 import { agyAttemptFor, formatAgyTimeout, ONLY_MESSAGE, SpecialistSession } from "./specialists.ts";
 import type {
 	ContextPolicySpec,
@@ -177,6 +177,8 @@ function recordToolUsage(
 export type WorkerDestination = Pick<Model<Api>, "provider" | "id" | "api" | "baseUrl">;
 
 export interface RunSubHarnessOptions {
+	/** Enforce fresh built-in research across the specialist queue wait. */
+	inspectionOnly?: boolean;
 	/** Per-harness physical destinations approved before queuing autonomous work. */
 	approvedModels?: ReadonlyMap<string, WorkerDestination>;
 	/** Working directory for the sub-harness session. Default: `process.cwd()`. */
@@ -1526,6 +1528,17 @@ async function runRequest(
 				if (status) prompt += `\n\nPhase ${previous.phaseNumber} only; earlier notes are unchecked.\n${status}`;
 			}
 			if (options.signal?.aborted) throw options.signal.reason;
+			if (options.inspectionOnly) {
+				const allowed = new Set<string>(BUILTIN_READONLY_TOOLS);
+				const tools = session.getAllTools();
+				if (
+					session.getActiveToolNames().some((name) => {
+						const tool = tools.find((item) => item.name === name);
+						return !allowed.has(name) || tool?.sourceInfo.source !== "builtin" || tool.reachesTools;
+					})
+				)
+					throw new Error("Unexpected tools in read-only research.");
+			}
 			await session.prompt(prompt, { expandPromptTemplates: !matchedSandboxTools });
 		} catch (error) {
 			lastErrorMessage = error instanceof Error ? error.message : String(error);
@@ -1711,6 +1724,18 @@ export class SubHarnessRunner {
 			};
 			if (signal.aborted) return reject();
 			const spec = this.registry.get(task.harnessId);
+			if (
+				options.inspectionOnly &&
+				(spec !== RESEARCH_SUB_HARNESS ||
+					spec.permissionGate?.kind !== "readonly_only" ||
+					spec.tools.kind !== "preset" ||
+					spec.tools.preset !== "readonly" ||
+					options.sandboxTools ||
+					task.sessionKey ||
+					task.cwd)
+			) {
+				return reject("Read-only research is unavailable. Check the active harness definition.");
+			}
 			if (task.harnessId === "agy") {
 				recovery.blocked = true;
 				if (options.sandboxTools) return reject("External AGY is forbidden in sandboxed sessions.");

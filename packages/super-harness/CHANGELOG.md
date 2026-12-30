@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-30
+
+### Fixed
+
+- A fresh, single call to the built-in `research` harness can now inspect the workspace while earlier effects are pending. If interrupted, the inspection settles without adding another recovery lock. Lyra neither acknowledges nor replays earlier calls. Shell commands and writes remain blocked until you review and acknowledge the pending effects.
+
 ## [1.5.0] - 2026-12-30
 
 ### Added

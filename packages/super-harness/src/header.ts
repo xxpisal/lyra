@@ -7,7 +7,7 @@ import { formatFactoryMonthReadout } from "./ledger.ts";
 import { formatShortModelName, formatShortThinkingLevel } from "./prompt-editor.ts";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.5.0";
+export const LYRA_VERSION = "1.5.1";
 
 export interface LyraHeaderState {
 	harnessCount: number;

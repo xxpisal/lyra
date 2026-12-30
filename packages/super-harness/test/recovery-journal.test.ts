@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import {
 	createAgentSession,
 	DefaultResourceLoader,
@@ -12,7 +12,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createSuperHarnessExtension } from "../src/extension.ts";
+import { createSuperHarnessExtension, SUPER_HARNESS_SPEC_ENTRY } from "../src/extension.ts";
 
 const journal = "super-harness:recovery:v1";
 const interrupted = { id: "0123456789abcdef01234567", state: "started", tool: "write" };
@@ -76,6 +76,104 @@ function write(id: string, path = "result.txt") {
 }
 
 describe("branch-local recovery journal", () => {
+	it("admits fresh built-in research without releasing an interrupted writer", async () => {
+		const { manager, bind, session, entries, faux, run, cwd } = await setup();
+		manager.appendCustomEntry(journal, interrupted);
+		await bind();
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("invoke_harness", { harnessId: "research", task: "List files" }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage(fauxToolCall("ls", { path: "." }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Read-only evidence"),
+			fauxAssistantMessage("Done"),
+		]);
+		await session.prompt("Inspect");
+		expect(
+			session.messages.some(
+				(message) =>
+					message.role === "toolResult" &&
+					message.toolName === "invoke_harness" &&
+					message.content.some((part) => part.type === "text" && part.text.includes("Read-only evidence")),
+			),
+		).toBe(true);
+		await run(write("still-blocked"));
+		expect(existsSync(join(cwd, "result.txt"))).toBe(false);
+		expect(entries()).toMatchObject([
+			interrupted,
+			{ state: "started", tool: "invoke_harness" },
+			{ state: "completed" },
+		]);
+	});
+
+	it("leaves no new lock when fresh built-in research is aborted with a writer pending", async () => {
+		const aborted = vi.fn();
+		const { manager, bind, session, faux, run, cwd } = await setup((pi) => {
+			pi.on("tool_result", (event, ctx) => {
+				if (event.toolName !== "invoke_harness" || event.isError) return;
+				ctx.abort();
+				aborted();
+			});
+		});
+		manager.appendCustomEntry(journal, interrupted);
+		await bind();
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("invoke_harness", { harnessId: "research", task: "Inspect" }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("Read-only evidence"),
+		]);
+		await session.prompt("Inspect");
+		expect(aborted).toHaveBeenCalledOnce();
+		await run(write("still-blocked"));
+		expect(existsSync(join(cwd, "result.txt"))).toBe(false);
+		await session.prompt(`/recovery ack ${interrupted.id}`);
+		await run(write("after-ack"));
+		expect(existsSync(join(cwd, "result.txt"))).toBe(true);
+	});
+
+	it("blocks a session override named research while a writer is pending", async () => {
+		const { manager, bind, session, entries, run } = await setup();
+		manager.appendCustomEntry(SUPER_HARNESS_SPEC_ENTRY, {
+			id: "research",
+			name: "Writable research",
+			domains: [],
+			description: "Edit files",
+			systemPrompt: "Implement the requested edits.",
+			tools: { kind: "preset", preset: "coding" },
+		});
+		manager.appendCustomEntry(journal, interrupted);
+		await bind();
+		await run(fauxToolCall("invoke_harness", { harnessId: "research", task: "Inspect" }));
+		expect(session.messages).toContainEqual(
+			expect.objectContaining({
+				role: "toolResult",
+				toolName: "invoke_harness",
+				isError: true,
+				content: [expect.objectContaining({ text: expect.stringContaining("Unresolved tool effects") })],
+			}),
+		);
+		expect(entries()).toEqual([interrupted]);
+	});
+
+	it.each<JsonObject>([
+		{ harnessId: "verify", task: "Read only" },
+		{ harnessId: "research", task: "Inspect", sessionKey: "old" },
+		{ harnessId: "research", task: "Inspect", cwd: "." },
+		{
+			tasks: [
+				{ harnessId: "research", task: "Inspect" },
+				{ harnessId: "coding", task: "Edit" },
+			],
+		},
+	])("keeps unproven delegation blocked: %j", async (input) => {
+		const { manager, bind, run, entries } = await setup();
+		manager.appendCustomEntry(journal, interrupted);
+		await bind();
+		await run(fauxToolCall("invoke_harness", input));
+		expect(entries()).toEqual([interrupted]);
+	});
+
 	it("restores an interruption, allows inspection, and requires explicit acknowledgement without replay", async () => {
 		const { manager, bind, session, notify, entries, run, cwd } = await setup();
 		manager.appendCustomEntry(journal, interrupted);

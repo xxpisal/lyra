@@ -69,8 +69,12 @@ export function hasDurableRecovery(ctx: ExtensionContext): boolean {
 }
 
 /** Register after permission checks. Resuming requires a live session budget and exclusivity guard. */
-export function registerRecovery(pi: ExtensionAPI, canContinue?: (ctx: ExtensionContext) => boolean) {
-	const pending = new Map<string, { tool: string; started: number; specialists?: string }>();
+export function registerRecovery(
+	pi: ExtensionAPI,
+	canContinue?: (ctx: ExtensionContext) => boolean,
+	canInspectWithResearch?: () => boolean,
+) {
+	const pending = new Map<string, { tool: string; started: number; specialists?: string; inspection?: boolean }>();
 	const recent = new Map<string, { tool: string; state: Outcome }>();
 	// Only calls admitted in this run can finish. A rejected duplicate also emits an execution end.
 	const running = new Map<string, number>();
@@ -108,6 +112,10 @@ export function registerRecovery(pi: ExtensionAPI, canContinue?: (ctx: Extension
 	// share the recovery command's source object. Neither annotations nor roles prove safety.
 	function provenInspection(name: string) {
 		if (!inspectionTools.has(name)) return false;
+		return trustedTool(name);
+	}
+
+	function trustedTool(name: string) {
 		const tool = pi.getAllTools().find((item) => item.name === name);
 		if (!tool || tool.reachesTools) return false;
 		if (builtinInspections.has(name)) return tool.sourceInfo.source === "builtin";
@@ -336,7 +344,18 @@ export function registerRecovery(pi: ExtensionAPI, canContinue?: (ctx: Extension
 
 	pi.on("tool_call", (event, ctx) => {
 		if (provenInspection(event.toolName)) return;
-		if (hasUnresolved(ctx)) return { block: true, terminate: true, reason: incomplete ? damaged : warning };
+		const blocked = hasUnresolved(ctx);
+		// Only a fresh single call can use this path. The runner rechecks the actual
+		// binding after queueing. Never infer safety from old journal labels.
+		const inspection =
+			!incomplete &&
+			event.toolName === "invoke_harness" &&
+			event.input.harnessId === "research" &&
+			event.input.task &&
+			Object.keys(event.input).every((key) => key === "harnessId" || key === "task") &&
+			canInspectWithResearch?.() === true &&
+			trustedTool(event.toolName);
+		if (blocked && !inspection) return { block: true, terminate: true, reason: incomplete ? damaged : warning };
 		const id = callKey(event.toolCallId);
 		if (pending.has(id) || recent.has(id)) {
 			return {
@@ -355,6 +374,7 @@ export function registerRecovery(pi: ExtensionAPI, canContinue?: (ctx: Extension
 		if (tool === "invoke_harness" || tool === "run_swarm") {
 			pending.get(id)!.specialists = requestedSpecialists(tool, event.input);
 		}
+		if (inspection) pending.get(id)!.inspection = true;
 		running.set(id, 0);
 	});
 
@@ -379,7 +399,8 @@ export function registerRecovery(pi: ExtensionAPI, canContinue?: (ctx: Extension
 			event.isError &&
 			(event.toolName === "bash" || event.toolName === "powershell") &&
 			shellInterrupted(event.result);
-		if (uncertain.delete(id) || ctx.signal?.aborted || interrupted || !record({ id, state }, ctx)) {
+		const abortedEffect = ctx.signal?.aborted && !pending.get(id)?.inspection;
+		if (uncertain.delete(id) || abortedEffect || interrupted || !record({ id, state }, ctx)) {
 			warnOnce(ctx);
 		}
 	});
@@ -387,7 +408,14 @@ export function registerRecovery(pi: ExtensionAPI, canContinue?: (ctx: Extension
 	pi.on("agent_end", (_, ctx) => {
 		// A background slash command outlives unrelated agent turns.
 		if (running.size === (directId ? 1 : 0)) return;
-		for (const id of running.keys()) if (id !== directId) running.delete(id);
+		for (const id of running.keys()) {
+			if (id === directId) continue;
+			running.delete(id);
+			if (pending.get(id)?.inspection && !uncertain.has(id) && !incomplete) {
+				refreshJournal(ctx);
+				if (!incomplete) record({ id, state: "failed" }, ctx);
+			}
+		}
 		uncertain.clear();
 		warnOnce(ctx);
 	});
@@ -548,6 +576,7 @@ export function registerRecovery(pi: ExtensionAPI, canContinue?: (ctx: Extension
 
 	return {
 		hasUnresolved,
+		isResearchInspection: (toolCallId: string) => pending.get(callKey(toolCallId))?.inspection === true,
 		beginDirectAgy: (ctx: ExtensionContext) => beginDirect("agy", ctx),
 		beginProofTest: (ctx: ExtensionContext) => beginDirect("proof_test", ctx),
 		// A successful parent tool can still contain an interrupted external writer.

@@ -1619,6 +1619,13 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					};
 				}
 
+				const inspectionOnly = recovery.isResearchInspection(toolCallId);
+				if (
+					inspectionOnly &&
+					(params.harnessId !== "research" || params.chain || params.tasks || params.cwd || params.sessionKey)
+				) {
+					throw new Error("Research inspection changed after admission.");
+				}
 				const parsed = parseInvokeRequest(params);
 				if (factoryRun && parsed.kind !== "error") {
 					const harnessIds =
@@ -1699,6 +1706,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				stepIndex = totalSteps > 1 ? 1 : undefined;
 				try {
 					outcome = await getRunner().execute(parsed.request, {
+						inspectionOnly,
 						agy: agyAccess(ctx, "router"),
 						onActivity:
 							activity &&
@@ -2434,7 +2442,11 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			},
 		);
 		registerEngineeringTools(pi, proof);
-		const recovery = registerRecovery(pi, canContinue);
+		const recovery = registerRecovery(
+			pi,
+			canContinue,
+			() => !factoryRun && !specialists.externalActive && getRegistry().get("research") === RESEARCH_SUB_HARNESS,
+		);
 		registerDomainGuardrails(pi);
 		const subscriptions = registerSubscriptions(pi, () => !isWorking && canContinue());
 		registerOperations(pi, { review, subscriptions });
