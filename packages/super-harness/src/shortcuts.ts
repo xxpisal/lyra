@@ -20,6 +20,7 @@ function buildShortcutGroups(): ShortcutGroup[] {
 			rows: [
 				["SHIFT+TAB", "Cycle Lyra mode (auto / coding / research / reviewer)"],
 				["ALT+T", "Cycle thinking effort level"],
+				["TAB / →", "Accept inline LLM prompt suggestion"],
 				[keyText("app.interrupt").toUpperCase(), "Cancel run / close overlay / exit bash"],
 				["/", "Open grouped command menu (←→ category)"],
 				["!", "Enter bash mode (Esc exits)"],

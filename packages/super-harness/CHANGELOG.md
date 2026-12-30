@@ -9,6 +9,17 @@
 - Coding-agent startup tests follow newest-flagship default model selection.
 - npm publish runs from `main` only, after the Lyra tests, and shares one lock with GitHub release creation so a version is not published twice.
 
+## [1.4.1] - 2026-12-30
+
+### Added
+
+- **Live LLM Inline Prompt Suggestions**: Debounced, abortable inline ghost-text continuations while typing (`Tab` / `Right Arrow` to accept, prefix reuse without re-fetching, documented in `F1:SHORTCUTS`).
+
+### Changed
+
+- **Compact Open-Rules Composer**: Switched `LyraPromptEditor` to a compact 3-line layout with top and bottom horizontal rules and open sides, removing `+ @FILE`, `[↑]`, and `[STOP]`.
+- **Minimal Model Footer**: Replaced `% CTX` on the right of the footer strip with the underlined uppercase short model name and thinking level; `F1:SHORTCUTS` and optional pinned mode remain on the left.
+
 ## [1.4.0] - 2026-12-30
 
 ### Added

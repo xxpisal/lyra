@@ -1002,6 +1002,23 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				ctx.ui.setEditorComponent?.((tui, editorTheme, keybindings) => {
 					const editor = new LyraPromptEditor(tui, editorTheme, keybindings, () => ctx.ui.theme, {
 						onModeCycle: () => cycleLyraMode(ctx),
+						suggestPrompt: async (text, signal) => {
+							const activeModel = ctx.model;
+							if (!activeModel || isWorking || signal.aborted) return undefined;
+							const response = await ctx.modelRegistry
+								.streamSimple(
+									activeModel,
+									{
+										systemPrompt:
+											"Complete the user's partial coding prompt with a short, natural continuation (3 to 12 words). Output ONLY the continuation text immediately following the user's input. No quotes, no explanation, no newlines, no markdown. Output nothing if no completion makes sense.",
+										messages: [{ role: "user", content: text, timestamp: Date.now() }],
+									},
+									{ signal, maxTokens: 32, maxRetries: 0 },
+								)
+								.result();
+							if (signal.aborted || response.stopReason !== "stop") return undefined;
+							return response.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+						},
 					});
 					promptEditor = editor;
 					const model = ctx.model?.name || ctx.model?.id;
@@ -1027,7 +1044,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 								cwd: ctx.cwd,
 								gitBranch: footerData.getGitBranch(),
 								gitDirtyCount,
-								modelId: ctx.model?.id,
+								modelId: ctx.model?.name || ctx.model?.id,
 								thinkingLevel: pi.getThinkingLevel(),
 								contextPercent: ctx.getContextUsage()?.percent ?? null,
 								usingFallback: resilience.usingFallback,
@@ -1061,6 +1078,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			ctx.ui.setWorkingIndicator?.({ frames: workingFrames(ctx.ui.theme, display), intervalMs: 150 });
 		}
 		pi.on("agent_start", (_event, ctx) => {
+			promptEditor?.clearInlineSuggestion();
 			runningTools.length = 0;
 			if (ctx?.mode === "tui") showMotion(ctx, factoryRun ? "Factory" : "Thinking");
 			isWorking = true;
@@ -1364,6 +1382,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.on("session_shutdown", async () => {
+			promptEditor?.clearInlineSuggestion();
 			clearTimeout(titleTimer);
 			settleFactory?.();
 			codingEvaluation?.abort();

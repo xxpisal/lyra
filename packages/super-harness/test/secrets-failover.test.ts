@@ -104,21 +104,24 @@ describe("ProviderHealthTracker & failover", () => {
 		expect(summary).toContain("prov-b: ok");
 	});
 
-	it("keeps the shortcut footer free of model chrome when usingFallback is true", () => {
+	it("renders the compact footer with F1:SHORTCUTS and underlined model even when usingFallback is true", () => {
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,
 			bold: (text: string) => text,
 		} as unknown as Parameters<typeof renderLyraFooterLine>[0];
-		const line = renderLyraFooterLine(fakeTheme, 120, {
+		const raw = renderLyraFooterLine(fakeTheme, 120, {
 			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: 0 },
 			cwd: "/tmp/demo-repo",
 			gitBranch: "main",
 			modelId: "gpt-5.4",
 			usingFallback: true,
-		}).replace(/\x1b\[[0-9;]*m/g, "");
+		});
+		expect(raw).toContain("\x1b[4mGPT-5.4\x1b[24m");
+		const line = raw.replace(/\x1b\[[0-9;]*m/g, "");
 		expect(line).toContain("F1:SHORTCUTS");
-		expect(line).not.toContain("gpt-5.4");
+		expect(line).toContain("GPT-5.4");
+		expect(line).not.toContain("FALLBACK");
 	});
 });
 

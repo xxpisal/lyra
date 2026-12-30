@@ -4,9 +4,10 @@ import { parseColor, styleText, truncateToWidth, visibleWidth } from "@earendil-
 import { getAppearance } from "./appearance.ts";
 import { resolveIconMode } from "./icons.ts";
 import { formatFactoryMonthReadout } from "./ledger.ts";
+import { formatShortModelName, formatShortThinkingLevel } from "./prompt-editor.ts";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.4.1";
+export const LYRA_VERSION = "1.4.2";
 
 export interface LyraHeaderState {
 	harnessCount: number;
@@ -180,13 +181,20 @@ export function renderLyraHeaderLines(theme: Theme, width: number, state: LyraHe
 	return [truncateToWidth(alignRow(left, right, width), width)];
 }
 
-/** One-line minimal shortcut strip under the prompt (Option 2: F1:SHORTCUTS + % CTX). */
+/** One-line minimal footer strip under the prompt: F1:SHORTCUTS on left, underlined short model + thinking on right. */
 export function renderLyraFooterLines(theme: Theme, width: number, state: LyraFooterState): string[] {
-	const left = theme.fg("dim", "  F1:SHORTCUTS");
-	const right =
-		typeof state.contextPercent === "number" && Number.isFinite(state.contextPercent)
-			? theme.fg("dim", `${Math.round(state.contextPercent)}% CTX  `)
-			: "";
+	const baseLeft = theme.fg("dim", "  F1:SHORTCUTS");
+	const left = state.pinnedHarnessId
+		? `${baseLeft}  ${theme.fg("accent", state.pinnedHarnessId.toUpperCase())}`
+		: baseLeft;
+	let right = "";
+	if (state.modelId?.trim()) {
+		const model = formatShortModelName(state.modelId);
+		const underlinedModel = theme.fg("muted", styleText(model, { underline: true }, theme.getColorMode()));
+		const rawThinking = state.thinkingLevel?.trim() ?? "";
+		const thinking = rawThinking && rawThinking.toLowerCase() !== "off" ? formatShortThinkingLevel(rawThinking) : "";
+		right = thinking ? `${underlinedModel} ${theme.fg("muted", thinking)}  ` : `${underlinedModel}  `;
+	}
 	const line = right ? alignRow(left, right, width) : left;
 	return [width > 0 ? truncateToWidth(line, width) : line];
 }
