@@ -3,12 +3,13 @@
 // the browser's return to this machine, or by the address pasted from another device; its credential keeps the DPoP key
 // in the vault through a rotation, and the nonce a refresh brought goes with the next one.
 
+import "./google-ai-ultra-env.ts";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
 import { type Attempt, type AttemptId, flowOf } from "@earendil-works/pi-roam/v1/auth";
 import { ids, within } from "@earendil-works/pi-roam/v1/testing";
+import { assertGoogleAiUltraClient } from "../../../test/google-ai-ultra-client.ts";
 import { builtInKindOf, ModelProvider } from "../contract.ts";
 import { ModelProviderStore } from "../own.server.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
@@ -96,7 +97,7 @@ async function signIn(finish: "browser" | "paste") {
 			(value) => value?.attempt === attempt && value.status !== "working",
 			within("the sign-in's end", context),
 		);
-		assert.equal(ended?.status, "done", JSON.stringify(ended));
+		assert.equal(ended?.status, "done");
 		return { waiting: waiting as Extract<Attempt, { status: "working" }>, attempt };
 	});
 	return { person, waiting, attempt };
@@ -123,13 +124,10 @@ describe("signing in to the Google AI Ultra plan", () => {
 
 	it("finishes by the address pasted from another device, with pi's own Google client", async () => {
 		await signIn("paste");
-		assert.equal(requests[0]?.form.get("code"), "4/code");
-		const pi = readFileSync(
-			new URL("../../../../../packages/coding-agent/src/core/client-identity.ts", import.meta.url),
-			"utf8",
-		);
-		assert.equal(requests[0]?.form.get("client_id"), /clientId: "([^"]+)"/.exec(pi)?.[1]);
-		assert.equal(requests[0]?.form.get("client_secret"), /clientSecret: "([^"]+)"/.exec(pi)?.[1]);
+		const [exchange] = requests;
+		assert.ok(exchange, "Google received the token exchange");
+		assert.equal(exchange.form.get("code"), "4/code");
+		assertGoogleAiUltraClient(exchange.form);
 	});
 });
 
