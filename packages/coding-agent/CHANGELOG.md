@@ -4,6 +4,9 @@
 
 ### New Features
 
+- **Adaptive replies** — Lyra chooses a format to fit the question: tables for comparisons, trees for architecture, numbered steps for instructions, and concise findings and verification results for code reviews.
+- **Minimal Mint** — On supported dark themes, Lyra uses mint headings, muted table borders, and colored status symbols and severity labels in assistant replies. Code keeps its syntax highlighting.
+
 - **Unified Tool Execution** — Built-in tools, MCP calls and Lyra specialists share compact previews with a status-colored left border. [Expand tool output](docs/keybindings.md#display-and-message-queue) for details.
 - **Live Agent Dashboard** — Lyra’s [`/dashboard`](../super-harness/README.md#terminal-controls) shows agent activity, elapsed time, tokens and cost in the terminal or a read-only local web view.
 - **Model Fallback and Recovery** — In Lyra, configure [opt-in model fallback](../super-harness/README.md#model-fallback) and [resume interrupted work](../super-harness/README.md#recovery) after checking for side effects. Lyra doesn’t replay interrupted calls.
@@ -16,6 +19,7 @@
 
 ### Added
 
+- CLI hosts can use `assistantTheme` to style Markdown prose, line starts, and table borders in replies without changing thinking blocks, prompts, or tool output.
 - Extension tool renderers can select `renderShell: "rail"` for a transparent view with a status-colored left border. `ToolRenderContext.rail` identifies this layout, and `setRailStatus()` lets renderers report nested warnings, errors or cancellations.
 
 - Lyra’s `/` menu groups commands by category. Use Left and Right to switch groups or type to search across all commands.

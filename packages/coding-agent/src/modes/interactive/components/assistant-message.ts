@@ -32,6 +32,7 @@ export class AssistantMessageComponent extends Container {
 	private contentContainer: Container;
 	private hideThinkingBlock: boolean;
 	private markdownTheme: MarkdownTheme;
+	private replyTheme: MarkdownTheme;
 	private hiddenThinkingLabel: string;
 	private outputPad: number;
 	private markdownTransformers: readonly MarkdownTransformer[];
@@ -55,11 +56,13 @@ export class AssistantMessageComponent extends Container {
 		markdownTransformers: readonly MarkdownTransformer[] = [],
 		messageId?: string,
 		timestamp?: string,
+		assistantTheme?: (base: MarkdownTheme, active: typeof theme) => MarkdownTheme,
 	) {
 		super();
 
 		this.hideThinkingBlock = hideThinkingBlock;
 		this.markdownTheme = markdownTheme;
+		this.replyTheme = assistantTheme?.(markdownTheme, theme) ?? markdownTheme;
 		this.hiddenThinkingLabel = hiddenThinkingLabel;
 		this.outputPad = outputPad;
 		this.markdownTransformers = markdownTransformers;
@@ -164,7 +167,7 @@ export class AssistantMessageComponent extends Container {
 						"text",
 						text,
 						() =>
-							new Markdown(text, this.outputPad, 0, this.markdownTheme, undefined, {
+							new Markdown(text, this.outputPad, 0, this.replyTheme, undefined, {
 								transform: createMarkdownTransform(
 									"assistant",
 									() => this.isStreaming,

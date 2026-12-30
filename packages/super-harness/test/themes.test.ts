@@ -2,10 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DefaultResourceLoader, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { expect, it, onTestFinished } from "vitest";
+import { DefaultResourceLoader, getMarkdownTheme, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { parseColor } from "@earendil-works/pi-tui";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { renderLyraHeaderLines, renderLyraIdleLogoLines } from "../src/header.ts";
 import { InvocationDisplay } from "../src/invocation-display.ts";
+import { minimalMint } from "../src/minimal-mint.ts";
 import { motionFrame } from "../src/motion.ts";
 import { createEmptyUsage } from "../src/runner.ts";
 
@@ -26,6 +28,26 @@ it("discovers all bundled Lyra themes and uses their foregrounds for motion, hea
 	const { themes, diagnostics } = loader.getThemes();
 	expect(diagnostics).toEqual([]);
 	expect(themes.map((theme) => theme.name).sort()).toEqual(["lyra-prism-twilight"]);
+
+	vi.stubEnv("NO_COLOR", undefined);
+	const base = { ...getMarkdownTheme(), heading: (text: string) => text };
+	const active = themes[0];
+	const reply = minimalMint(base, active);
+	expect(reply.heading("Title")).toBe(active.style("Title", { fg: parseColor("#67D4C0") }));
+	expect(reply.prose?.("Body")).toBe(active.style("Body", { fg: parseColor("#E2E8F0") }));
+	expect(reply.proseLine?.("✓ Done")).toBe(active.style("✓", { fg: parseColor("#6BCB95") }) + reply.prose?.(" Done"));
+	expect(reply.proseLine?.("High: bug")).toContain(active.style("High:", { fg: parseColor("#E87979") }));
+	expect(reply.highlightCode).toBe(base.highlightCode);
+	for (const options of [
+		{ name: "custom", appearance: "dark" },
+		{ name: "system", appearance: "light" },
+	] as const) {
+		const other = { ...options, style: active.style.bind(active) };
+		expect(minimalMint(base, other).heading("Title")).toBe("Title");
+	}
+	vi.stubEnv("NO_COLOR", "1");
+	expect(minimalMint(base, active)).toBe(base);
+	vi.unstubAllEnvs();
 
 	const display = new InvocationDisplay();
 	display.workerStarted("reviewer");

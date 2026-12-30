@@ -4,6 +4,8 @@
 
 ### Added
 
+- Markdown themes can style prose, line starts, and table borders with `prose`, `proseLine`, and `tableBorder` without changing literal code.
+
 - Autocomplete providers can set a per-list row limit. Select lists support custom rows, category navigation and nonselectable group headings.
 
 ### Changed

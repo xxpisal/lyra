@@ -1,7 +1,12 @@
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DefaultResourceLoader, type ExtensionCommandContext, SettingsManager } from "@earendil-works/pi-coding-agent";
+import {
+	DefaultResourceLoader,
+	type ExtensionCommandContext,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { formatBehaviorSpecForPrompt } from "../src/behavior-spec.ts";
 import { createSuperHarnessExtension } from "../src/extension.ts";
@@ -77,7 +82,8 @@ async function setup() {
 		],
 	});
 	await loader.reload();
-	const { extensions, errors } = loader.getExtensions();
+	const { extensions, errors, runtime } = loader.getExtensions();
+	runtime.getActiveTools = () => ["invoke_harness"];
 	expect(errors).toEqual([]);
 	const extension = extensions[0];
 	const notify = vi.fn();
@@ -85,6 +91,7 @@ async function setup() {
 	const ctx = {
 		cwd,
 		abort,
+		sessionManager: SessionManager.inMemory(cwd),
 		hasUI: true,
 		isIdle: () => true,
 		getContextUsage: () => undefined,

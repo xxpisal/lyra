@@ -162,6 +162,8 @@ describe("createSuperHarnessExtension", () => {
 			expect(capturedSuperSystemPrompt).toContain("Mario Zechner / Earendil Works");
 			expect(capturedSuperSystemPrompt).toContain("## Lyra — Super Harness Orchestration");
 			expect(capturedSuperSystemPrompt).toContain("Smart Routing Ladder");
+			expect(capturedSuperSystemPrompt).toContain("### Adaptive replies");
+			expect(capturedSuperSystemPrompt).toContain("Never invent results");
 			expect(capturedSuperSystemPrompt).not.toContain("running inside pi");
 			expect(capturedSuperSystemPrompt).not.toContain("Pi documentation (read only");
 			expect(capturedSuperSystemPrompt).toContain("- Report lock hazards before suggesting changes.");
@@ -828,7 +830,7 @@ return total;`,
 	});
 
 	it("renders the one-line status strip and shortcut footer", () => {
-		expect(LYRA_VERSION).toBe("1.4.1");
+		expect(LYRA_VERSION).toBe("1.4.2");
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,

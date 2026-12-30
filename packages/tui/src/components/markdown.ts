@@ -346,6 +346,10 @@ export interface MarkdownTheme {
 	heading: (text: string) => string;
 	/** Optional style for h2+ headings. Falls back to `heading` when omitted. */
 	headingSub?: (text: string) => string;
+	prose?: (text: string) => string;
+	tableBorder?: (text: string) => string;
+	/** Style the first plain text fragment of a logical line, excluding code and inline continuations. */
+	proseLine?: (text: string) => string;
 	link: (text: string) => string;
 	linkUrl: (text: string) => string;
 	code: (text: string) => string;
@@ -591,7 +595,7 @@ export class Markdown implements Component {
 	 */
 	private applyDefaultStyle(text: string): string {
 		if (!this.defaultTextStyle) {
-			return text;
+			return this.theme.prose?.(text) ?? text;
 		}
 
 		let styled = text;
@@ -915,7 +919,18 @@ export class Markdown implements Component {
 				case "text":
 					// Text tokens in list items can have nested tokens for inline formatting
 					if (token.tokens && token.tokens.length > 0) {
-						result += this.renderInlineTokens(token.tokens, resolvedStyleContext);
+						result += this.renderInlineTokens(token.tokens, i === 0 ? styleContext : resolvedStyleContext);
+					} else if (!styleContext && !this.defaultTextStyle && this.theme.proseLine) {
+						const paint = this.theme.proseLine;
+						result += token.text
+							.split("\n")
+							.map((line: string, index: number) => {
+								// Inline formatting can split a line into several tokens.
+								if (!index && i > 0 && tokens[i - 1].type !== "br" && !result.endsWith("\n"))
+									return applyText(line);
+								return paint(line);
+							})
+							.join("\n");
 					} else {
 						result += applyTextWithNewlines(token.text);
 					}
@@ -1213,9 +1228,11 @@ export class Markdown implements Component {
 			}
 		}
 
-		// Render top border
-		const topBorderCells = columnWidths.map((w) => "─".repeat(w));
-		lines.push(`┌─${topBorderCells.join("─┬─")}─┐`);
+		const border = (text: string) =>
+			this.theme.tableBorder && !this.defaultTextStyle && !styleContext ? this.theme.tableBorder(text) : text;
+		const vertical = border("│");
+		const strokes = columnWidths.map((w) => "─".repeat(w));
+		lines.push(border(`┌─${strokes.join("─┬─")}─┐`));
 
 		// Render header with wrapping
 		const headerCellLines: string[][] = token.header.map((cell, i) => {
@@ -1230,12 +1247,11 @@ export class Markdown implements Component {
 				const padded = text + " ".repeat(Math.max(0, columnWidths[colIdx] - visibleWidth(text)));
 				return this.theme.bold(padded);
 			});
-			lines.push(`│ ${rowParts.join(" │ ")} │`);
+			lines.push(`${vertical} ${rowParts.join(` ${vertical} `)} ${vertical}`);
 		}
 
 		// Render separator
-		const separatorCells = columnWidths.map((w) => "─".repeat(w));
-		const separatorLine = `├─${separatorCells.join("─┼─")}─┤`;
+		const separatorLine = border(`├─${strokes.join("─┼─")}─┤`);
 		lines.push(separatorLine);
 
 		// Render rows with wrapping
@@ -1252,7 +1268,7 @@ export class Markdown implements Component {
 					const text = cellLines[lineIdx] || "";
 					return text + " ".repeat(Math.max(0, columnWidths[colIdx] - visibleWidth(text)));
 				});
-				lines.push(`│ ${rowParts.join(" │ ")} │`);
+				lines.push(`${vertical} ${rowParts.join(` ${vertical} `)} ${vertical}`);
 			}
 
 			if (rowIndex < token.rows.length - 1) {
@@ -1261,8 +1277,7 @@ export class Markdown implements Component {
 		}
 
 		// Render bottom border
-		const bottomBorderCells = columnWidths.map((w) => "─".repeat(w));
-		lines.push(`└─${bottomBorderCells.join("─┴─")}─┘`);
+		lines.push(border(`└─${strokes.join("─┴─")}─┘`));
 
 		if (nextTokenType && nextTokenType !== "space") {
 			lines.push(""); // Add spacing after table

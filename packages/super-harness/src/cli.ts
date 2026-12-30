@@ -10,6 +10,7 @@ import { applyNightshiftDockerCliArg, createDockerNightshiftSandbox } from "./fl
 import { applyNightshiftOsSandboxCliArg, createOsNightshiftSandbox } from "./flow/os-sandbox.ts";
 import { LYRA_VERSION } from "./header.ts";
 import { applyMonthlyBudgetCliArg, monthlyFactoryCapMessage } from "./ledger.ts";
+import { minimalMint } from "./minimal-mint.ts";
 import { runLyraUpdate } from "./update.ts";
 
 const TOOL_OVERRIDE_FLAGS = new Set(["--tools", "-t", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"]);
@@ -111,6 +112,7 @@ const cliArgs = hasExplicitToolFlag
 
 const themes = fileURLToPath(new URL("./themes/", import.meta.url));
 await main(cliArgs.includes("--no-themes") ? cliArgs : ["--theme", themes, ...cliArgs], {
+	assistantTheme: minimalMint,
 	extensionFactories: [
 		{
 			name: "lyra",

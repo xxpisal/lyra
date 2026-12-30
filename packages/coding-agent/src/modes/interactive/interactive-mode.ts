@@ -485,6 +485,8 @@ function formatLoginProviderCompletionDescription(provider: LoginProviderComplet
  * Options for InteractiveMode initialization.
  */
 export interface InteractiveModeOptions {
+	/** Style assistant replies separately from thinking, input, and tool output. */
+	assistantTheme?: (base: MarkdownTheme, active: typeof theme) => MarkdownTheme;
 	/** Providers that were migrated to auth.json (shows warning) */
 	migratedProviders?: string[];
 	/** Diagnostics collected before the interactive TUI was initialized. */
@@ -3761,6 +3763,9 @@ export class InteractiveMode {
 						this.hiddenThinkingLabel,
 						this.outputPad,
 						this.getMarkdownTransformers(),
+						undefined,
+						undefined,
+						this.options.assistantTheme,
 					);
 					this.streamingMessage = event.message;
 					this.chatContainer.addChild(this.streamingComponent);
@@ -4260,6 +4265,7 @@ export class InteractiveMode {
 					this.getMarkdownTransformers(),
 					options?.messageId,
 					options?.timestamp,
+					this.options.assistantTheme,
 				);
 				this.chatContainer.addChild(assistantComponent);
 				break;

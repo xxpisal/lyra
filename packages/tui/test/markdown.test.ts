@@ -30,6 +30,32 @@ function stripAnsi(line: string): string {
 }
 
 describe("Markdown component", () => {
+	it("colors review and check labels without interpreting literal code", () => {
+		const labels: string[] = [];
+		const theme: MarkdownTheme = {
+			...defaultMarkdownTheme,
+			proseLine: (text) => {
+				if (text) labels.push(text.split(" ")[0]);
+				return text;
+			},
+		};
+		const source =
+			"High: bug\n\n- Medium: slow\n- Low: typo\n\n✓ `check` passed\n✗ **tests** failed  \nHigh: bug\n\n`High: code`Low: literal\n\n~~~text\n✓ tree\n~~~";
+		new Markdown(source, 0, 0, theme).render(60);
+		assert.deepStrictEqual(labels, ["High:", "Medium:", "Low:", "✓", "✗", "High:"]);
+	});
+
+	it("keeps table geometry when coloring borders", () => {
+		const source = "| A | B |\n|---|---|\n| one | two words |";
+		const theme = { ...defaultMarkdownTheme, tableBorder: (text: string) => chalk.gray(text) };
+		const lines = new Markdown(source, 0, 0, theme).render(16);
+		assert.ok(lines.some((line) => line.includes(chalk.gray("│"))));
+		assert.deepStrictEqual(
+			lines.map((line) => line.replaceAll("\x1b[90m", "").replaceAll("\x1b[39m", "")),
+			new Markdown(source, 0, 0, defaultMarkdownTheme).render(16),
+		);
+	});
+
 	describe("Transforms", () => {
 		it("caches transformed Markdown by source and available width", () => {
 			const calls: Array<{ source: string; availableWidth: number }> = [];

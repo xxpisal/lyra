@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-30
+
+### Added
+
+- **Adaptive replies** — Lyra chooses a format to fit the question: tables for comparisons, trees for architecture, numbered steps for instructions, and concise findings and verification results for code reviews.
+- **Minimal Mint** — On supported dark themes, Lyra uses mint headings, muted table borders, and colored status symbols and severity labels in assistant replies. Code keeps its syntax highlighting.
+
 ## [1.4.1] - 2026-12-30
 
 ### Added
