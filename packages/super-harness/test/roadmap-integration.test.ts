@@ -2,7 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DefaultResourceLoader, type ExtensionCommandContext, SettingsManager } from "@earendil-works/pi-coding-agent";
+import {
+	DefaultResourceLoader,
+	type ExtensionCommandContext,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createSuperHarnessExtension } from "../src/extension.ts";
@@ -39,7 +44,13 @@ async function setup() {
 		setWidget: vi.fn(),
 		setStatus: vi.fn(),
 	};
-	const ctx = { cwd, mode: "tui", hasUI: true, ui } as unknown as ExtensionCommandContext;
+	const ctx = {
+		cwd,
+		mode: "tui",
+		hasUI: true,
+		sessionManager: SessionManager.inMemory(cwd),
+		ui,
+	} as unknown as ExtensionCommandContext;
 	const run = (name: string, args = "") => extension.commands.get(name)!.handler(args, ctx);
 	async function emit(type: string, fields = {}) {
 		for (const handler of extension.handlers.get(type) ?? []) await handler({ type, ...fields }, ctx);

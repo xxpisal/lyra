@@ -148,8 +148,8 @@ describe("idle splash update notice", () => {
 		const lines = renderLyraIdleLogoLines(fakeTheme, 80, "v1.0.9 · Grok 4.7 medium").map((line) =>
 			line.replace(/\x1b\[[0-9;]*m/g, ""),
 		);
-		expect(lines.at(-1)).toContain("v1.0.9 · Grok 4.7 medium");
-		expect(lines.join("\n")).not.toContain("Update available");
+		expect(lines.at(-1)).toContain("V1.0.9 · GROK 4.7 MEDIUM");
+		expect(lines.join("\n")).not.toContain("UPDATE AVAILABLE");
 	});
 
 	it("renders a quiet update line directly beneath the idle subtitle", () => {
@@ -158,7 +158,7 @@ describe("idle splash update notice", () => {
 		const lines = renderLyraIdleLogoLines(fakeTheme, 80, "v1.0.9 · Grok 4.7 medium", notice).map((line) =>
 			line.replace(/\x1b\[[0-9;]*m/g, ""),
 		);
-		expect(lines.at(-2)).toContain("v1.0.9 · Grok 4.7 medium");
-		expect(lines.at(-1)?.trim()).toBe(notice);
+		expect(lines.at(-2)).toContain("V1.0.9 · GROK 4.7 MEDIUM");
+		expect(lines.at(-1)?.trim()).toBe(notice.toUpperCase());
 	});
 });

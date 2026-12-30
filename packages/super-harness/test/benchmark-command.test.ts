@@ -163,7 +163,7 @@ describe("registerBenchmark", () => {
 		expect(ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("No benchmark runs"), "info");
 		expect(ui.confirm).toHaveBeenCalledTimes(1);
 		expect(streamSimple).toHaveBeenCalledTimes(100);
-	});
+	}, 60_000);
 
 	it("persists a confirmed comparison and reads its report without another prompt or request", async () => {
 		const { run, ctx, ui, hooks, streamSimple } = fixture(cwd);

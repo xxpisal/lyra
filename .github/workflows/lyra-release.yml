@@ -6,8 +6,9 @@ on:
 
 permissions: {}
 
+# Same group as publish-npm.yml so a tag cannot race the main-branch npm publish.
 concurrency:
-  group: lyra-release-${{ github.ref }}
+  group: lyra-publish
   cancel-in-progress: false
 
 jobs:
