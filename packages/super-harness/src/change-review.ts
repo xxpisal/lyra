@@ -59,6 +59,9 @@ interface Run extends Repository {
 
 export class ChangeReview {
 	private run?: Run;
+	private readonly history: { label: string; run: Run }[] = [];
+	private sequence = 0;
+	private generation = 0;
 	private reviewing = false;
 
 	private readonly onDiscard?: () => void;
@@ -66,38 +69,62 @@ export class ChangeReview {
 		this.onDiscard = onDiscard;
 		pi.registerCommand("changes", {
 			description: "Review verified file changes from the last run",
-			handler: async (_, ctx) => {
-				if (!ctx.hasUI || this.reviewing) return;
-				const run = this.run;
-				if (!run || run.active || !matchesRepository(ctx.cwd, run)) {
-					return ctx.ui.notify("No completed review for this repository.", "warning");
-				}
-				this.reviewing = true;
-				try {
-					await this.review(run, ctx);
-				} catch {
-					ctx.ui.notify("Review failed. Check the working file manually.", "warning");
-				} finally {
-					this.reviewing = false;
-				}
-			},
+			handler: (_, ctx) => this.open(this.run, ctx),
 		});
 	}
 
+	async timeline(args: string, ctx: ExtensionCommandContext): Promise<void> {
+		const generation = this.generation;
+		if (args.trim() || !ctx.hasUI || this.run?.active || !ctx.isIdle())
+			return ctx.ui.notify("Use /timeline when idle in an interactive session.", "warning");
+		const cwd = resolve(ctx.cwd);
+		const runs = this.history.filter(({ run }) => run.cwd === cwd && hasChanges(run));
+		if (!runs.length) return ctx.ui.notify("No agent edits recorded here this session.", "info");
+		const label = await ctx.ui.select(
+			"Agent runs · select a run to preview verified files",
+			runs.map((item) => item.label),
+		);
+		const selected = runs.find((item) => item.label === label);
+		if (selected && generation === this.generation && ctx.isIdle()) await this.open(selected.run, ctx);
+	}
+
+	private async open(run: Run | undefined, ctx: ExtensionCommandContext): Promise<void> {
+		if (!ctx.hasUI || this.reviewing) return;
+		if (!run || run.active || !matchesRepository(ctx.cwd, run)) {
+			return ctx.ui.notify("No completed review for this repository.", "warning");
+		}
+		this.reviewing = true;
+		try {
+			await this.review(run, ctx);
+		} catch {
+			ctx.ui.notify("Review failed. Check the working file manually.", "warning");
+		} finally {
+			this.reviewing = false;
+		}
+	}
+
 	clear(): void {
+		this.generation++;
+		this.history.length = 0;
+		this.sequence = 0;
 		this.run = undefined;
 	}
 
 	begin(cwd: string): void {
+		this.generation++;
 		const repo = repository(cwd);
 		this.run = repo ? { ...repo, cwd: resolve(cwd), entries: new Map(), active: true, skipped: false } : undefined;
 	}
 
 	end(): void {
-		if (!this.run) return;
+		if (!this.run?.active) return;
 		this.run.active = false;
 		for (const [path, entry] of this.run.entries) {
 			if (entry.kind === "pending") this.run.entries.set(path, { kind: "uncertain" });
+		}
+		if (hasChanges(this.run)) {
+			this.history.unshift({ label: `Run ${++this.sequence} · ${new Date().toISOString()}`, run: this.run });
+			if (this.history.length > 8) this.history.pop();
 		}
 	}
 
@@ -155,6 +182,8 @@ export class ChangeReview {
 	}
 
 	private async review(run: Run, ctx: ExtensionCommandContext): Promise<void> {
+		// A new run or session reset invalidates even a historical selection.
+		const generation = this.generation;
 		const { ui } = ctx;
 		const files = new Map<string, Change>();
 		for (const [path, entry] of run.entries) {
@@ -166,11 +195,11 @@ export class ChangeReview {
 		const stale = () => ui.notify("Review is stale or unsafe. No action taken.", "warning");
 		const fresh = (name: string, change: Change) => same(snapshot(run.root, join(run.root, name)), change.after);
 		const selected = await ui.select("Review changes", [...files.keys(), ACCEPT]);
-		if (!selected || this.run !== run) return;
+		if (!selected || this.generation !== generation) return;
 		if (!matchesRepository(ctx.cwd, run)) return stale();
 		if (selected === ACCEPT) {
 			if (!(await ui.confirm(ACCEPT, `Keep all ${files.size} verified files without staging?`))) return;
-			if (this.run !== run || !matchesRepository(ctx.cwd, run)) return stale();
+			if (this.generation !== generation || !matchesRepository(ctx.cwd, run)) return stale();
 			for (const [name, change] of files) if (!fresh(name, change)) return stale();
 			run.entries.clear();
 			return ui.notify("Accepted all verified files.", "info");
@@ -183,7 +212,7 @@ export class ChangeReview {
 			.split("\n");
 		let page = 0;
 		const pages = Math.ceil(diff.length / 10);
-		while (this.run === run) {
+		while (this.generation === generation) {
 			const actions = before === undefined ? [KEEP] : [KEEP, DISCARD];
 			if (page > 0) actions.push("Previous page");
 			if (page + 1 < pages) actions.unshift("Next page");
@@ -200,7 +229,8 @@ export class ChangeReview {
 						? `Keep ${selected} without staging?`
 						: `Restore ${selected} to its contents before the first tool change? Keep a local backup beside the file and clear older undo checkpoints.`;
 				if (!(await ui.confirm(action, message))) return;
-				if (this.run !== run || !matchesRepository(ctx.cwd, run) || !fresh(selected, change)) return stale();
+				if (this.generation !== generation || !matchesRepository(ctx.cwd, run) || !fresh(selected, change))
+					return stale();
 				const path = join(run.root, selected);
 				if (action === DISCARD && before !== undefined) {
 					if (!restore(run, path, before, after, ctx, this.onDiscard)) return;
@@ -210,6 +240,13 @@ export class ChangeReview {
 			}
 		}
 	}
+}
+
+function hasChanges(run: Run): boolean {
+	for (const entry of run.entries.values()) {
+		if (entry.kind === "verified" && entry.change.before !== entry.change.after.text) return true;
+	}
+	return false;
 }
 
 function matchesRepository(cwd: string, run: Run): boolean {

@@ -59,6 +59,17 @@ const INITIAL_GIT_SHA = "1".repeat(40);
 const HOST_CWD = "/tmp/lyra-host-checkout";
 const ISOLATED_CWD = "/tmp/lyra-isolated-checkout-1";
 
+const DEFAULT_MODEL = {
+	provider: "anthropic",
+	id: "claude-sonnet-4-5",
+	api: "anthropic-messages",
+	baseUrl: "https://api.anthropic.com",
+	input: ["text"],
+	cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+	contextWindow: 200_000,
+	maxTokens: 8192,
+};
+
 function makeExtensionContext(flow?: Flow, signal?: AbortSignal): ExtensionContext {
 	const sessionManager = SessionManager.inMemory(HOST_CWD);
 	const pi = {
@@ -72,7 +83,9 @@ function makeExtensionContext(flow?: Flow, signal?: AbortSignal): ExtensionConte
 		hasUI: true,
 		signal,
 		sessionManager,
-		modelRegistry: { getAvailable: () => [] },
+		model: DEFAULT_MODEL,
+		scopedModels: [],
+		modelRegistry: { getAvailable: () => [DEFAULT_MODEL] },
 		ui: { notify: vi.fn() },
 	} as unknown as ExtensionContext;
 }
@@ -899,6 +912,9 @@ describe("nightshift executor integration with Docker sandbox", () => {
 			}
 			if (cmd === "git rev-parse --verify HEAD") {
 				return { code: 0, stdout: `${INITIAL_GIT_SHA}\n`, stderr: "", truncated: false, aborted: false };
+			}
+			if (cmd.includes("ls-files") && cmd.includes("sha256")) {
+				return { code: 0, stdout: `${"1".repeat(64)}\n`, stderr: "", truncated: false, aborted: false };
 			}
 			if (cmd === "git status --porcelain") {
 				return { code: 0, stdout: " M src/app.ts\n", stderr: "", truncated: false, aborted: false };

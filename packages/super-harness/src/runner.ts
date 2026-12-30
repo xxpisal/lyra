@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rmdir } from "node:fs/promises";
+import { mkdtemp, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -53,7 +53,7 @@ import { shellInterrupted } from "./recovery.ts";
 import type { HarnessRegistry } from "./registry.ts";
 import { type RequestRouting, routeRequests, unsafeFailure } from "./routing.ts";
 import { resolveToolLoadout } from "./schema.ts";
-import { ONLY_MESSAGE, SpecialistSession } from "./specialists.ts";
+import { agyAttemptFor, formatAgyTimeout, ONLY_MESSAGE, SpecialistSession } from "./specialists.ts";
 import type {
 	ContextPolicySpec,
 	ForbiddenImportRule,
@@ -174,9 +174,15 @@ function recordToolUsage(
 	usage.repeatedReads = (usage.repeatedReads ?? 0) + repeatedReads;
 }
 
+export type WorkerDestination = Pick<Model<Api>, "provider" | "id" | "api" | "baseUrl">;
+
 export interface RunSubHarnessOptions {
+	/** Per-harness physical destinations approved before queuing autonomous work. */
+	approvedModels?: ReadonlyMap<string, WorkerDestination>;
 	/** Working directory for the sub-harness session. Default: `process.cwd()`. */
 	cwd?: string;
+	/** Optional scoped per-run scratch directory where native workers may write temporary scripts. */
+	scratchDir?: string;
 	/** Global Pi agent directory. Default: `getAgentDir()`. */
 	agentDir?: string;
 	/** Shared ModelRuntime (auth + model catalog) from the parent session. */
@@ -259,6 +265,24 @@ function resolveTierModelId(
 
 function hasFiniteBudget(budget: TokenBudgetSpec | undefined): boolean {
 	return (budget?.maxTotalTokens ?? Infinity) !== Infinity || (budget?.maxCostUsd ?? Infinity) !== Infinity;
+}
+
+export function sameDestination(a: WorkerDestination, b: WorkerDestination): boolean {
+	return a.provider === b.provider && a.id === b.id && a.api === b.api && a.baseUrl === b.baseUrl;
+}
+
+/** Resolve tier and spec overrides exactly as at dispatch, without adaptive routing. */
+export function resolveWorkerDestination(
+	spec: SubHarnessSpec,
+	options: RunSubHarnessOptions,
+	routing: RequestRouting,
+): Model<Api> | undefined {
+	const model = resolveSpecModel(spec, "", { ...options, performance: undefined }, routing, undefined);
+	if (!model || model.api === "pi-virtual") return;
+	const available = options.modelRuntime?.getAvailableSnapshot() ?? options.modelRegistry?.getAvailable();
+	if (!available?.some((candidate) => sameDestination(candidate, model))) return;
+	if (routing.scopedModels?.length && !routing.scopedModels.some((item) => sameDestination(item.model, model))) return;
+	return model;
 }
 
 function resolveSpecModel(
@@ -671,6 +695,11 @@ interface Reservation {
 
 const reservations = new WeakMap<RequestRouting["remaining"], Set<Reservation>>();
 
+/** Include standalone workers such as council when admitting unrelated session commands. */
+export function hasPendingWorkers(remaining: RequestRouting["remaining"]): boolean {
+	return Boolean(reservations.get(remaining)?.size);
+}
+
 async function withParentBudget<T>(
 	options: RunSubHarnessOptions,
 	run: (child: BudgetedOptions) => Promise<T>,
@@ -734,6 +763,9 @@ interface PhaseSources {
 // Guardrail callbacks outlive the first prompt when a session is pooled.
 const policyBlocks = new WeakSet<AgentSession>();
 
+// Track auto-created per-run scratch dirs so they are always removed on dispose.
+const autoScratchDirs = new WeakMap<AgentSession, string>();
+
 // Idle warming can outlive a prompt. Keep only the latest parent budget check for that timer.
 const warmingBudgets = new WeakMap<AgentSession, RequestRouting["remaining"]>();
 
@@ -771,7 +803,7 @@ async function createWorkerSession(
 	model: Model<Api>,
 	thinkingLevel: ThinkingLevel | undefined,
 	resolvedTools: string[],
-	{ accountProvider, modelRuntime }: RunSubHarnessOptions,
+	{ accountProvider, modelRuntime, scratchDir }: RunSubHarnessOptions,
 	sandboxTools?: ToolDefinition[],
 ): Promise<AgentSession> {
 	let session: AgentSession | undefined;
@@ -803,6 +835,7 @@ async function createWorkerSession(
 				harnessId: spec.id,
 				// Only sandbox operations can safely resolve worker paths and symlinks.
 				cwd: sandboxTools ? undefined : cwd,
+				allowedWriteRoots: sandboxTools || !scratchDir ? undefined : [scratchDir],
 				permissionGate: spec.permissionGate,
 				qualityGate: spec.qualityGate,
 				inputFirewall: spec.inputFirewall,
@@ -992,8 +1025,11 @@ async function runRequest(
 	const adapted =
 		pinnedThinkingLevel() || spec.thinkingLevel ? { level: inherited, task } : adaptThinkingLevel(task, inherited);
 	const thinkingLevel = adapted.level;
-	const model = resolveSpecModel(spec, task, options, routing, thinkingLevel);
-	if (!model) {
+	const approved = options.approvedModels?.get(spec.id);
+	const model = options.approvedModels
+		? resolveWorkerDestination(spec, options, routing)
+		: resolveSpecModel(spec, task, options, routing, thinkingLevel);
+	if (!model || (options.approvedModels && (!routing.pinned || !approved || !sameDestination(model, approved)))) {
 		recovery.blocked = true;
 		const failed: SubHarnessRunResult = {
 			kind: "failed",
@@ -1128,7 +1164,16 @@ async function runRequest(
 			}
 		}
 
+		let autoScratchDir: string | undefined;
 		if (!session) {
+			if (
+				!usePool &&
+				!matchedSandboxTools &&
+				!options.scratchDir &&
+				(resolvedTools.includes("write") || resolvedTools.includes("edit"))
+			) {
+				autoScratchDir = await mkdtemp(join(tmpdir(), "lyra-scratch-"));
+			}
 			session = await createWorkerSession(
 				spec,
 				cwd,
@@ -1137,7 +1182,7 @@ async function runRequest(
 				model,
 				thinkingLevel,
 				resolvedTools,
-				options,
+				autoScratchDir ? { ...options, scratchDir: autoScratchDir } : options,
 				matchedSandboxTools,
 			);
 
@@ -1145,6 +1190,8 @@ async function runRequest(
 				options.sessionPool.set(spec.id, options.sessionKey, session, modelKey, cwd, poolConfig);
 			}
 		}
+		// Attach cleanup reference on the session object when auto-created so finally always removes it.
+		if (autoScratchDir) autoScratchDirs.set(session, autoScratchDir);
 	} catch (error) {
 		releasePoolKey?.();
 		if (matchedSandboxTools) {
@@ -1202,7 +1249,7 @@ async function runRequest(
 	let omittedTokens = 0;
 	const compaction = settingsManager.getCompactionSettings(model);
 	// Warming bypasses sessionStream. Reconcile pooled timers before prompting, even if admission fails.
-	const warming = hasFiniteBudget(remaining()) ? "off" : settingsManager.getCacheWarmingMode();
+	const warming = routing.pinned || hasFiniteBudget(remaining()) ? "off" : settingsManager.getCacheWarmingMode();
 	if (warming === "off") warmingBudgets.delete(session);
 	else warmingBudgets.set(session, routing.remaining);
 	if (session.settingsManager.getCacheWarmingMode() !== warming) session.setCacheWarmingMode(warming);
@@ -1212,7 +1259,7 @@ async function runRequest(
 		onEvent: options.onEvent,
 		confirm: options.confirm,
 		preventSummary() {
-			return !compaction.enabled || hasFiniteBudget(remaining());
+			return !!routing.pinned || !compaction.enabled || hasFiniteBudget(remaining());
 		},
 		transform(messages) {
 			const pressure = underPressure(remaining(), lastUsage);
@@ -1306,6 +1353,8 @@ async function runRequest(
 	);
 
 	registry.sessionStream = (...args) => {
+		if (approved && !sameDestination(args[0], approved))
+			throw new Error("Worker destination changed after confirmation");
 		const available = remaining();
 		budgetError = checkRequestBudget(available);
 		if (budgetError) throw new Error(budgetError);
@@ -1551,6 +1600,11 @@ async function runRequest(
 		options.signal?.removeEventListener("abort", onAbort);
 		if (!usePool) {
 			session.dispose();
+			const scratch = autoScratchDirs.get(session);
+			if (scratch) {
+				autoScratchDirs.delete(session);
+				await rm(scratch, { recursive: true, force: true }).catch(() => {});
+			}
 		} else if (options.signal?.aborted && options.sessionKey && options.sessionPool) {
 			options.sessionPool.delete(spec.id, options.sessionKey);
 		} else {
@@ -1708,12 +1762,14 @@ export class SubHarnessRunner {
 		};
 		const blocked = check() ?? checkAgyTask(task.task);
 		if (blocked) return reject(blocked);
+		const attempt = agyAttemptFor(signal);
+		if (!attempt) return reject("AGY requires an exclusive session permit.");
 		const executable = findAgy(cwd);
 		if (!executable) return reject(AGY_MISSING);
 		try {
 			const approved = await agy.confirm(
 				"Run this external AGY task?",
-				`${AGY_NOTICE}\nExecutable: ${executable}\nWorkspace: ${cwd}\nExact task:\n${task.task}`,
+				`${AGY_NOTICE}\nExecutable: ${executable}\nWorkspace: ${cwd}\nActivity: ${attempt.state}. Wall timeout: ${formatAgyTimeout(attempt.timeoutMs)}. Use /agy cancel to stop.\nExact task:\n${task.task}`,
 				signal,
 			);
 			if (signal.aborted) return reject();

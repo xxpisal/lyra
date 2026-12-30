@@ -4,7 +4,10 @@ import { redactSecrets } from "../secrets.ts";
 import { ready } from "./board.ts";
 import { captureBranch, type Flow, liveBatches, load, MAX_EVIDENCE, save, type Task } from "./state.ts";
 
-export type RunTask = (task: Task, ctx: ExtensionContext) => Promise<{ ok: boolean; evidence: string[] }>;
+export type RunTask = {
+	(task: Task, ctx: ExtensionContext): Promise<{ ok: boolean; evidence: string[] }>;
+	prepare?(ctx: ExtensionContext): { description: string; unchanged(): boolean; run: RunTask } | undefined;
+};
 
 export type NightshiftOptions = {
 	/** Optional session concurrency policy cap (e.g. `() => specialistSession.limit`). Clamped to 1..8. */
@@ -47,7 +50,7 @@ export function registerNightshift(pi: ExtensionAPI, run: RunTask, options?: Nig
 					ctx.ui.notify(`${parsed.message}\n${NIGHTSHIFT_USAGE}`, "warning");
 					return;
 				case "preview":
-					handlePreview(ctx, parsed.concurrency, liveBatches.has(pi), options);
+					handlePreview(run, ctx, parsed.concurrency, liveBatches.has(pi), options);
 					return;
 				case "run":
 					await handleRun(pi, run, ctx, parsed.concurrency, options);
@@ -58,6 +61,7 @@ export function registerNightshift(pi: ExtensionAPI, run: RunTask, options?: Nig
 }
 
 function handlePreview(
+	run: RunTask,
 	ctx: ExtensionCommandContext,
 	requestedConcurrency: number,
 	activeBatch: boolean,
@@ -83,6 +87,9 @@ function handlePreview(
 	const lines = [
 		`Nightshift preview (dry run; no tasks dispatched) | mode: ${flow.mode} | approved: ${flow.approved ? "yes" : "no"} | archived: ${flow.archived ? "yes" : "no"} | concurrency: ${requestedConcurrency}/${policyLimit}`,
 	];
+	const plan = run.prepare?.(ctx);
+	if (plan) lines.push(plan.description);
+	else if (run.prepare) blockers.push("worker destinations unavailable");
 	if (blockers.length > 0) {
 		lines.push(`Not runnable: ${blockers.join("; ")}.`);
 	}
@@ -146,9 +153,12 @@ async function handleRun(
 	}
 
 	const sameBranch = captureBranch(ctx);
+	const plan = run.prepare?.(ctx);
+	if (run.prepare && !plan) return ctx.ui.notify("Worker destinations unavailable. No dispatch.", "warning");
+	const dispatch = plan?.run ?? run;
 	const confirmed = await ctx.ui.confirm(
 		`Run /nightshift batch (${batch.length} task${batch.length === 1 ? "" : "s"}, concurrency ${requestedConcurrency})?`,
-		formatConfirmBody(batch, requestedConcurrency, policyLimit),
+		[plan?.description, formatConfirmBody(batch, requestedConcurrency, policyLimit)].filter(Boolean).join("\n"),
 		ctx.signal ? { signal: ctx.signal } : undefined,
 	);
 	if (!confirmed || ctx.signal?.aborted) {
@@ -174,16 +184,13 @@ async function handleRun(
 	}
 
 	const freshBatch = ready(freshFlow, requestedConcurrency);
-	if (!sameBranch() || !sameBatch(batch, freshBatch)) {
+	if ((plan && !plan.unchanged()) || !sameBranch() || !sameBatch(batch, freshBatch)) {
 		ctx.ui.notify(
-			"Session, branch or eligible tasks changed during confirmation; cancelled /nightshift without dispatching. Re-run /nightshift run to review the updated batch.",
+			"Session, branch or eligible tasks changed, or worker destinations changed during confirmation; cancelled /nightshift without dispatching. Re-run /nightshift run to review the updated batch.",
 			"warning",
 		);
 		return;
 	}
-
-	const batchIds = new Set(freshBatch.map((task) => task.id));
-	const dispatchedById = new Map(freshBatch.map((task) => [task.id, cloneTask(task, "running")]));
 
 	liveBatches.add(pi);
 	// Abort can finish the command before a worker stops touching its workspace.
@@ -194,32 +201,56 @@ async function handleRun(
 	const trackedRun: RunTask = async (task, context) => {
 		pending++;
 		try {
-			return await run(task, context);
+			return await dispatch(task, context);
 		} finally {
 			release();
 		}
 	};
 	try {
-		const dispatchedFlow: Flow = {
-			...freshFlow,
-			tasks: freshFlow.tasks.map((task) => (batchIds.has(task.id) ? { ...task, status: "running" } : task)),
-		};
-		if (!trySave(pi, dispatchedFlow, ctx)) return;
-
-		const dispatchSessionId = ctx.sessionManager.getSessionId();
-		const dispatchLeafId = ctx.sessionManager.getLeafId();
-
-		const outcomes = await Promise.all(
-			freshBatch.map((task) => runSingleTask(cloneTask(task, "running"), ctx, trackedRun)),
-		);
-
-		persistOutcomes(pi, ctx, outcomes, dispatchedById, dispatchSessionId, dispatchLeafId);
+		await dispatchWave(pi, ctx, freshFlow, freshBatch, trackedRun);
 	} finally {
 		release();
 	}
 }
 
-async function runSingleTask(task: Task, ctx: ExtensionContext, run: RunTask): Promise<TaskOutcome> {
+/** Dispatch an already confirmed wave under the caller's live batch lock. */
+export async function dispatchWave(
+	pi: ExtensionAPI,
+	ctx: ExtensionCommandContext,
+	freshFlow: Flow,
+	freshBatch: Task[],
+	run: RunTask,
+	owner: "nightshift" | "autopilot" = "nightshift",
+): Promise<boolean> {
+	const batchIds = new Set(freshBatch.map((task) => task.id));
+	const dispatchedById = new Map(freshBatch.map((task) => [task.id, cloneTask(task, "running")]));
+
+	const dispatchedFlow: Flow = {
+		...freshFlow,
+		tasks: freshFlow.tasks.map((task) => (batchIds.has(task.id) ? { ...task, status: "running" } : task)),
+	};
+	if (!trySave(pi, dispatchedFlow, ctx)) return false;
+
+	const dispatchSessionId = ctx.sessionManager.getSessionId();
+	const dispatchLeafId = ctx.sessionManager.getLeafId();
+
+	const outcomes = await Promise.all(
+		freshBatch.map((task) => runSingleTask(cloneTask(task, "running"), ctx, run, owner)),
+	);
+
+	if (owner === "autopilot" && ctx.sessionManager.getLeafId() !== dispatchLeafId) {
+		ctx.ui.notify("Branch changed; discarded stale results. Inspect /board before reconciling.", "warning");
+		return false;
+	}
+	return persistOutcomes(pi, ctx, outcomes, dispatchedById, dispatchSessionId, dispatchLeafId, owner);
+}
+
+async function runSingleTask(
+	task: Task,
+	ctx: ExtensionContext,
+	run: RunTask,
+	owner: "nightshift" | "autopilot",
+): Promise<TaskOutcome> {
 	const signal = ctx.signal;
 	if (signal?.aborted) {
 		return { kind: "interrupted", taskId: task.id };
@@ -234,8 +265,9 @@ async function runSingleTask(task: Task, ctx: ExtensionContext, run: RunTask): P
 			: { kind: "error", taskId: task.id, error };
 	}
 
-	if (!signal) {
-		return settleRunPromise(task.id, runPromise);
+	// Background commands can wait for actual shutdown before releasing the shared lock.
+	if (!signal || owner === "autopilot") {
+		return settleRunPromise(task.id, runPromise, signal);
 	}
 
 	let onAbort: (() => void) | undefined;
@@ -283,13 +315,14 @@ function persistOutcomes(
 	dispatchedById: Map<string, Task>,
 	dispatchSessionId: string,
 	dispatchLeafId: string | null,
-): void {
+	owner: "nightshift" | "autopilot",
+): boolean {
 	if (ctx.sessionManager.getSessionId() !== dispatchSessionId || !branchHasEntry(ctx, dispatchLeafId)) {
 		ctx.ui.notify(
 			"Discarded stale /nightshift results because the session or branch changed while tasks were running.",
 			"warning",
 		);
-		return;
+		return false;
 	}
 
 	const latestFlow = load(ctx);
@@ -298,7 +331,7 @@ function persistOutcomes(
 			"Discarded stale /nightshift results because the plan was archived while tasks were running.",
 			"warning",
 		);
-		return;
+		return false;
 	}
 
 	const outcomeById = new Map(outcomes.map((outcome) => [outcome.taskId, outcome]));
@@ -337,13 +370,17 @@ function persistOutcomes(
 
 	if (reviewIds.length === 0 && blockedIds.length === 0) {
 		ctx.ui.notify(`Discarded stale /nightshift results for task(s): ${staleIds.join(", ")}.`, "warning");
-		return;
+		return false;
 	}
 
 	const updatedFlow: Flow = { ...latestFlow, tasks: nextTasks };
-	if (!trySave(pi, updatedFlow, ctx)) return;
+	if (!trySave(pi, updatedFlow, ctx)) return false;
 
-	const lines = ["Nightshift batch finished (single bounded batch; no automatic continuation or auto-merge)."];
+	const lines = [
+		owner === "autopilot"
+			? "Mission wave finished (no auto-merge)."
+			: "Nightshift batch finished (single bounded batch; no automatic continuation or auto-merge).",
+	];
 	if (reviewIds.length > 0) {
 		lines.push(`Review (awaiting human /board accept): ${reviewIds.join(", ")}`);
 	}
@@ -359,6 +396,7 @@ function persistOutcomes(
 
 	const level = blockedIds.length > 0 || staleIds.length > 0 || interruptedIds.length > 0 ? "warning" : "info";
 	ctx.ui.notify(lines.join("\n"), level);
+	return level === "info";
 }
 
 function resolveTaskTransition(outcome: TaskOutcome): {
@@ -403,7 +441,7 @@ function resolveTaskTransition(outcome: TaskOutcome): {
 	}
 }
 
-function collectPreconditionBlockers(flow: Flow, ctx: ExtensionCommandContext, activeBatch: boolean): string[] {
+export function collectPreconditionBlockers(flow: Flow, ctx: ExtensionCommandContext, activeBatch: boolean): string[] {
 	const blockers: string[] = [];
 	if (flow.archived) blockers.push("plan is archived");
 	if (flow.mode !== "autonomous") blockers.push(`mode is "${flow.mode}" (requires "autonomous")`);
@@ -463,7 +501,7 @@ function parseConcurrency(raw: string): { ok: true; value: number } | { ok: fals
 	return { ok: true, value: Number(token) };
 }
 
-function resolvePolicyLimit(options?: NightshiftOptions): number {
+export function resolvePolicyLimit(options?: NightshiftOptions): number {
 	const raw = typeof options?.maxConcurrency === "function" ? options.maxConcurrency() : options?.maxConcurrency;
 	if (raw === undefined || raw === Number.POSITIVE_INFINITY) return MAX_CONCURRENCY;
 	if (Number.isNaN(raw) || raw < 1) return 0;
@@ -480,7 +518,7 @@ function formatConfirmBody(batch: Task[], requestedConcurrency: number, policyLi
 	].join("\n");
 }
 
-function formatBatchTask(task: Task): string {
+export function formatBatchTask(task: Task): string {
 	return `- ${task.id}: ${task.title} | areas: ${task.areas.join(", ")}`;
 }
 
@@ -522,7 +560,7 @@ function cloneTask(task: Task, status: Task["status"]): Task {
 	};
 }
 
-function sameBatch(a: Task[], b: Task[]): boolean {
+export function sameBatch(a: Task[], b: Task[]): boolean {
 	if (a.length !== b.length) return false;
 	for (let i = 0; i < a.length; i++) {
 		if (!sameTaskDefinition(a[i], b[i])) return false;

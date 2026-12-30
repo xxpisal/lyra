@@ -246,6 +246,26 @@ describe("session-wide specialist scheduling", () => {
 });
 
 describe("AGY authorization", () => {
+	it("enforces session deny on direct and routed calls without blocking native work", async () => {
+		const { session, runner, options, confirm } = setup();
+		session.mode = "on";
+		const release = await session.acquire("general", session.signal);
+		const pending = runner.execute(single, options);
+		await setImmediate();
+		expect(session.agyStatus).toBe("queued");
+		session.agyPermission = "deny";
+		expect((await pending).results[0].kind).toBe("aborted");
+		release?.();
+		session.cancelAgy();
+		for (const origin of ["direct", "router"] as const) {
+			const outcome = await runner.execute(single, { ...options, agy: { ...options.agy, origin } });
+			expect(outcome.results[0].kind).toBe("aborted");
+		}
+		expect(confirm).not.toHaveBeenCalled();
+		expect(spawn).not.toHaveBeenCalled();
+		expect((await runner.execute({ kind: "single", task: native }, options)).results[0].kind).toBe("completed");
+	});
+
 	it("requires a trusted session runner, the external preset and explicit permission", async () => {
 		const { runner, options, confirm } = setup();
 		const restricted = new SubHarnessRunner(new HarnessRegistry({ ...options, allowedTools: new Set(["read"]) }));
@@ -340,6 +360,39 @@ describe("AGY authorization", () => {
 });
 
 describe.skipIf(process.platform === "win32")("AGY subprocess via the session runner", () => {
+	it("keeps each admitted timeout fixed through consent and holds the permit until close", async () => {
+		const { session, runner, options, confirm } = setup();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			session.agyTimeoutMs = 900_000;
+			const child = new MockChild();
+			spawn.mockReturnValue(child);
+			confirm.mockImplementationOnce(async () => {
+				expect(session.agyStatus).toBe("pending (limit 15m)");
+				session.agyTimeoutMs = 60_000;
+				return true;
+			});
+			const result = runner.execute(single, options);
+			await setImmediate();
+			expect(spawn.mock.calls[0][1]).toContain("15m");
+			expect(session.agyStatus).toBe("running (limit 15m)");
+			vi.advanceTimersByTime(899_999);
+			expect(child.stdout.destroyed).toBe(false);
+			vi.advanceTimersByTime(1);
+			expect(session.agyStatus).toBe("stopping (limit 15m)");
+			expect(session.externalActive).toBe(true);
+			child.emit("close", null);
+			expect((await result).results[0]).toMatchObject({ kind: "failed", error: expect.stringContaining("15m") });
+			expect(session.agyStatus).toBe("idle");
+			reply('{"status":"SUCCESS","response":"ok"}');
+			await runner.execute(single, options);
+			expect(spawn.mock.calls[1][1]).toContain("1m");
+			expect(confirm).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("binds router approval to the exact text shown, even if the caller reuses the request", async () => {
 		const { session, runner, options, confirm } = setup();
 		session.mode = "only";
@@ -373,7 +426,7 @@ describe.skipIf(process.platform === "win32")("AGY subprocess via the session ru
 		const outcome = await runner.execute({ kind: "chain", steps: [native, { ...external, task }] }, options);
 		expect(confirm).toHaveBeenCalledOnce();
 		expect(confirm.mock.calls[0][1]).toBe(
-			`${agy.AGY_NOTICE}\nExecutable: ${executable}\nWorkspace: ${options.cwd}\nExact task:\n${task}`,
+			`${agy.AGY_NOTICE}\nExecutable: ${executable}\nWorkspace: ${options.cwd}\nActivity: pending. Wall timeout: 5m. Use /agy cancel to stop.\nExact task:\n${task}`,
 		);
 		expect(spawn).toHaveBeenCalledOnce();
 		const [path, args, config] = spawn.mock.calls[0];

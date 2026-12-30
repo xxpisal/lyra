@@ -21,6 +21,12 @@ const maxTurns = 4;
 const testFlags = ["--test", "--experimental-test-isolation=none", "--test-reporter=tap", "--"];
 const controls = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
+export interface ProofWorkflow {
+	showContract(ctx: ExtensionContext): boolean;
+	setContract(args: string, ctx: ExtensionContext): boolean;
+	start(action: Run["action"], ctx: ExtensionContext): Promise<void>;
+}
+
 interface Contract {
 	cwd: string;
 	root: string;
@@ -119,7 +125,7 @@ export function registerProofWorkflow(
 	pi: ExtensionAPI,
 	canRun: () => boolean,
 	beginTest: ReturnType<typeof registerRecovery>["beginProofTest"],
-): void {
+): ProofWorkflow {
 	let contract: Contract | undefined;
 	let run: Run | undefined;
 	// Remain closed to other tools even after cancellation, until Pi settles the agent.
@@ -148,27 +154,40 @@ export function registerProofWorkflow(
 	pi.on("session_tree", reset);
 	pi.on("session_shutdown", reset);
 
+	function showContract(ctx: ExtensionContext): boolean {
+		const task = contract && inScope(contract, ctx) ? contract : undefined;
+		ctx.ui.notify(task ? `${task.description}\n${task.status}` : contractUsage, "info");
+		return !!task;
+	}
+
+	function canChangeContract(ctx: ExtensionContext): boolean {
+		if (!run && ctx.isIdle() && !ctx.hasPendingMessages() && interactive(ctx)) return true;
+		ctx.ui.notify("Contracts require an idle, trusted interactive session.", "warning");
+		return false;
+	}
+
+	function setContract(args: string, ctx: ExtensionContext): boolean {
+		if (!canChangeContract(ctx)) return false;
+		const next = parseContract(args, ctx);
+		if (!next) {
+			ctx.ui.notify(`${contractUsage}\nUse existing JS/TS files and a .test or .spec file.`, "warning");
+			return false;
+		}
+		contract = next;
+		ctx.ui.notify(`${next.description}\nShared with the agent on matching tasks. ${proofUsage}`, "info");
+		return true;
+	}
+
 	pi.registerCommand("contract", {
 		description: contractUsage,
 		async handler(args, ctx) {
 			const action = args.trim();
-			if (!action || action === "status") {
-				const task = contract && inScope(contract, ctx) ? contract : undefined;
-				ctx.ui.notify(task ? `${task.description}\n${task.status}` : contractUsage, "info");
-				return;
-			}
-			if (run || !ctx.isIdle() || ctx.hasPendingMessages() || !interactive(ctx)) {
-				return ctx.ui.notify("Contracts require an idle, trusted interactive session.", "warning");
-			}
-			if (action === "clear") {
+			if (!action || action === "status") showContract(ctx);
+			else if (action !== "clear") setContract(args, ctx);
+			else if (canChangeContract(ctx)) {
 				contract = undefined;
-				return ctx.ui.notify("Contract cleared.", "info");
+				ctx.ui.notify("Contract cleared.", "info");
 			}
-			const next = parseContract(args, ctx);
-			if (!next)
-				return ctx.ui.notify(`${contractUsage}\nUse existing JS/TS files and a .test or .spec file.`, "warning");
-			contract = next;
-			ctx.ui.notify(`${next.description}\nShared with the agent on matching tasks. ${proofUsage}`, "info");
 		},
 	});
 
@@ -180,31 +199,36 @@ export function registerProofWorkflow(
 				if (run) stop(run);
 				return;
 			}
+			if (action === "fix" || action === "repro") return start(action, ctx);
 			if (!contract || !inScope(contract, ctx)) return ctx.ui.notify(contractUsage, "warning");
 			if (action === "status") return ctx.ui.notify(contract.status, "info");
-			if (action !== "fix" && action !== "repro") return ctx.ui.notify(proofUsage, "warning");
-			if (run) return ctx.ui.notify("Proof already running.", "warning");
-			if (
-				!ctx.isIdle() ||
-				ctx.hasPendingMessages() ||
-				!canRun() ||
-				!/^node(?:\.exe)?$/i.test(basename(process.execPath))
-			) {
-				return ctx.ui.notify("Proof requires Node, no pending work and available budget.", "warning");
-			}
-			run = {
-				task: contract,
-				ctx,
-				controller: new AbortController(),
-				action,
-				leaf: ctx.sessionManager.getLeafId(),
-				source: readFileSync(join(contract.root, contract.source)),
-				test: readFileSync(join(contract.root, contract.test)),
-				failures: new Set(),
-			};
-			await check(run);
+			ctx.ui.notify(proofUsage, "warning");
 		},
 	});
+
+	async function start(action: Run["action"], ctx: ExtensionContext): Promise<void> {
+		if (!contract || !inScope(contract, ctx)) return ctx.ui.notify(contractUsage, "warning");
+		if (run) return ctx.ui.notify("Proof already running.", "warning");
+		if (
+			!ctx.isIdle() ||
+			ctx.hasPendingMessages() ||
+			!canRun() ||
+			!/^node(?:\.exe)?$/i.test(basename(process.execPath))
+		) {
+			return ctx.ui.notify("Proof requires Node, no pending work and available budget.", "warning");
+		}
+		run = {
+			task: contract,
+			ctx,
+			controller: new AbortController(),
+			action,
+			leaf: ctx.sessionManager.getLeafId(),
+			source: readFileSync(join(contract.root, contract.source)),
+			test: readFileSync(join(contract.root, contract.test)),
+			failures: new Set(),
+		};
+		await check(run);
+	}
 
 	function valid(current: Run, ctx: ExtensionContext): boolean {
 		const { task } = current;
@@ -452,4 +476,6 @@ export function registerProofWorkflow(
 		current.leaf = ctx.sessionManager.getLeafId();
 		setImmediate(() => void check(current));
 	});
+
+	return { showContract, setContract, start };
 }

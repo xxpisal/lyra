@@ -21,12 +21,21 @@ import {
 	unverifiedFactorySummary,
 } from "../factory.ts";
 import { checkRequestBudget, isPathInsideWorkspace } from "../guardrails.ts";
+import type { MutationCheckResult } from "../mutation-check.ts";
 import type { Performance } from "../performance.ts";
 import type { HarnessRegistry } from "../registry.ts";
-import type { RequestRouting } from "../routing.ts";
-import type { RunSubHarnessOptions, SubHarnessRunner } from "../runner.ts";
+import { pinRouting, type RequestRouting } from "../routing.ts";
+import {
+	type RunSubHarnessOptions,
+	resolveWorkerDestination,
+	type SubHarnessRunner,
+	sameDestination,
+	type WorkerDestination,
+} from "../runner.ts";
 import { resolveToolLoadout } from "../schema.ts";
+import { redactSecrets } from "../secrets.ts";
 import type { SpecialistSession } from "../specialists.ts";
+import { runSpeculativeBestOfN, type SpeculativeSelection } from "../speculative.ts";
 import type {
 	InvokeHarnessOutcome,
 	InvokeHarnessRequest,
@@ -42,7 +51,7 @@ import {
 } from "../verify-detect.ts";
 import { sanitizeBoundedText } from "../worker-reports.ts";
 import { isolateParallel, type WorkspaceSwitch } from "../workspaces.ts";
-import { type Flow, load, type Task } from "./state.ts";
+import { captureBranch, type Flow, load, type Task } from "./state.ts";
 
 export interface ExecuteResult {
 	ok: boolean;
@@ -79,9 +88,13 @@ export interface NightshiftExecutorDeps {
 	isolateWorkspace?: (cwd: string, count: number) => Promise<string[]>;
 	/** Project verification command detector; defaults to `detectProjectVerification`. */
 	detectVerification?: (cwd: string) => DetectedVerifyCommand[];
+	/** Optional mutation check invoked after integration checks pass; surviving mutations block acceptance. */
+	mutationCheck?: (workspacePath: string, commands: readonly DetectedVerifyCommand[]) => Promise<MutationCheckResult>;
 	sessionLimitMessage?: () => string | undefined;
 	addUsage?: (usage: SubHarnessUsage) => void;
 	maxFixRounds?: number;
+	/** Additional mission constraints, never a replacement for normal admission. */
+	mission?: { head: string; check: () => string | undefined; workspaces: Set<string> };
 	agentDir?: string;
 	modelRuntime?: ModelRuntime;
 	settingsManager?: SettingsManager;
@@ -103,15 +116,96 @@ const MAX_CHANGED_FILES_SHOWN = 12;
 const GIT_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 const REQUIRED_HARNESSES = ["coding", "verify", "reviewer"] as const;
 
-/**
- * Create a bounded, fail-closed nightshift worker adapter bound to Lyra's extension dependencies.
- * Runs one confirmed AFK task in an isolated checkout + sandbox through fresh TDD implementation,
- * independent verification, fresh review, and sandboxed integration checks.
- */
-export function createExecutor(
+interface DestinationPlan {
+	models: ReadonlyMap<string, WorkerDestination>;
+	description: string;
+	unchanged(): boolean;
+}
+
+/** Snapshot scalar identities, not mutable registry, environment or policy references. */
+export function resolveDestinations(deps: NightshiftExecutorDeps, ctx: ExtensionContext): DestinationPlan | undefined {
+	const resolveModel = (id: string) => {
+		const spec = deps.registry?.get(id);
+		if (spec?.id !== id) return;
+		return resolveWorkerDestination(
+			spec,
+			{
+				modelRuntime: deps.modelRuntime,
+				modelRegistry: ctx.modelRegistry,
+				defaultModel: ctx.model,
+				modelTiers: deps.modelTiers,
+			},
+			pinRouting(deps.routing(ctx)),
+		);
+	};
+	const models = new Map<string, WorkerDestination>();
+	const lines = ["Worker destinations (no model fallback; calls may incur charges):"];
+	for (const id of REQUIRED_HARNESSES) {
+		const model = resolveModel(id);
+		if (!model) return;
+		const { provider, id: modelId, api, baseUrl } = model;
+		const label = `${provider}/${modelId}`;
+		if (!provider || !modelId || /[\p{C}\p{Z}]/u.test(label) || redactSecrets(label).redacted) return;
+		models.set(id, { provider, id: modelId, api, baseUrl });
+		lines.push(`${id}: ${label}`);
+	}
+	return {
+		models,
+		description: lines.join("\n"),
+		unchanged() {
+			for (const [id, approved] of models) {
+				const current = resolveModel(id);
+				if (!current || !sameDestination(current, approved)) return false;
+			}
+			return true;
+		},
+	};
+}
+
+/** Prepare a separate bound runner per confirmation; never store consent on the shared executor. */
+export function createExecutor(deps: NightshiftExecutorDeps, approved?: DestinationPlan) {
+	return Object.assign((task: Task, ctx: ExtensionContext) => executeWithDeps(task, ctx, deps, approved), {
+		prepare(ctx: ExtensionContext) {
+			const plan = resolveDestinations(deps, ctx);
+			if (!plan) return;
+			return { ...plan, run: (task: Task, context: ExtensionContext) => executeWithDeps(task, context, deps, plan) };
+		},
+	});
+}
+
+/** Run `count` (2..4) isolated speculative candidates in parallel and pick the best verified diff deterministically. */
+export async function executeSpeculative(
+	task: Task,
+	ctx: ExtensionContext,
 	deps: NightshiftExecutorDeps,
-): (task: Task, ctx: ExtensionContext) => Promise<ExecuteResult> {
-	return (task, ctx) => executeWithDeps(task, ctx, deps);
+	count = 2,
+): Promise<SpeculativeSelection> {
+	const total = Math.max(2, Math.min(4, Math.floor(count)));
+	const candidateIds = Array.from({ length: total }, (_, i) => `${task.id}-cand-${i + 1}`);
+	const runner = createExecutor(deps);
+	return runSpeculativeBestOfN({
+		candidateIds,
+		signal: ctx.signal,
+		async runCandidate(candidateId) {
+			const result = await runner(task, ctx);
+			const wsLine = result.evidence.find((line) => line.startsWith("workspace: "));
+			const workspacePath = wsLine ? wsLine.slice("workspace: ".length).split(" ")[0] : "";
+			const changesLine = result.evidence.find((line) => line.startsWith("changes: "));
+			const fileMatch = changesLine?.match(/(\d+)\s+file\(s\)/);
+			const changedFiles = fileMatch ? Number(fileMatch[1]) : 1;
+			const mutationPassed = result.evidence.some((line) => line.includes("Mutation killed"));
+			return {
+				candidateId,
+				workspacePath,
+				checksPassed: result.ok,
+				mutationPassed,
+				diffLines: result.evidence.join("\n").length,
+				changedFiles,
+				costUsd: 0,
+				evidence: result.evidence,
+			};
+		},
+	});
 }
 
 /**
@@ -133,6 +227,7 @@ async function executeWithDeps(
 	task: Task,
 	ctx: ExtensionContext,
 	deps: NightshiftExecutorDeps,
+	approved?: DestinationPlan,
 ): Promise<ExecuteResult> {
 	const signal = combineSignals(ctx.signal, deps.specialists.signal);
 	if (signal.aborted) {
@@ -145,21 +240,32 @@ async function executeWithDeps(
 	}
 
 	const { flow, routing, sandbox } = preflight;
+	const unchanged = captureBranch(ctx);
 	const releaseIsolation = deps.workspaces?.requireIsolation();
 	const evidence: string[] = [];
 
 	try {
+		const destinations = approved ?? resolveDestinations(deps, ctx);
+		if (!destinations || !destinations.unchanged())
+			return failClosed(["blocked: unavailable or changed worker destination"]);
 		const prepared = await prepareIsolatedWorkspace(ctx, deps, sandbox, signal);
 		if (!prepared.ok) {
 			return failClosed([prepared.reason]);
 		}
 
 		const { workspacePath, sandboxLabel, initialHead } = prepared;
+		if (deps.mission) {
+			if (initialHead !== deps.mission.head || deps.mission.workspaces.has(resolve(workspacePath))) {
+				return failClosed(["blocked: isolated checkout is reused or differs from the confirmed HEAD"]);
+			}
+			deps.mission.workspaces.add(resolve(workspacePath));
+		}
 		deps.workspaces?.remember([workspacePath], ctx);
 		evidence.push(`workspace: ${workspacePath} (retained for human review; no commit/merge/push)`);
 		evidence.push(`sandbox: ${sandboxLabel}`);
 
 		return await runTaskLoop({
+			destinations,
 			task,
 			flow,
 			routing,
@@ -168,6 +274,7 @@ async function executeWithDeps(
 			initialHead,
 			ctx,
 			deps,
+			unchanged,
 			signal,
 			evidence,
 		});
@@ -205,7 +312,7 @@ function validatePreflight(
 		return { ok: false, reason: `blocked: ${limitMessage}` };
 	}
 
-	const routing = deps.routing(ctx);
+	const routing = pinRouting(deps.routing(ctx));
 	const budgetError = checkRequestBudget(routing.remaining());
 	if (budgetError) {
 		return { ok: false, reason: `blocked: ${budgetError}` };
@@ -376,6 +483,7 @@ async function prepareIsolatedWorkspace(
 }
 
 interface LoopParams {
+	destinations: DestinationPlan;
 	task: Task;
 	flow: Flow;
 	routing: RequestRouting;
@@ -384,6 +492,7 @@ interface LoopParams {
 	initialHead: string;
 	ctx: ExtensionContext;
 	deps: NightshiftExecutorDeps;
+	unchanged: () => boolean;
 	signal: AbortSignal;
 	evidence: string[];
 }
@@ -394,13 +503,14 @@ async function runTaskLoop(params: LoopParams): Promise<ExecuteResult> {
 	const maxFixRounds = Number.isInteger(rawMaxFixRounds) && rawMaxFixRounds >= 0 ? rawMaxFixRounds : 0;
 	const factoryRun = startFactoryRun(maxFixRounds, workspacePath);
 	const runOptions = buildRunOptions(workspacePath, routing, sandbox, ctx, deps, signal);
+	runOptions.approvedModels = params.destinations.models;
 	const detectedCommands =
 		deps.detectVerification?.(workspacePath) ?? (await detectSandboxVerification(sandbox, workspacePath, signal));
 
 	let roundFeedback = "";
 
 	for (let attempt = 0; attempt <= maxFixRounds; attempt++) {
-		const guardReason = checkRuntimeGuards(signal, routing, deps);
+		const guardReason = checkRuntimeGuards(params);
 		if (guardReason) {
 			markFactoryStopped(factoryRun, guardReason.stopReason, unverifiedFactorySummary(guardReason.message));
 			evidence.push(`blocked: ${guardReason.message}`);
@@ -444,7 +554,8 @@ async function runTaskLoop(params: LoopParams): Promise<ExecuteResult> {
 			return failClosed(evidence);
 		}
 
-		const postCodingGuard = checkRuntimeGuards(signal, routing, deps);
+		const fingerprint = await worktreeFingerprint(params);
+		const postCodingGuard = checkRuntimeGuards(params);
 		if (postCodingGuard) {
 			markFactoryStopped(factoryRun, postCodingGuard.stopReason, unverifiedFactorySummary(postCodingGuard.message));
 			evidence.push(`blocked: ${postCodingGuard.message}`);
@@ -456,7 +567,8 @@ async function runTaskLoop(params: LoopParams): Promise<ExecuteResult> {
 		const checkOutcome = await dispatchHarness(
 			{
 				kind: "parallel",
-				concurrency: Math.min(2, deps.specialists.limit),
+				// Each active mission task owns at most one specialist slot.
+				concurrency: deps.mission ? 1 : Math.min(2, deps.specialists.limit),
 				tasks: [
 					{
 						harnessId: "verify",
@@ -487,14 +599,28 @@ async function runTaskLoop(params: LoopParams): Promise<ExecuteResult> {
 			`review (round ${attempt + 1}): ${factoryRun.lastReview ?? "missing"} (${summarizeWorkerResult(reviewResult)})`,
 		);
 
+		if (
+			verifyResult?.kind !== "completed" ||
+			reviewResult?.kind !== "completed" ||
+			verifyResult.uncertainEffects ||
+			reviewResult.uncertainEffects
+		) {
+			return failClosed([...evidence, "blocked: incomplete or uncertain verification; no automatic retry"]);
+		}
 		const headAfterChecks = await verifyHeadUnchanged(sandbox, workspacePath, initialHead, signal);
 		if (!headAfterChecks.ok) {
 			evidence.push(`blocked: ${headAfterChecks.reason}`);
 			return failClosed(evidence);
 		}
 
+		if ((await worktreeFingerprint(params)) !== fingerprint)
+			return failClosed([...evidence, "blocked: worktree changed during verification or review"]);
+		if (deps.mission) {
+			const guard = checkRuntimeGuards(params);
+			if (guard) return failClosed([...evidence, `blocked: ${guard.message}`]);
+		}
 		// Step 3: Independent sandboxed integration checks (fail closed if none detected or any fails).
-		const projectVerify = await runSandboxedVerification(sandbox, workspacePath, detectedCommands, signal);
+		const projectVerify = await runSandboxedVerification(params, detectedCommands, fingerprint);
 		evidence.push(`integration checks (round ${attempt + 1}): ${projectVerify.detail}`);
 
 		const headAfterVerify = await verifyHeadUnchanged(sandbox, workspacePath, initialHead, signal);
@@ -503,8 +629,15 @@ async function runTaskLoop(params: LoopParams): Promise<ExecuteResult> {
 			return failClosed(evidence);
 		}
 
-		// Step 4: Evaluate combined factory + project gate.
+		// Step 4: Evaluate combined factory + project gate (plus optional mutation check).
 		const blockers = factoryBlockers(factoryRun, projectVerify);
+		if (blockers.length === 0 && deps.mutationCheck) {
+			const mutation = await deps.mutationCheck(workspacePath, detectedCommands);
+			evidence.push(`mutation check (round ${attempt + 1}): ${mutation.detail}`);
+			if (mutation.kind === "survived") {
+				blockers.push(`weak tests: ${mutation.detail}`);
+			}
+		}
 		if (blockers.length === 0) {
 			const changesSummary = await readChangedFilesSummary(sandbox, workspacePath, signal);
 			if (changesSummary) {
@@ -542,6 +675,15 @@ async function dispatchHarness(
 		? await sandbox.runHarness(request, options)
 		: await deps.runner.execute(request, options);
 	deps.addUsage?.(outcome.usage);
+	for (const result of outcome.results) {
+		const expected = options.approvedModels?.get(result.harnessId);
+		if (
+			!expected ||
+			result.mixedModels ||
+			(result.model !== undefined && result.model !== `${expected.provider}/${expected.id}`)
+		)
+			throw new Error("Unexpected worker destination");
+	}
 	return outcome;
 }
 
@@ -586,13 +728,17 @@ function buildRunOptions(
 }
 
 function checkRuntimeGuards(
-	signal: AbortSignal,
-	routing: RequestRouting,
-	deps: NightshiftExecutorDeps,
+	params: LoopParams,
 ): { stopReason: "budget" | "tokens" | "error"; message: string } | undefined {
+	const { signal, routing, deps, unchanged } = params;
+	if (deps.mission && !unchanged()) return { stopReason: "error", message: "mission branch changed" };
 	if (signal.aborted) {
 		return { stopReason: "error", message: "execution aborted" };
 	}
+	if (!params.destinations.unchanged())
+		return { stopReason: "error", message: "worker destination changed after confirmation" };
+	const reason = deps.mission?.check();
+	if (reason) return { stopReason: "error", message: reason };
 	if (deps.specialists.mode === "only") {
 		return { stopReason: "error", message: "AGY-only mode disabled native specialists" };
 	}
@@ -665,12 +811,47 @@ async function detectSandboxVerification(
 	}
 }
 
+// Hash raw worktree bytes, not Git's stat cache, text filters or porcelain status. Keep paths
+// and data inside the sandbox, and include the index so staging-only edits also invalidate review.
+const FINGERPRINT_COMMAND = String.raw`node --input-type=commonjs -e '
+const fs = require("node:fs");
+const { createHash } = require("node:crypto");
+const { execFileSync } = require("node:child_process");
+const list = (...args) => execFileSync("git", ["-c", "core.fsmonitor=false", "ls-files", "-z", ...args], {maxBuffer: 32 << 20});
+const hash = createHash("sha256");
+const field = data => hash.update(String(data.length) + ":").update(data);
+field(list("--stage"));
+const paths = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(list("--cached", "--others", "--exclude-standard"));
+const buffer = Buffer.alloc(65536);
+for (const path of paths.split("\0").filter(Boolean).sort()) {
+	field(Buffer.from(path));
+	const stat = fs.lstatSync(path, {throwIfNoEntry: false});
+	if (!stat) { field("missing"); continue; }
+	field(String(stat.mode));
+	if (stat.isSymbolicLink()) { field(fs.readlinkSync(path, {encoding: "buffer"})); continue; }
+	if (!stat.isFile()) throw new Error("Unsupported worktree entry");
+	const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+	const content = createHash("sha256");
+	let n;
+	while ((n = fs.readSync(fd, buffer))) content.update(buffer.subarray(0, n));
+	fs.closeSync(fd);
+	field(content.digest());
+}
+console.log(hash.digest("hex"));'`;
+
+async function worktreeFingerprint({ sandbox, workspacePath, signal }: LoopParams): Promise<string> {
+	const result = await sandbox.runCommand(FINGERPRINT_COMMAND, workspacePath, signal);
+	const digest = result.output.trim();
+	if (result.code !== 0 || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("Cannot fingerprint sandbox worktree");
+	return digest;
+}
+
 async function runSandboxedVerification(
-	sandbox: NightshiftSandbox,
-	workspacePath: string,
+	params: LoopParams,
 	commands: readonly DetectedVerifyCommand[],
-	signal: AbortSignal,
+	fingerprint: string,
 ): Promise<ProjectGateResult> {
+	const { sandbox, workspacePath, signal } = params;
 	if (commands.length === 0) {
 		return { ran: false, ok: false, detail: "no detected verification commands" };
 	}
@@ -680,6 +861,8 @@ async function runSandboxedVerification(
 			return { ran: passed.length > 0, ok: false, detail: "aborted during integration checks" };
 		}
 		const result = await sandbox.runCommand(entry.command, workspacePath, signal);
+		if ((await worktreeFingerprint(params)) !== fingerprint)
+			throw new Error("worktree changed during integration checks");
 		if (result.code !== 0) {
 			const excerpt = sanitizeBoundedText(result.output, 240);
 			const suffix = excerpt ? ` — ${excerpt}` : "";

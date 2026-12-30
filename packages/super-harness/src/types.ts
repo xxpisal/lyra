@@ -42,6 +42,14 @@ export interface QualityGateSpec {
 	forbiddenImports?: ForbiddenImportRule[];
 }
 
+/** PROV-O-inspired provenance metadata: who produced an entity, via what activity, and from which inputs. */
+export interface Provenance {
+	agent: string;
+	activity: string;
+	inputs?: string[];
+	recordedAt: string;
+}
+
 /** One architectural or product decision stored near the code in `.pi/decisions.json`. */
 export interface DecisionEntry {
 	id: string;
@@ -50,6 +58,7 @@ export interface DecisionEntry {
 	rationale: string;
 	expectedPain: "low" | "medium" | "high";
 	files?: string[];
+	provenance?: Provenance;
 	recordedAt: string;
 }
 

@@ -11,7 +11,9 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { registerAccounts } from "./accounts.ts";
 import { activityName, type ToolActivity, type ToolActivityEvent } from "./activity.ts";
+import { registerAieGates } from "./aie-gates.ts";
 import { getAppearance, registerAppearance } from "./appearance.ts";
+import { registerAttachCommand } from "./attach.ts";
 import { appendAuditEntry } from "./audit.ts";
 import { BackgroundTasks } from "./background.ts";
 import { formatBehaviorSpecForPrompt } from "./behavior-spec.ts";
@@ -19,9 +21,14 @@ import { registerBenchmark } from "./benchmark/command.ts";
 import { ChangeReview } from "./change-review.ts";
 import { CheckpointManager } from "./checkpoint.ts";
 import { CODING_PROMPT, CODING_SUITE, CODING_TASKS, gradeCodingAnswer } from "./coding-evaluation.ts";
+import { buildCompilerContextPack, formatCompilerContextPack } from "./compiler-context.ts";
+import { registerDomainGuardrails } from "./contracts.ts";
+import { registerControl } from "./control.ts";
+import { registerCouncil } from "./council.ts";
 import { Dashboard } from "./dashboard.ts";
 import { appendDecision, DECISIONS_RELATIVE_PATH, formatDecisionsForPrompt, loadDecisions } from "./decisions.ts";
 import { registerEngineering } from "./engineering.ts";
+import { registerEngineeringTools } from "./engineering-tools.ts";
 import {
 	type EvaluationRun,
 	evaluateHarness,
@@ -49,9 +56,14 @@ import { formatFeatureMapForPrompt, loadFeatureMap } from "./feature-map.ts";
 import { resolveEnvDockerNightshiftSandbox } from "./flow/docker-sandbox.ts";
 import type { NightshiftSandbox } from "./flow/execute.ts";
 import { registerFlow } from "./flow/index.ts";
+import { resolveEnvOsNightshiftSandbox } from "./flow/os-sandbox.ts";
+import { liveBatches } from "./flow/state.ts";
 import { focusProjectContext } from "./focused-context.ts";
 import { evaluatePermissionGate, evaluateQualityGate } from "./guardrails.ts";
+import { registerHandoffPacket } from "./handoff-packet.ts";
 import { LYRA_VERSION, renderLyraFooterLines, renderLyraHeaderLines, renderLyraIdleLogoLines } from "./header.ts";
+import { registerIntelligence } from "./intelligence.ts";
+import { registerIntentRouter } from "./intent-router.ts";
 import { createInterventions } from "./interventions.ts";
 import { InvocationDisplay, invocationSummary, invocationTitle } from "./invocation-display.ts";
 import {
@@ -66,8 +78,10 @@ import {
 } from "./ledger.ts";
 import { registerLsRenderer } from "./ls-renderer.ts";
 import { registerMemory } from "./memory.ts";
+import { registerMemorySync } from "./memory-sync.ts";
 import { safeLabel, workingFrames } from "./motion.ts";
 import { loadOAuthProvidersFile, registerGenericOAuthProviders } from "./oauth-provider.ts";
+import { registerOperations } from "./operations.ts";
 import { registerPerformance } from "./performance.ts";
 import { AGY_SUB_HARNESS, CODING_SUB_HARNESS, NATIVE_SUB_HARNESSES, RESEARCH_SUB_HARNESS } from "./presets.ts";
 import { registerProjectAnalysis } from "./project-analysis.ts";
@@ -80,7 +94,9 @@ import {
 	addUsage,
 	createEmptyUsage,
 	formatContextProfile,
+	hasPendingWorkers,
 	type RunSubHarnessOptions,
+	runSubHarness,
 	SubHarnessRunner,
 } from "./runner.ts";
 import { formatToolLoadout } from "./schema.ts";
@@ -88,7 +104,7 @@ import { redactSecrets } from "./secrets.ts";
 import { registerSessionRouting } from "./session-routing.ts";
 import { registerLyraShortcuts } from "./shortcuts.ts";
 import { registerSpecialistCommands, specialistGuidance } from "./specialist-commands.ts";
-import { ONLY_MESSAGE, SpecialistSession } from "./specialists.ts";
+import { formatAgyTimeout, ONLY_MESSAGE, SpecialistSession } from "./specialists.ts";
 import { formatStatechartReport, validateStatechart } from "./statechart.ts";
 import { withSubcommandMenus } from "./subcommand-view.ts";
 import { registerSubscriptions } from "./subscriptions.ts";
@@ -631,7 +647,11 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 							];
 						}
 						case "agy":
-							return [`Routing: ${specialists.mode}`];
+						case "permissions":
+							return [
+								`Routing: ${specialists.mode} · Permission: ${specialists.agyPermission}`,
+								`Activity: ${specialists.agyStatus} · Wall timeout: ${formatAgyTimeout(specialists.agyTimeoutMs)}`,
+							];
 						case "parallel":
 							return [`Concurrency: ${specialists.limit === Infinity ? "Automatic" : specialists.limit}`];
 						case "harness":
@@ -711,17 +731,24 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		let idleTick = 0;
 		let gitDirtyCount = 0;
 		const sessionUsage = createEmptyUsage();
-		const resilience = registerSessionRouting(
-			pi,
-			options.agentDir,
-			() => ({
-				maxTotalTokens: (sessionMaxTokens ?? Infinity) - sessionUsage.totalTokens,
-				maxCostUsd: (sessionMaxCostUsd ?? Infinity) - sessionUsage.cost,
-			}),
-			(usage) => addUsage(sessionUsage, { ...usage, cost: usage.cost.total }),
+		const remaining = () => ({
+			maxTotalTokens: (sessionMaxTokens ?? Infinity) - sessionUsage.totalTokens,
+			maxCostUsd: (sessionMaxCostUsd ?? Infinity) - sessionUsage.cost,
+		});
+		const resilience = registerSessionRouting(pi, options.agentDir, remaining, (usage) =>
+			addUsage(sessionUsage, { ...usage, cost: usage.cost.total }),
 		);
 		const accountProvider = registerAccounts(pi, options.agentDir, () => runner?.disposeSessions());
 		const recall = registerMemory(pi);
+		registerAttachCommand(pi);
+		registerAieGates(pi);
+		registerMemorySync(pi);
+		registerHandoffPacket(pi);
+		registerIntentRouter(pi, () =>
+			Boolean(options.nightshiftSandbox ?? resolveEnvDockerNightshiftSandbox() ?? resolveEnvOsNightshiftSandbox()),
+		);
+		registerIntelligence(pi, recall);
+		registerControl(pi);
 		function sessionAllowance(): string[] {
 			const { totalTokens, cost } = sessionUsage;
 			const tokens =
@@ -872,6 +899,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			ctx: ExtensionContext & { waitForIdle(): Promise<void> },
 			message: string,
 		): Promise<void> => {
+			if (!canContinue(ctx)) return ctx.ui.notify(executionWarning, "warning");
 			pi.sendUserMessage(message);
 			await waitForHeadlessTurn(ctx);
 		};
@@ -883,8 +911,13 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			if (pinnedHarnessId === "agy") pinnedHarnessId = undefined;
 			runner?.disposeSessions();
 		};
-		pi.on("session_tree", resetSpecialists);
+		let sessionContext: ExtensionContext | undefined;
+		pi.on("session_tree", (_event, ctx) => {
+			sessionContext = ctx;
+			resetSpecialists();
+		});
 		pi.on("session_start", (_event, ctx) => {
+			sessionContext = ctx;
 			resetSpecialists();
 			interventions.reset();
 			if (!options.registry && !options.cwd) {
@@ -942,7 +975,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					requestUiRender = () => tui.requestRender();
 					return {
 						render(width: number): string[] {
-							const model = ctx.model?.name || ctx.model?.id || "Grok 4.7";
+							const model = ctx.model?.name || ctx.model?.id || "No model selected";
 							const thinking = pi.getThinkingLevel();
 							return renderLyraIdleLogoLines(
 								theme,
@@ -1146,6 +1179,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				specialists.externalActive ||
 				sessionLimitMessage() ||
 				factoryRun ||
+				directAgy ||
+				evaluationBusy() ||
+				liveBatches.has(pi) ||
+				hasPendingWorkers(remaining) ||
+				proofTest ||
+				recovery.hasUnresolved(ctx) ||
 				(pinnedHarnessId && pinnedHarnessId !== "research")
 			) {
 				ctx.ui.notify(
@@ -1179,11 +1218,18 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			return result.output;
 		});
 		let directAgy: Promise<void> | undefined;
+		function agyBlocked() {
+			if (sessionMaxCostUsd !== undefined || sessionMaxTokens !== undefined)
+				return "AGY cannot enforce a finite session token or USD budget. No task sent.";
+			if (factoryRun) return "AGY cannot replace gated factory phases.";
+			if (proofTest || liveBatches.has(pi) || evaluationBusy() || background.busy()) return executionWarning;
+		}
 		const agyAccess = (ctx: ExtensionContext, origin: "direct" | "router"): RunSubHarnessOptions["agy"] => ({
 			origin,
 			check() {
 				if (!ctx.hasUI) return "AGY requires interactive task confirmation.";
-				if (factoryRun) return "AGY cannot replace gated factory phases.";
+				const reason = agyBlocked();
+				if (reason) return reason;
 				if (!pi.getActiveTools().includes("invoke_harness")) return "The invoke_harness tool is disabled.";
 				if (runningTools.some(({ toolName }) => writers.has(toolName)))
 					return "Another workspace writer is active. AGY not started.";
@@ -1197,12 +1243,13 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 
 		registerSpecialistCommands(pi, specialists, {
 			available: () => getRegistry().get("agy") === AGY_SUB_HARNESS,
+			blocked: (ctx) => agyBlocked() ?? (recovery.hasUnresolved(ctx) ? executionWarning : undefined),
 			changed(ctx) {
 				if (specialists.mode === "only" || pinnedHarnessId === "agy") pinnedHarnessId = undefined;
 				updateIdleStatus(ctx);
 			},
 			async direct(task, ctx) {
-				if (directAgy || specialists.externalActive)
+				if (directAgy || specialists.externalActive || isWorking || hasPendingWorkers(remaining))
 					return ctx.ui.notify("AGY is busy. Wait or use /agy cancel.", "warning");
 				const started = Promise.withResolvers<void>();
 				const lifetime = specialists.signal;
@@ -1338,6 +1385,18 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		const promptVerification = createPromptVerification();
 		pi.on("before_agent_start", (event, ctx) => {
 			ctx.ui.setTitle(windowTitle);
+			const design = event.messageType === "custom" && event.message.customType === "lyra:design";
+			if (
+				proofTest ||
+				evaluationBusy() ||
+				liveBatches.has(pi) ||
+				(!background.busy() && !directAgy && hasPendingWorkers(remaining)) ||
+				(design && !canContinue(ctx))
+			) {
+				ctx.ui.notify(executionWarning, "warning");
+				ctx.abort();
+				return;
+			}
 			const prompt = event.messageType === "user" ? event.prompt : undefined;
 			const adaptive = performance.adaptiveEnabled?.() ?? false;
 			const project = {
@@ -1944,6 +2003,12 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					rationale: params.rationale,
 					expectedPain: params.expectedPain,
 					files: params.files,
+					provenance: {
+						agent: "lyra",
+						activity: "record_decision",
+						...(params.files?.length ? { inputs: params.files.slice(0, 16) } : {}),
+						recordedAt: new Date().toISOString(),
+					},
 				});
 				if (saved.kind === "error") {
 					return {
@@ -1959,6 +2024,23 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						},
 					],
 					details: { kind: "recorded", entry: saved.entry, path: saved.path },
+				};
+			},
+		});
+
+		pi.registerTool({
+			name: "compiler_context",
+			label: "Compiler Context",
+			description:
+				"Return a 1-turn deterministic context pack for a file: imports, callers/importers, related tests, and scoped TypeScript diagnostics.",
+			parameters: Type.Object({
+				path: Type.String({ description: "Repo-relative or absolute path to inspect." }),
+			}),
+			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+				const pack = await buildCompilerContextPack(ctx.cwd, params.path);
+				return {
+					content: [{ type: "text", text: formatCompilerContextPack(pack) }],
+					details: { pack },
 				};
 			},
 		});
@@ -2038,6 +2120,11 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					decision: rule,
 					rationale: "Saved via /learn for future Lyra sessions.",
 					expectedPain: "medium",
+					provenance: {
+						agent: "user",
+						activity: "/learn",
+						recordedAt: new Date().toISOString(),
+					},
 				});
 				if (saved.kind === "error") {
 					ctx.ui.notify(`Failed to save rule: ${saved.errors.join("; ")}`, "warning");
@@ -2284,19 +2371,57 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		const evaluationBusy = () => benchmarkBusy || codingEvaluation !== undefined;
 		const remainingBudget = () => Math.max(0, (sessionMaxCostUsd ?? Infinity) - sessionUsage.cost);
 
-		const canContinue = () =>
-			!background.busy() &&
-			!factoryRun &&
-			!specialists.externalActive &&
-			!directAgy &&
-			!evaluationBusy() &&
-			!sessionLimitMessage();
+		// Some command hooks (benchmark, proof and nightshift) have no context parameter.
+		const recoveryPending = (ctx = sessionContext): boolean => !!ctx && recovery.hasUnresolved(ctx);
+		const executionWarning = "Session busy or execution blocked. Check /mission, /recovery review and /budget.";
+		const sessionBusy = () =>
+			background.busy() || !!factoryRun || specialists.externalActive || !!directAgy || evaluationBusy();
+		let proofTest = false;
+		const otherWork = (ctx = sessionContext): boolean =>
+			sessionBusy() || liveBatches.has(pi) || hasPendingWorkers(remaining) || recoveryPending(ctx);
+		const executionBusy = (ctx = sessionContext): boolean => proofTest || otherWork(ctx);
+		const canContinue = (ctx = sessionContext): boolean => !executionBusy(ctx) && !sessionLimitMessage();
+		// Flow rechecks admission between waves while it owns the batch lock and sibling reservations.
+		const canRunFlow = (ctx = sessionContext): boolean =>
+			!isWorking &&
+			!pinnedHarnessId &&
+			(liveBatches.has(pi)
+				? !proofTest && !sessionBusy() && !sessionLimitMessage() && !recoveryPending(ctx)
+				: canContinue(ctx));
 
-		// Proof can abort the turn on denial. Check consent before recovery journals tool_call.
-		registerProofWorkflow(pi, canContinue, (ctx) => recovery.beginProofTest(ctx));
+		// Proof checks consent before recovery journals tool_call. Ignore only its own live test lock.
+		const proof = registerProofWorkflow(
+			pi,
+			() => !otherWork() && !sessionLimitMessage(),
+			(ctx) => {
+				const settle = recovery.beginProofTest(ctx);
+				proofTest = true;
+				return (state) => {
+					proofTest = false;
+					return settle(state);
+				};
+			},
+		);
+		registerEngineeringTools(pi, proof);
 		const recovery = registerRecovery(pi, canContinue);
-		registerSubscriptions(pi, () => !isWorking && canContinue());
+		registerDomainGuardrails(pi);
+		const subscriptions = registerSubscriptions(pi, () => !isWorking && canContinue());
+		registerOperations(pi, { review, subscriptions });
+		registerCouncil(pi, {
+			specialists,
+			routing: (ctx) => resilience.routing(ctx),
+			allowed: () => !isWorking && !pinnedHarnessId && canContinue(),
+			run: runSubHarness,
+			workerOptions: () => ({
+				agentDir: options.agentDir,
+				modelRuntime: options.modelRuntime,
+				accountProvider: accountProvider(),
+				settingsManager: options.settingsManager,
+			}),
+			addUsage: (usage) => addUsage(sessionUsage, usage),
+		});
 		registerFlow(pi, {
+			canContinue: canRunFlow,
 			executorDeps: {
 				runner: {
 					execute: (request, runOptions) => getRunner().execute(request, runOptions),
@@ -2307,7 +2432,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				specialists,
 				workspaces,
 				routing: (ctx) => resilience.routing(ctx),
-				sandbox: options.nightshiftSandbox ?? resolveEnvDockerNightshiftSandbox(),
+				sandbox:
+					options.nightshiftSandbox ?? resolveEnvDockerNightshiftSandbox() ?? resolveEnvOsNightshiftSandbox(),
 				sessionLimitMessage,
 				addUsage: (usage) => addUsage(sessionUsage, usage),
 				agentDir: options.agentDir,
@@ -2320,7 +2446,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				onEvent: reportWorker,
 				onActivity: (event) => dashboard.activity(event),
 			},
-			maxConcurrency: () => specialists.limit,
+			maxConcurrency: () => (canRunFlow() ? specialists.limit : 0),
 		});
 		registerLyraShortcuts(pi, {
 			cycleThinking: (ctx) => {
@@ -2357,7 +2483,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					[],
 					[],
 				),
-			busy: evaluationBusy,
+			busy: () => isWorking || executionBusy(),
 			setBusy: (value) => {
 				benchmarkBusy = value;
 			},
@@ -2385,16 +2511,21 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 				);
 				return;
 			}
+			if (isWorking || executionBusy(ctx)) return ctx.ui.notify(executionWarning, "warning");
 			const maxTokens = 4096;
 			const withinBudget = () => {
+				// Allow one token per UTF-8 byte plus message framing, without reducing the answer allowance.
+				const input = Buffer.byteLength(CODING_PROMPT) + Buffer.byteLength(guidance ?? "") + 64;
+				if (sessionMaxTokens !== undefined && input + maxTokens > sessionMaxTokens - sessionUsage.totalTokens) {
+					ctx.ui.notify("Estimated coding evaluation exceeds the remaining session token budget.", "warning");
+					return false;
+				}
 				if (sessionMaxCostUsd === undefined) return true;
 				const remaining = remainingBudget();
 				if (remaining <= 0) {
 					ctx.ui.notify("Session budget cap reached. Check /budget before evaluating.", "warning");
 					return false;
 				}
-				// Allow one token per UTF-8 byte plus message framing, without reducing the answer allowance.
-				const input = Buffer.byteLength(CODING_PROMPT) + Buffer.byteLength(guidance ?? "") + 64;
 				const estimate = calculateCost(model, {
 					input,
 					output: maxTokens,
@@ -2426,7 +2557,15 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					`Send ${CODING_TASKS.length} fixed engineering challenges to ${provider}/${id} in one paid request? No tools or project context will be included. The response is limited to ${maxTokens} tokens.${budgetNote}${preview}`,
 					{ signal },
 				);
-				if (!confirmed || signal.aborted || !withinBudget()) return;
+				if (
+					!confirmed ||
+					signal.aborted ||
+					isWorking ||
+					recovery.hasUnresolved(ctx) ||
+					ctx.model !== model ||
+					!withinBudget()
+				)
+					return;
 				const response = await ctx.modelRegistry
 					.streamSimple(
 						model,
@@ -2531,7 +2670,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 					ctx.ui.notify("Usage: /factory <task description>", "warning");
 					return;
 				}
-				if (factoryRun || directAgy || specialists.externalActive || (!isHeadless(ctx) && !ctx.isIdle())) {
+				if (!canContinue(ctx) || (!isHeadless(ctx) && !ctx.isIdle())) {
 					ctx.ui.notify("Wait for the current run before starting /factory.", "warning");
 					return;
 				}
@@ -2562,7 +2701,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						// agent_end retries and continuations until Pi reports final settlement.
 						const settled = Promise.withResolvers<void>();
 						if (!isHeadless(ctx)) settleFactory = settled.resolve;
-						await dispatchUserTurn(ctx, buildFactoryPrompt(task, run.maxFixRounds));
+						pi.sendUserMessage(buildFactoryPrompt(task, run.maxFixRounds));
+						await waitForHeadlessTurn(ctx);
 						if (!isHeadless(ctx)) await settled.promise;
 						const gate = reportsOnly ? "skipped" : await runDetectedVerification(run.cwd);
 						const blockers = factoryBlockers(run, gate);

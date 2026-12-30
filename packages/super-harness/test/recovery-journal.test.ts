@@ -139,6 +139,20 @@ describe("branch-local recovery journal", () => {
 		expect(existsSync(join(cwd, "result.txt"))).toBe(false);
 	});
 
+	it("allows a write after an interrupted Pi built-in inspection without acknowledging an effect", async () => {
+		const { bind, run, entries, cwd } = await setup((pi) => {
+			pi.on("tool_result", (event, ctx) => {
+				if (event.toolName === "ls") ctx.abort();
+			});
+		});
+		await bind();
+		await run(fauxToolCall("ls", { path: "." }));
+		expect(entries()).toEqual([]);
+		await run(write("after-inspection"));
+		expect(existsSync(join(cwd, "result.txt"))).toBe(true);
+		expect(entries()).toMatchObject([{ state: "started", tool: "write" }, { state: "completed" }]);
+	});
+
 	it("leaves an aborted execution unresolved and blocks subsequent writes", async () => {
 		const { bind, entries, run, cwd, notify, session } = await setup((pi) => {
 			pi.on("tool_result", (_, ctx) => ctx.abort());

@@ -327,15 +327,33 @@ setTimeout(() => process.exit(1), 10000);`);
 		expect(existsSync(marker)).toBe(false);
 	});
 
-	it.each(["cancel", "timeout"])("kills the detached group and waits for close on %s", async (reason) => {
+	it("rejects invalid wall limits before launch", async () => {
+		fixture("process.exit(1)");
+		for (const ms of [0, -1, 999, 1500, 3_601_000, Infinity, NaN]) {
+			await expect(runAgy(executable, cwd, "Fix parser", controller.signal, usage, ms)).resolves.toMatchObject({
+				kind: "failed",
+				error: expect.stringContaining("Invalid AGY timeout"),
+			});
+		}
+		expect(existsSync(marker)).toBe(false);
+	});
+
+	it.each([
+		{ reason: "cancel", ms: 900_000, duration: "15m" },
+		{ reason: "timeout", ms: 300_000, duration: "5m" },
+		{ reason: "timeout", ms: 900_000, duration: "15m" },
+		{ reason: "timeout", ms: 90_000, duration: "90s" },
+	])("kills the detached group and waits for close on $reason ($duration)", async ({ reason, ms, duration }) => {
 		const kill = vi.spyOn(process, "kill");
 		const probeGroup = (pid: number) => process.kill(-pid, 0);
-		fixture("setTimeout(() => process.exit(1), 10000)");
+		fixture(`fs.writeFileSync('duration', process.argv[process.argv.indexOf('--print-timeout') + 1]);
+setTimeout(() => process.exit(1), 10000);`);
 		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 		const start = Date.now();
-		const result = run();
+		const result = runAgy(executable, cwd, "Fix parser", controller.signal, usage, ms);
 		const pid = await vi.waitFor(
 			() => {
+				expect(readFileSync(join(cwd, "duration"), "utf8")).toBe(duration);
 				const id = Number(readFileSync(marker, "utf8"));
 				expect(id).toBeGreaterThan(0);
 				return id;
@@ -344,14 +362,14 @@ setTimeout(() => process.exit(1), 10000);`);
 		);
 		expect(probeGroup(pid)).toBe(true);
 		// waitFor also advances the fake clock while the real fixture starts.
-		vi.advanceTimersByTime(299_999 - (Date.now() - start));
+		vi.advanceTimersByTime(ms - 1 - (Date.now() - start));
 		expect(kill).not.toHaveBeenCalledWith(-pid, "SIGKILL");
 		if (reason === "cancel") controller.abort(new Error("private reason"));
 		vi.advanceTimersByTime(1);
 		controller.abort(new Error("late cancellation"));
 		await expect(result).resolves.toEqual({
 			kind: "failed",
-			error: reason === "cancel" ? "AGY cancelled." : "AGY timed out after five minutes.",
+			error: reason === "cancel" ? "AGY cancelled." : `AGY timed out after ${duration}. Verify workspace effects.`,
 		});
 		expect(kill).toHaveBeenCalledWith(-pid, "SIGKILL");
 		expect(() => probeGroup(pid)).toThrow();

@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, ExtensionFactory, ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { redactSecrets } from "./secrets.ts";
+import { ThrashDetector, type ThrashGuardOptions } from "./thrash-guard.ts";
 import type {
 	InputFirewallMode,
 	InputFirewallSpec,
@@ -185,6 +186,7 @@ export function evaluatePermissionGate(
 	toolName: string,
 	input: Record<string, unknown>,
 	cwd?: string,
+	allowedWriteRoots?: readonly string[],
 ): string | undefined {
 	switch (gate.kind) {
 		case "allow_all":
@@ -210,7 +212,12 @@ export function evaluatePermissionGate(
 			}
 			if (toolName === "write" || toolName === "edit") {
 				const targetPath = extractStringArg(input, "path") ?? "";
-				if (cwd && targetPath && !isPathInsideWorkspace(targetPath, cwd)) {
+				const insideAllowedRoot =
+					cwd && targetPath
+						? isPathInsideWorkspace(targetPath, cwd) ||
+							(allowedWriteRoots?.some((root) => isPathInsideWorkspace(targetPath, root)) ?? false)
+						: true;
+				if (cwd && targetPath && !insideAllowedRoot) {
 					return `Permission gate (workspace boundary) blocked write outside workspace: "${targetPath}".`;
 				}
 				const matchers = [...DEFAULT_PROTECTED_PATHS, ...compilePatterns(gate.blockedPathPatterns)];
@@ -442,12 +449,16 @@ export interface SubHarnessGuardrailsOptions {
 	harnessId: string;
 	/** Workspace root used to enforce canonical path boundary checks on write/edit. */
 	cwd?: string;
+	/** Optional additional scoped directories (e.g. a per-run scratch dir) where write/edit is allowed. */
+	allowedWriteRoots?: readonly string[];
 	permissionGate?: PermissionGateSpec;
 	qualityGate?: QualityGateSpec;
 	inputFirewall?: InputFirewallSpec;
 	maxToolResultChars?: number;
 	/** Redact API keys, tokens, and private keys from tool outputs before sending to LLMs. Default: `true`. */
 	redactOutboundSecrets?: boolean;
+	/** Deterministic thrash circuit-breaker (repeated identical errors/reads). Default: enabled. Set `false` to disable. */
+	thrashGuard?: ThrashGuardOptions | false;
 	confirm?: (title: string, message: string) => Promise<boolean>;
 	onBlocked?: (toolName: string, reason: string) => void;
 	onInjectionFlagged?: (toolName: string, mode: InputFirewallMode, matches: string[]) => void;
@@ -462,11 +473,13 @@ export function createSubHarnessGuardrailsExtension(options: SubHarnessGuardrail
 	const {
 		harnessId,
 		cwd,
+		allowedWriteRoots,
 		permissionGate,
 		qualityGate,
 		inputFirewall,
 		maxToolResultChars,
 		redactOutboundSecrets = true,
+		thrashGuard,
 		confirm,
 		onBlocked,
 		onInjectionFlagged,
@@ -474,10 +487,19 @@ export function createSubHarnessGuardrailsExtension(options: SubHarnessGuardrail
 	} = options;
 
 	return (pi: ExtensionAPI) => {
+		const thrash = thrashGuard === false ? undefined : new ThrashDetector(thrashGuard);
 		const hasPermGate = permissionGate !== undefined && permissionGate.kind !== "allow_all";
-		if (hasPermGate || qualityGate) {
+		if (hasPermGate || qualityGate || thrash) {
 			pi.on("tool_call", async (event: ToolCallEvent) => {
 				const input = event.input as Record<string, unknown>;
+
+				if (thrash) {
+					const verdict = thrash.recordCall(event.toolName, input);
+					if (verdict.tripped) {
+						onBlocked?.(event.toolName, verdict.detail);
+						return { block: true, reason: `[${harnessId}] ${verdict.detail}` };
+					}
+				}
 
 				if (qualityGate) {
 					const qualityReason = evaluateQualityGate(qualityGate, event.toolName, input);
@@ -505,7 +527,7 @@ export function createSubHarnessGuardrailsExtension(options: SubHarnessGuardrail
 					return;
 				}
 
-				const reason = evaluatePermissionGate(permissionGate, event.toolName, input, cwd);
+				const reason = evaluatePermissionGate(permissionGate, event.toolName, input, cwd, allowedWriteRoots);
 				if (!reason) return;
 				onBlocked?.(event.toolName, reason);
 				return { block: true, reason: `[${harnessId}] ${reason}` };
@@ -514,12 +536,14 @@ export function createSubHarnessGuardrailsExtension(options: SubHarnessGuardrail
 
 		const hasFirewall = Boolean(inputFirewall?.enabled);
 		const hasResultCap = maxToolResultChars !== undefined && maxToolResultChars > 0;
-		if (hasFirewall || hasResultCap || redactOutboundSecrets) {
+		if (hasFirewall || hasResultCap || redactOutboundSecrets || thrash) {
 			pi.on("tool_result", (event: ToolResultEvent) => {
 				let modified = false;
+				let combinedText = "";
 				const nextContent = event.content.map((part) => {
 					if (part.type !== "text") return part;
 					let text = part.text;
+					combinedText += text;
 					if (redactOutboundSecrets) {
 						const cleaned = redactSecrets(text);
 						if (cleaned.redacted) {
@@ -542,6 +566,13 @@ export function createSubHarnessGuardrailsExtension(options: SubHarnessGuardrail
 					}
 					return text === part.text ? part : { ...part, text };
 				});
+				if (thrash) {
+					const verdict = thrash.recordResult(event.toolName, Boolean(event.isError), combinedText);
+					if (verdict.tripped) {
+						modified = true;
+						nextContent.push({ type: "text", text: `\n[${harnessId}] ${verdict.detail}` });
+					}
+				}
 				if (!modified) return;
 				return { content: nextContent };
 			});

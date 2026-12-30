@@ -121,7 +121,7 @@ Where does this project validate user input? Show the entry point and one test.
 Cite file paths and line numbers. Don't change anything.
 ```
 
-Check the cited files. Type `/` to browse commands or press `F1` for shortcuts. Model requests can cost money and send code or tool output to your provider. `/budget 5` sets a session limit of 5 USD based on observed usage, not a guaranteed billing ceiling.
+Check the cited files. Type `/` to browse commands, use `/control` to search and fill the editor without executing, or press `F1` for shortcuts. Model requests can cost money and send code or tool output to your provider. `/budget 5` sets a session limit of 5 USD based on observed usage, not a guaranteed billing ceiling.
 
 ## Walkthrough: prevent a duplicate payment
 
@@ -139,6 +139,21 @@ Suppose checkout times out, the customer retries, and the original payment succe
 4. **Review the result.** Use `/changes` for captured edits and `git status` and `git diff` for the working tree. Inspect new files and actual test output. A worker returning a report doesn't mean the checks passed.
 
 For a change that needs agreement first, use `/workflow guided`, then `/grill`, `/prd` and `/slice`. [Save the reviewed plan](packages/super-harness/README.md#plan-and-track-a-change) before approving it on `/board`. Approval alone doesn't execute tasks.
+
+### Run a reviewed plan in the background
+
+Start with a [sandbox](packages/super-harness/README.md#docker-provisioning), clean Git checkout and approved board. Use an idle, saved conversation in a trusted project with `/harness auto`. For example, to consider up to four independent `afk` tasks, two at a time:
+
+```text
+/autopilot on
+/autopilot workers 2
+/autopilot duration 45m
+/autopilot preview 4
+/autopilot run 4
+/mission
+```
+
+Only `run` asks you to authorize the displayed tasks against the displayed commit. Review the criteria, models, fallback permissions and limits before confirming. [Autopilot](packages/super-harness/README.md#background-missions) stops after that selection or an unsuccessful wave. It does not pick up new work, restart on reopen, accept tasks or merge files. Inspect `/board` and `/workspaces list` before integrating changes yourself.
 
 ### Run factory from the shell
 
@@ -178,7 +193,7 @@ Workers normally share your working directory. Tool policies screen calls and re
 
 ## Slash commands
 
-The [curated menu](packages/super-harness/src/command-menu.ts) groups 69 commands. Eight more cover dependency analysis, checkpoints, experiments and test evidence. Expand a group below. Replace `<values>` and omit optional `[arguments]` when not needed. In multi-field examples, type the `|` separators literally.
+Browse the [curated menu](packages/super-harness/src/command-menu.ts) or search with `/control`. Expand a group below. Replace `<values>` and omit optional `[arguments]` when not needed. In multi-field examples, type the `|` separators literally.
 
 <details>
 <summary><strong>Sessions</strong> — start, branch, resume and undo</summary>
@@ -225,7 +240,8 @@ The [curated menu](packages/super-harness/src/command-menu.ts) groups 69 command
 | `/harnesses` | List available specialists. |
 | `/harness <id>`, `/harness auto` | Prefer one specialist or restore automatic routing. |
 | `/promote <id> [scope]` | Save a temporary specialist to `user` or `project` storage. |
-| `/agy status` | Inspect the optional external Antigravity specialist's routing status. |
+| `/agy status`, `/agy <task>`, `/agy on`, `/agy only`, `/agy off`, `/agy timeout 15m`, `/agy cancel` | Manage the [external Antigravity CLI](packages/super-harness/README.md#external-antigravity-cli). Every launch needs exact-task approval. Routing off still permits direct requests. Isolation and cost are unknown. |
+| `/council <question>`, `/council cancel` | Confirm [two independent opinions and a judgment](packages/super-harness/README.md#council) using the selected model and an eligible fallback. Three potentially billable runs, no tools. |
 | `/parallel status`, `/parallel limit 2`, `/parallel off`, `/parallel on` | Inspect, cap, serialize or restore concurrent workers. |
 | `/tasks start <goal>`, `/tasks list`, `/tasks show <id>`, `/tasks cancel <id>` | Manage one background research job at a time. |
 | `/dashboard show`, `/dashboard hide`, `/dashboard status` | Monitor workers and cost. `/dashboard web` starts a confirmed local view; keep its URL private and use `/dashboard stop` to close it. |
@@ -249,6 +265,8 @@ The [curated menu](packages/super-harness/src/command-menu.ts) groups 69 command
 | `/tdd <target or taskId> [notes]` | Request a failing test, a minimal fix and a refactor with reruns. |
 | `/qa [taskId or notes]`, `/qa checklist [taskId]` | Request quality evidence or print the checklist without a model. |
 | `/architect <area or taskId> [focus]` | Request a read-only investigation of module design and tests. |
+| `/autopilot on <goal>`, `/autopilot on`, `/autopilot off` | Save a new guided brief, switch an existing plan to autonomous mode, or leave autonomous mode. None starts work. |
+| `/autopilot preview [count]`, `/autopilot run [count]`, `/mission` | Preview, confirm or monitor a fixed [background mission](#run-a-reviewed-plan-in-the-background). Use `/autopilot pause`, `/autopilot resume` or `/autopilot stop`. `/ghost` controls the same mission. |
 | `/nightshift preview [count]`, `/nightshift run [count]` | Preview or confirm one sandboxed batch of 1–8 eligible tasks. Requires [setup](packages/super-harness/README.md#docker-provisioning) to run. |
 
 </details>
@@ -258,7 +276,9 @@ The [curated menu](packages/super-harness/src/command-menu.ts) groups 69 command
 
 | Command | Purpose |
 | --- | --- |
-| `/changes` | Review captured file edits from the last completed run. Shell changes may be missing. |
+| `/changes`, `/timeline` | Review captured file edits from the last run or select a recent run. Shell changes may be missing. |
+| `/pr draft` | Display a local summary of Git status and recent observed test commands, not a published PR or fresh checks. |
+| `/watch checks`, `/watch ci`, `/watch status`, `/watch review`, `/watch stop` | Watch failed test tool calls, optionally including local CI events. Shares alert state with `/subscribe`; no polling or automatic fixes. |
 | `/workspaces on`, `/workspaces off`, `/workspaces list` | Toggle separate parallel checkouts or find retained copies for manual integration and cleanup. |
 | `/features` | Inspect `.pi/feature-map.json` for entry points and checks. |
 | `/decisions` | Read decisions recorded in `.pi/decisions.json`. |
@@ -273,7 +293,11 @@ The [curated menu](packages/super-harness/src/command-menu.ts) groups 69 command
 
 | Command | Purpose |
 | --- | --- |
+| `/brain [topic]`, `/context` | Inspect a local JS/TS project map and matching private notes, or estimated context use and prompt cache counts. |
+| `/forge skills`, `/forge skills save` | Review repeated tool sequences and optionally save a private, inactive checklist. |
 | `/memory add <fact>`, `/memory lesson <text>`, `/memory search <topic>`, `/memory review` | Save or review private project notes. Relevant notes may reach the model. |
+| `/sync [status\|on\|off\|login\|add\|list\|forget\|now]` | Opt-in local `node:sqlite` memory and $0 E2EE GitHub private-repo sync (OFF by default). |
+| `/handoff export <goal>`, `/handoff inspect` | Export or verify a redacted, SHA-256-verified cross-device handoff packet. |
 | `/learn <rule>` | Save a one-line project convention in `.pi/decisions.json`. |
 | `/evaluate [coding]` | Save offline policy results or confirm a billable five-task coding evaluation. |
 | `/insights [coding]` | Summarize failures across comparable runs. |
@@ -291,7 +315,9 @@ The [curated menu](packages/super-harness/src/command-menu.ts) groups 69 command
 | `/trust` | Save Pi's project trust decision for future sessions. |
 | `/high-trust <task>` | Request scouting, implementation, verification and fixes. Does not grant permissions. |
 | `/audit` | Find overlapping specialist definitions, not security events. |
-| `/recovery inspect`, `/recovery ack <id>`, `/recovery resume`, `/recovery discard` | Check interrupted calls, acknowledge inspected effects, confirm a follow-up or hide progress. [Inspect actual state first](packages/super-harness/README.md#recovery); a missing result does not mean failure. |
+| `/permissions status`, `/permissions agy deny`, `/permissions agy ask` | Block direct and routed AGY tasks or restore per-task prompting. Does not change shell or native tool permissions. |
+| `/guardrails [status\|glossary\|rules\|check\|init [preset]]` | Inspect or initialize `.pi/contracts.json` domain glossary and 2-gate (`pre_tool`/`post_tool`) rules. |
+| `/recovery inspect`, `/recovery smart`, `/recovery ack <id>`, `/recovery resume`, `/recovery discard` | Check interrupted calls, acknowledge inspected effects, confirm a follow-up or hide progress. [Inspect actual state first](packages/super-harness/README.md#recovery); a missing result does not mean failure. |
 
 </details>
 
@@ -314,10 +340,13 @@ The [curated menu](packages/super-harness/src/command-menu.ts) groups 69 command
 </details>
 
 <details>
-<summary><strong>Eight additional commands</strong> — dependency scans, checkpoints, experiments and proof</summary>
+<summary><strong>Engineering tools</strong> — dependency scans, design, checkpoints, experiments and proof</summary>
 
 | Command | Purpose |
 | --- | --- |
+| `/dna`, `/simulate` | Inspect test import paths and dependency risks, or estimate callers and candidate tests for a proposed change. No edits or test execution. |
+| `/design demo`, `/design <brief>`, `/design feedback` | Try a fixed offline demo or confirm a billable text wireframe and revisions. Acceptance does not implement it. |
+| `/heal` | Choose reproduction or approved repair for the current contract, or supply the same four fields as `/contract`. Uses `/proof` limits. |
 | `/graph`, `/graph search <fragment>`, `/graph <file>` | Rank imported files, find paths or inspect imports and importers. |
 | `/impact <file>` | Trace direct and indirect importers and suggest relevant tests. |
 | `/architecture` | Report cycles and direct import bans from `.pi/architecture.json`. Unlike `/architect`, this is a local scan. |
@@ -332,6 +361,7 @@ The [dependency scans](packages/super-harness/README.md#inspect-dependencies-and
 **Examples with literal separators:**
 
 ```text
+/simulate Round totals once | src/cart.ts | Line items sum to the displayed total
 /browser-test http://localhost:3000/cart | Cart heading | Checkout button
 /alternatives Speed up cart totals | Existing tests pass | Cache totals | Batch reads
 /contract Fix addition | sum.mjs | sum.test.mjs | Two plus one is three

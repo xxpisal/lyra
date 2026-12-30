@@ -33,7 +33,7 @@ import {
 	ProviderHealthTracker,
 	resolveFailoverModel,
 } from "../src/failover.ts";
-import { routeRequests } from "../src/routing.ts";
+import { pinRouting, routeRequests } from "../src/routing.ts";
 
 const cost = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 };
 const approved = { models: ["second/backup"], enabled: true, allowPaid: true, allowCrossProvider: true };
@@ -395,6 +395,62 @@ describe("Codex quota routing", () => {
 });
 
 describe("fallback guard", () => {
+	it("does not infer a provider for a unique bare sibling ID", async () => {
+		const { runtime, primary, calls } = await providers();
+		const route = routeRequests(
+			new ModelRegistry(runtime),
+			{
+				policy: { ...approved, models: ["sibling"] },
+				health: new ProviderHealthTracker(),
+				remaining: () => ({}),
+				notify: vi.fn(),
+			},
+			{ blocked: () => false, charge: vi.fn(), terminal: vi.fn() },
+		);
+		primary.setResponses([failure("503"), fauxAssistantMessage("unexpected")]);
+		const context = normalizeContext({ messages: [] });
+		await route(primary.getModel(), context, {}, (model, opts) =>
+			runtime.streamSimple(model, context, opts),
+		).result();
+		expect(calls.map(({ id }) => id)).toEqual(["main"]);
+	});
+
+	it("pins the physical Anthropic request without losing budget callbacks or changing the parent", async () => {
+		const { runtime, primary } = await providers();
+		const source = {
+			...primary.getModel(),
+			api: "anthropic-messages" as const,
+			compat: { allowedFallbackModels: [{ provider: "second", model: "backup", cost }] },
+		};
+		const parent = {
+			policy: approved,
+			health: new ProviderHealthTracker(),
+			remaining: vi.fn(),
+			reserve: vi.fn(),
+			notify: vi.fn(),
+		};
+		const pinned = pinRouting(parent);
+		expect(pinned.remaining).toBe(parent.remaining);
+		expect(pinned.reserve).toBe(parent.reserve);
+		expect(parent.policy.enabled).toBe(true);
+		const route = routeRequests(new ModelRegistry(runtime), pinned, {
+			blocked: () => false,
+			charge: vi.fn(),
+			terminal: vi.fn(),
+		});
+		const calls: string[] = [];
+		await route(source, normalizeContext({ messages: [] }), {}, (model) => {
+			calls.push(model.provider);
+			expect(model).toMatchObject({ id: source.id, compat: { allowedFallbackModels: [] } });
+			const events = createAssistantMessageEventStream();
+			events.push({ type: "error", reason: "error", error: failure("503") });
+			return events;
+		}).result();
+		expect(calls).toEqual([source.provider]);
+		expect(source.compat.allowedFallbackModels).toHaveLength(1);
+		expect(parent.health.isAvailable(source.provider)).toBe(false);
+	});
+
 	it("returns the native Anthropic stream and retry options unchanged while observing disabled health", async () => {
 		const { runtime, primary } = await providers();
 		const source = {

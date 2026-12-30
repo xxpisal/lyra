@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-30
+
+### Added
+
+- **Smart Intent Router (`/go`) & Command Routing**: Route plain-English goals directly to the right execution mode (`direct`, `worker`, `nightshift`, `speculative`, `council`, `proof`, `grill`, `sync`, `guardrails`, `handoff`) with one-step confirmation. Internal feature commands are hidden from the bare `/` menu while remaining live through `/go`, `/control`, and direct typing.
+- **Two-Gate Domain Guardrails (`/guardrails`) & Provenance**: Enforce declarative `.pi/contracts.json` `pre_tool` and `post_tool` rules with one-command presets (`auth-billing-strict`, `monorepo-layers`, `migration-guard`), PROV-O provenance metadata on memory and decisions, and signed cross-device `/handoff` packets.
+- **Zero-Cost Encrypted Memory Sync (`/sync`)**: Local `node:sqlite` unified memory with scopes (`local-only`, `user-sync`, `team-repo`), git-aware staleness invalidation, AES-256-GCM end-to-end encrypted GitHub Device Flow private-repo sync, and live recall in `/brain`.
+- **Zero-Setup OS Sandbox & Reliability Guards**: Native OS sandboxing (`--nightshift-os-sandbox`, macOS `sandbox-exec` / Linux `bwrap`), scoped per-run worker scratch directories, live `ThrashDetector` circuit-breaker, `compiler_context` TypeScript/LSP queries, `executeSpeculative` best-of-N worktree execution, and post-diff mutation checks.
+- **AIE Code Summit Verification Gates**: Friction & context-rot audit (`/friction`), causal evidence & context xray (`/xray`), immutable behavioral contracts (`immutable-contracts.ts`), and harness ablation benchmarks (`harness-ablation.ts`).
+- **Next-Gen Terminal UI & File Attachments**: XL 34x14 Braille Pinwheel mark with `#67d4e8` compact `LYRA` wordmark, uppercase rounded composer with `+ @FILE` picker (`/attach`), short model + 5-level thinking indicator (`MIN`/`LOW`/`MED`/`HIGH`/`MAX`), and minimal footer (`F1:SHORTCUTS` + `% CTX`).
+
+### Changed
+
+- Default model selection in `packages/coding-agent` dynamically prefers the newest flagship model for each signed-in provider instead of hardcoded static picks.
+
 ## [1.3.0] - 2026-12-30
 
 ### Added

@@ -26,11 +26,17 @@ import type { TokenBudgetSpec } from "./types.ts";
 
 export interface RequestRouting {
 	policy: FallbackPolicy;
+	pinned?: boolean;
 	health: ProviderHealthTracker;
 	scopedModels?: readonly { model: Model<Api> }[];
 	remaining: () => TokenBudgetSpec;
 	reserve?: (tokens: number, usd: number) => void;
 	notify: (message: string, target?: Model<Api>) => void;
+}
+
+/** Keep session accounting and health, but never redirect an explicitly selected worker. */
+export function pinRouting(routing: RequestRouting): RequestRouting {
+	return { ...routing, pinned: true, policy: { ...routing.policy, enabled: false, models: [] } };
 }
 
 interface RequestGuard {
@@ -51,9 +57,9 @@ type Failure = {
 export function routeRequests(registry: ModelRegistry, routing: RequestRouting, guard: RequestGuard): SessionStream {
 	return (source, context, options, stream) => {
 		const { policy, health } = routing;
-		const active = policy.enabled && !isFastFallbackDisabled() && policy.models.length > 0;
+		const active = !routing.pinned && policy.enabled && !isFastFallbackDisabled() && policy.models.length > 0;
 		if (!active) {
-			const { events, record } = observe(source, options, stream, health);
+			const { events, record } = observe(routing.pinned ? physicalModel(source) : source, options, stream, health);
 			void events.result().then(record);
 			return events;
 		}
@@ -128,7 +134,7 @@ function selectTarget(
 	let estimate = 0;
 	const selected = resolveFailoverModel({
 		...routing.policy,
-		configuredFallbacks: routing.policy.models,
+		configuredFallbacks: routing.policy.models.filter((name) => /^[^/]+\/.+/.test(name)),
 		failedModel: source,
 		availableModels: registry.getAvailable(),
 		health: routing.health,

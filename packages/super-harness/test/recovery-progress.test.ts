@@ -2,11 +2,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionCommandContext, SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { registerRecovery } from "../src/recovery.ts";
-import { followUp, taskEntryType } from "../src/task-progress.ts";
+import { followUp, recoveryKey, taskEntryType } from "../src/task-progress.ts";
 
 const privateText = "SECRET-private-task-and-output";
 const effects = "super-harness:recovery:v1";
@@ -26,20 +26,27 @@ function bind(manager: SessionManager, budget?: () => boolean) {
 	const sendUserMessage = vi.fn();
 	const notify = vi.fn();
 	const confirm = vi.fn(async () => true);
+	const select = vi.fn(async (_title: string, options: string[]): Promise<string | undefined> => options[0]);
+	const trusted = vi.fn(() => true);
+	const idle = vi.fn(() => true);
 	const ctx = {
 		cwd: manager.getCwd(),
 		sessionManager: manager,
 		mode: "tui",
 		hasUI: true,
-		isIdle: () => true,
-		isProjectTrusted: () => true,
+		isIdle: idle,
+		isProjectTrusted: trusted,
 		hasPendingMessages: () => false,
-		ui: { notify, confirm },
+		ui: { notify, confirm, select },
 	} as unknown as ExtensionCommandContext;
 	const recovery = registerRecovery(
 		{
 			registerCommand,
 			sendUserMessage,
+			getAllTools: () => [
+				{ name: "read", sourceInfo: { source: "builtin" } },
+				{ name: "grep", sourceInfo: { source: "sdk" }, annotations: { readOnlyHint: true } },
+			],
 			on(name: string, handler: (event: object, ctx: ExtensionCommandContext) => unknown) {
 				handlers.set(name, handler);
 			},
@@ -50,7 +57,17 @@ function bind(manager: SessionManager, budget?: () => boolean) {
 	const emit = (name: string, event = {}) => handlers.get(name)!(event, ctx);
 	const run = (action: string) => registerCommand.mock.calls[0][1].handler(action, ctx);
 	emit("session_start");
-	return { emit, run, sendUserMessage, confirm, notify, begin: () => recovery.beginDirectAgy(ctx) };
+	return {
+		emit,
+		run,
+		sendUserMessage,
+		select,
+		confirm,
+		trusted,
+		idle,
+		notify,
+		begin: () => recovery.beginDirectAgy(ctx),
+	};
 }
 
 function restart(manager: SessionManager) {
@@ -63,6 +80,101 @@ function start(manager: SessionManager) {
 	emit("message_end", { message: { role: "user" } });
 	return emit;
 }
+
+describe("smart recovery", () => {
+	it("offers only inspected individual effects; cancellation and inspection leave the journal unchanged", async () => {
+		const manager = saved();
+		manager.appendCustomEntry(effects, unresolved);
+		const other = "fedcba9876543210fedcba98";
+		const leaf = manager.appendCustomEntry(effects, { ...unresolved, id: other });
+		const { run, notify, select, confirm, sendUserMessage, emit } = bind(manager);
+		emit("session_tree");
+		expect(notify).toHaveBeenCalledOnce();
+		await run("review");
+		expect(select).not.toHaveBeenCalled();
+		expect(notify.mock.calls.at(-1)![0].match(/Check for running processes/g)).toHaveLength(1);
+		select.mockResolvedValueOnce(undefined);
+		await run("smart");
+		expect(confirm).not.toHaveBeenCalled();
+		confirm.mockResolvedValueOnce(false);
+		await run("ack");
+		expect(manager.getLeafId()).toBe(leaf);
+		select.mockImplementationOnce(async (_, options) => options[1]);
+		await Promise.all([run("smart"), run("smart"), run(`ack ${unresolved.id}`)]);
+		expect(confirm).toHaveBeenCalledTimes(2);
+		expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining(other), expect.stringContaining("verified"));
+		expect(manager.getLeafEntry()).toMatchObject({ parentId: leaf, data: { id: other, state: "acknowledged" } });
+		expect(sendUserMessage).not.toHaveBeenCalled();
+		const reopened = restart(manager);
+		await reopened.run("smart");
+		expect(reopened.select.mock.calls[0][1]).toEqual([expect.stringContaining(unresolved.id)]);
+	});
+
+	it.each(["selection", "confirmation", "busy", "trust", "revision"])("rejects changes during %s", async (change) => {
+		const manager = saved();
+		manager.appendCustomEntry(effects, unresolved);
+		const { run, emit, select, confirm, trusted, idle } = bind(manager);
+		if (change === "selection")
+			select.mockImplementationOnce(async (_, rows) => {
+				manager.appendCustomEntry("other", {});
+				return rows[0];
+			});
+		confirm.mockImplementationOnce(async () => {
+			if (change === "confirmation") manager.appendCustomEntry("other", {});
+			if (change === "busy") idle.mockReturnValue(false);
+			if (change === "trust") trusted.mockReturnValue(false);
+			if (change === "revision") emit("session_tree");
+			return true;
+		});
+		await run("smart");
+		expect(confirm).toHaveBeenCalledTimes(change === "selection" ? 0 : 1);
+		expect(
+			manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === effects),
+		).toHaveLength(1);
+	});
+
+	it("keeps damaged, untrusted and clear sessions inspection-only", async () => {
+		const manager = saved();
+		const { run, trusted, select, confirm, notify, sendUserMessage } = bind(manager);
+		await run("smart");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("0 unresolved"), "info");
+		manager.appendCustomEntry(effects, unresolved);
+		trusted.mockReturnValue(false);
+		await run("smart");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("1 unresolved"), "warning");
+		trusted.mockReturnValue(true);
+		manager.appendCustomEntry(effects, unresolved);
+		await run("smart");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("Incomplete"), "warning");
+		expect(select).not.toHaveBeenCalled();
+		expect(confirm).not.toHaveBeenCalled();
+		expect(sendUserMessage).not.toHaveBeenCalled();
+	});
+
+	it("labels requested roles after restart without treating names, hints or prompts as enforcement", async () => {
+		const manager = saved();
+		const input = {
+			tasks: [
+				{ harnessId: "research", task: "read only" },
+				{ harnessId: privateText, task: privateText },
+			],
+		};
+		manager.appendMessage(
+			fauxAssistantMessage(fauxToolCall("invoke_harness", input, { id: privateText }), { stopReason: "toolUse" }),
+		);
+		const { emit } = bind(manager);
+		emit("tool_call", { toolName: "invoke_harness", toolCallId: privateText, input });
+		emit("agent_end");
+		expect(manager.getLeafEntry()).toMatchObject({ data: { id: recoveryKey(privateText), state: "started" } });
+		const reopened = restart(manager);
+		await reopened.run("inspect");
+		const report = reopened.notify.mock.calls.at(-1)![0];
+		expect(report).toContain("requested: research, unknown");
+		expect(report).not.toContain(privateText);
+		expect(reopened.emit("tool_call", { toolName: "read", toolCallId: "inspect" })).toBeUndefined();
+		expect(reopened.emit("tool_call", { toolName: "grep", toolCallId: "override" })).toMatchObject({ block: true });
+	});
+});
 
 describe("durable branch progress", () => {
 	it("does not treat a live run as an interruption or allow another dispatch", async () => {

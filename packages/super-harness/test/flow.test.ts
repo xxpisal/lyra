@@ -145,12 +145,24 @@ function createExtensionHarness() {
 
 	createSuperHarnessExtension()(pi);
 
+	const defaultModel = {
+		provider: "anthropic",
+		id: "claude-sonnet-4-5",
+		api: "anthropic-messages",
+		baseUrl: "https://api.anthropic.com",
+		input: ["text"],
+		cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+		contextWindow: 200_000,
+		maxTokens: 8192,
+	};
 	const ctx = {
 		cwd: "/tmp/lyra-ext-flow-test",
 		mode: "tui",
 		hasUI: true,
 		sessionManager,
-		modelRegistry: { getAll: () => [], getAvailable: () => [] },
+		model: defaultModel,
+		scopedModels: [],
+		modelRegistry: { getAll: () => [defaultModel], getAvailable: () => [defaultModel] },
 		isIdle: () => true,
 		hasPendingMessages: () => false,
 		ui: { notify, confirm, setStatus },

@@ -1,4 +1,22 @@
 export {
+	type ArchaeologyFinding,
+	type AuditFrictionReport,
+	analyzeAuditFriction,
+	analyzeCapabilityDelta,
+	type CapabilityDelta,
+	CausalEvidenceTracker,
+	type FrictionHotspot,
+	formatAuditFrictionReport,
+	formatCapabilityDelta,
+	inspectFileArchaeology,
+	registerAieGates,
+} from "./aie-gates.ts";
+export {
+	appendFileAttachment,
+	listAttachableFiles,
+	registerAttachCommand,
+} from "./attach.ts";
+export {
 	AUDIT_RELATIVE_PATH,
 	type AuditEntry,
 	type AuditEventKind,
@@ -17,6 +35,33 @@ export {
 	type GitCheckpoint,
 	type RestoreCheckpointResult,
 } from "./checkpoint.ts";
+export {
+	buildCompilerContextPack,
+	type CompilerDiagnostic,
+	collectTscDiagnostics,
+	type FileContextPack,
+	formatCompilerContextPack,
+	parseTscDiagnostics,
+} from "./compiler-context.ts";
+export {
+	buildPresetContract,
+	CONTRACTS_RELATIVE_PATH,
+	type ContractPreset,
+	compileSafeRegex,
+	type DomainContractFile,
+	type DomainRule,
+	type DomainRuleMatch,
+	type DomainTerm,
+	evaluatePostTool,
+	evaluatePreTool,
+	formatGlossaryForPrompt,
+	type LoadContractResult,
+	loadContract,
+	loadGlossaryForPrompt,
+	type PostToolVerdict,
+	type PreToolVerdict,
+	registerDomainGuardrails,
+} from "./contracts.ts";
 export {
 	appendDecision,
 	DECISIONS_RELATIVE_PATH,
@@ -61,11 +106,26 @@ export {
 	resolveEnvDockerNightshiftSandbox,
 	toContainerPath,
 } from "./flow/docker-sandbox.ts";
-export type {
-	NightshiftSandbox,
-	SandboxCheckResult,
-	SandboxCommandResult,
+export {
+	executeSpeculative,
+	type NightshiftSandbox,
+	type SandboxCheckResult,
+	type SandboxCommandResult,
 } from "./flow/execute.ts";
+export {
+	applyNightshiftOsSandboxCliArg,
+	buildDarwinSeatbeltProfile,
+	buildLinuxBwrapArgs,
+	createOsNightshiftSandbox,
+	NIGHTSHIFT_OS_SANDBOX_ENV,
+	NIGHTSHIFT_OS_SANDBOX_FLAG,
+	type NightshiftOsSandboxCliResult,
+	type OsNightshiftSandboxOptions,
+	type OsSandboxExecRequest,
+	type OsSandboxExecResponse,
+	type OsSandboxExecutor,
+	resolveEnvOsNightshiftSandbox,
+} from "./flow/os-sandbox.ts";
 export {
 	ASK_FIRST_DENIED_REASON,
 	checkTokenBudget,
@@ -89,6 +149,22 @@ export {
 	HANDOFF_NOTE_INSTRUCTION,
 } from "./handoff.ts";
 export {
+	createHandoffPacket,
+	formatHandoffPacket,
+	HANDOFF_PACKET_RELATIVE_PATH,
+	type HandoffPacketPayload,
+	registerHandoffPacket,
+	type SignedHandoffPacket,
+	verifyHandoffPacket,
+} from "./handoff-packet.ts";
+export {
+	type AblationRecommendation,
+	compareHarnessAblation,
+	formatHarnessAblation,
+	type HarnessAblationResult,
+	type HarnessRunMetrics,
+} from "./harness-ablation.ts";
+export {
 	LYRA_VERSION,
 	type LyraFooterState,
 	type LyraHeaderState,
@@ -97,6 +173,49 @@ export {
 	renderLyraHeaderLines,
 	renderLyraIdleLogoLines,
 } from "./header.ts";
+export {
+	checkLockedTestWrite,
+	type LockedTestSnapshot,
+	snapshotLockedTests,
+	type TestTamperReport,
+	verifyLockedTestsUnchanged,
+} from "./immutable-contracts.ts";
+export {
+	classifyIntent,
+	formatIntentPlan,
+	type IntentContext,
+	type IntentMode,
+	type IntentPlan,
+	type IntentRisk,
+	registerIntentRouter,
+} from "./intent-router.ts";
+export {
+	assertSafeForSync,
+	createGitHubMemoryTransport,
+	decryptSyncEvent,
+	type EncryptedSyncEvent,
+	encryptSyncEvent,
+	type GitHubDeviceCodeResponse,
+	hashRepoIdentity,
+	LocalMemoryStore,
+	type MemorySyncScope,
+	type MemorySyncTransport,
+	pollGitHubDeviceToken,
+	recallSyncedMemories,
+	registerMemorySync,
+	type SyncConfig,
+	type SyncedMemoryKind,
+	type SyncedMemoryRecord,
+	type SyncSummary,
+	startGitHubDeviceFlow,
+	syncMemory,
+} from "./memory-sync.ts";
+export {
+	type CodeMutation,
+	type MutationCheckResult,
+	proposeSingleMutation,
+	runMutationCheck,
+} from "./mutation-check.ts";
 export {
 	buildAuthorizationUrl,
 	buildGenericOAuthProviderConfig,
@@ -154,6 +273,12 @@ export {
 } from "./secrets.ts";
 export { type AgyMode, SpecialistSession } from "./specialists.ts";
 export {
+	runSpeculativeBestOfN,
+	type SpeculativeCandidateResult,
+	type SpeculativeSelection,
+	selectBestCandidate,
+} from "./speculative.ts";
+export {
 	formatStatechartReport,
 	renderStatechartMermaid,
 	validateStatechart,
@@ -167,6 +292,11 @@ export {
 	type SwarmRunOutcome,
 	type SwarmRunRequest,
 } from "./swarm.ts";
+export {
+	ThrashDetector,
+	type ThrashGuardOptions,
+	type ThrashVerdict,
+} from "./thrash-guard.ts";
 export type {
 	ContextPolicySpec,
 	DecisionEntry,
@@ -181,6 +311,7 @@ export type {
 	InvokeHarnessRequest,
 	ModelTierMap,
 	PermissionGateSpec,
+	Provenance,
 	QualityGateSpec,
 	StatechartCheckResult,
 	StatechartSpec,

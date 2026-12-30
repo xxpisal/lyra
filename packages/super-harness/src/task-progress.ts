@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentSettledEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { BUILTIN_SUB_HARNESSES } from "./presets.ts";
 import { BUILTIN_READONLY_TOOLS } from "./schema.ts";
 import { extractStopReportEvidence, MAX_COMPLETED_CHECKS, MAX_UNFINISHED_STEPS } from "./worker-reports.ts";
 
@@ -9,7 +10,8 @@ export const taskEntryType = "super-harness:recovery:task:v1";
 export const followUp =
 	"Continue the last user task on this branch. Review the transcript and verify current state first. Do not replay interrupted calls or repeat side effects. If uncertain, stop and ask me. Respect all existing budgets and permissions.";
 
-export const readOnly: ReadonlySet<string> = new Set<string>([
+// Display classification only. Execution exemptions also require the actual tool binding.
+export const inspectionTools: ReadonlySet<string> = new Set<string>([
 	...BUILTIN_READONLY_TOOLS,
 	"get_feature_map",
 	"list_harnesses",
@@ -110,10 +112,12 @@ export function taskProgress(branch: SessionEntry[], settlement?: AgentSettledEv
 			if (report) {
 				incompleteWorker ||= report.incomplete;
 				for (const check of report.observations) {
+					if (observations.includes(check)) continue;
 					if (observations.length === MAX_COMPLETED_CHECKS) observations.shift();
 					observations.push(check);
 				}
 				for (const step of report.unfinishedSteps) {
+					if (unfinishedSteps.includes(step)) continue;
 					if (unfinishedSteps.length === MAX_UNFINISHED_STEPS) unfinishedSteps.shift();
 					unfinishedSteps.push(step);
 				}
@@ -144,8 +148,47 @@ export function recoveryKey(id: string): string {
 	return createHash("sha256").update(id).digest("hex").slice(0, 24);
 }
 
+const specialistNames = new Set(BUILTIN_SUB_HARNESSES.map(({ id }) => id));
+
+/** Only display known requested roles, never arbitrary identifiers, paths, prompts or commands. */
+export function requestedSpecialists(tool: string, input: Record<string, unknown>): string {
+	const names = new Set<string>();
+	function add(id: unknown) {
+		names.add(typeof id === "string" && specialistNames.has(id) ? id : "unknown");
+	}
+	function batch(tasks: unknown) {
+		if (!Array.isArray(tasks)) return;
+		for (const task of tasks) add(task?.harnessId);
+	}
+	if (tool === "invoke_harness") {
+		if (input.harnessId !== undefined) add(input.harnessId);
+		batch(input.tasks);
+		batch(input.chain);
+	} else if (tool === "run_swarm") {
+		batch(input.surfaceTasks);
+		batch(input.patternTasks);
+		add(input.judgeHarnessId ?? "triage");
+	}
+	return [...names].join(", ");
+}
+
+/** Recover labels for saved calls without adding arguments to the journal. Ambiguous IDs stay anonymous. */
+export function specialistLabels(branch: SessionEntry[], effects: ReadonlyMap<string, { tool: string }>) {
+	const labels = new Map<string, string>();
+	for (const entry of branch) {
+		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+		for (const part of entry.message.content) {
+			if (part.type !== "toolCall" || (part.name !== "invoke_harness" && part.name !== "run_swarm")) continue;
+			const key = recoveryKey(part.id);
+			if (effects.get(key)?.tool !== part.name) continue;
+			labels.set(key, labels.has(key) ? "" : requestedSpecialists(part.name, part.arguments));
+		}
+	}
+	return labels;
+}
+
 function stage(tool: string): Milestone["stage"] {
-	if (readOnly.has(tool)) return "inspect";
+	if (inspectionTools.has(tool)) return "inspect";
 	if (tool === "edit" || tool === "write") return "change";
 	if (tool === "bash" || tool === "powershell") return "execute";
 	if (tool === "invoke_harness" || tool === "run_swarm" || tool === "agy") return "delegate";

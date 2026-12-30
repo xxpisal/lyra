@@ -6,7 +6,7 @@ Lyra adds a router, specialist sessions and engineering workflows to Pi. This re
 | --- | --- |
 | Integrate Lyra or trace a tool call | [Architecture](#architecture) · [CLI and API](#cli-and-api) · [Specialists](#specialists) |
 | Choose a command or model a flow | [Slash commands](#slash-commands) · [PStack](#pstack) · [Engineering workflow](#engineering-workflow) |
-| Run checks or automate a change | [Factory](#headless-factory-and-session-caps) · [Night Shift](#night-shift) · [Docker provisioning](#docker-provisioning) |
+| Run checks or automate a change | [Factory](#headless-factory-and-session-caps) · [Night Shift](#night-shift) · [Background missions](#background-missions) · [Docker provisioning](#docker-provisioning) |
 | Configure tools and limits | [Configuration](#configuration) · [Security boundaries](#security-boundaries) · [Models](#models-and-thinking) · [Budgets](#budgets-and-ledger) |
 | Manage credentials and destinations | [OAuth accounts](#oauth-accounts) · [Custom providers](#custom-oauth-providers) · [Quotas](#usage-and-live-quotas) · [Model fallback](#model-fallback) |
 | Investigate a run | [Recovery](#recovery) · [Worker evidence and performance](#worker-evidence-and-performance) |
@@ -100,7 +100,7 @@ A task names `harnessId` and `task`. Use `phase` for a readable label. An option
 
 ## Slash commands
 
-Type `/` in the Lyra terminal UI (TUI) for grouped commands. Some bare commands open a menu; use explicit subcommands to select an action. In the examples, `<…>` denotes a value to replace, `[…]` an optional argument, and `|` in a multi-field example a literal separator.
+Type `/` in the Lyra terminal UI (TUI) for grouped commands. [`/control`](src/control.ts) shows the model and context estimate and lets you search or browse categories. Selecting a command replaces the editor text for review, **not execution**. Outside the TUI it lists commands instead. Some bare commands open a menu; use explicit subcommands to select an action. In the examples, `<…>` denotes a value to replace, `[…]` an optional argument, and `|` in a multi-field example a literal separator.
 
 | Command | What it requests |
 | --- | --- |
@@ -115,6 +115,29 @@ Type `/` in the Lyra terminal UI (TUI) for grouped commands. Some bare commands 
 | `/tasks start <goal>`, `/tasks list`, `/tasks show <id>`, `/tasks cancel <id>` | Run one background `research` job at a time in the TUI. Results are session-local; model usage counts. |
 
 The first six commands submit structured requests to the parent model. A requested sequence is not proof that every tool ran. Check the actual calls, [worker evidence](#worker-evidence-and-performance) and any separately enforced gate.
+
+### External Antigravity CLI
+
+[AGY](src/agy.ts) is an optional external writer, **not** a Pi model provider. Install and authenticate it separately on a non-Windows host. Lyra checks known installation paths or `LYRA_AGY_PATH` (absolute, trusted, outside the workspace), not `PATH`. `/agy status` checks discovery, routing, activity and timeout, not login or sandbox operation.
+
+```text
+/permissions status
+/agy status
+/agy timeout 15m
+/agy Add a regression test for empty input in test/parser.test.ts
+```
+
+Use an idle saved conversation with `invoke_harness` enabled. **Each launch requires interactive approval** of the exact task, executable, workspace and timeout. The task is visible in process arguments. AGY can send workspace data externally, run commands and change files. Lyra requests a sandbox but cannot enforce internal permissions or measure cost. Finite session USD or token caps block launch. AGY runs exclusively, not as a factory phase or sandbox worker.
+
+- `/agy on` permits coding proposals; `/agy only` blocks native specialists without substituting AGY for restricted roles. `/agy off` (default) disables routing, **not** direct `/agy <task>` requests. No automatic approval.
+- `/permissions agy deny` blocks both paths and requests cancellation. `/permissions agy ask` restores per-task prompts subject to host policy. Denying while in `only` leaves native specialists blocked until `/agy off`. These [session controls](src/specialist-commands.ts) do not restrict the shell.
+- `/agy timeout` shows the limit. Set whole `s`, `m` or `h` from 1 second to 1 hour; `/agy timeout default` restores 5 minutes. Changes do not retime active or awaiting-approval tasks. `/agy cancel` requests cancellation of pending and active tasks. Inspect the workspace and [recovery journal](#recovery) after failure or interruption.
+
+### Council
+
+Try `/council Should checkout retries reuse the original idempotency key?` in an idle TUI with `/harness auto`, native specialists and `invoke_harness` available. Select a model and configure [fallback](#model-fallback) with `/fallback order <provider>/<model-b>` and `/fallback on`. Both models must be available, healthy, in scope and eligible under the session budget. Remote models require paid consent, including the primary; a different provider or endpoint also needs cross-provider consent. These permissions affect ordinary routing too.
+
+Review the exact question and destinations before confirming. [Council](src/council.ts) runs three potentially billable, tool-free sessions in sequence: each model gets the question independently, then the selected model gets the question and both answers for judgment. No project files, transcript or automatic model substitution. `/council cancel` requests cancellation. The synthesis is advice, not verification.
 
 ### PStack
 
@@ -151,7 +174,7 @@ A **workflow mode** is branch-local planning state, separate from the specialist
 | --- | --- | --- |
 | `/workflow direct` (default) | Clear lookups and small, low-risk edits | No planning ceremony required. Risk matters more than file count. |
 | `/workflow guided` | Unclear requirements, API, schema, security or persistent-data changes | Work through an interview, requirements, slices and human review. |
-| `/workflow autonomous` | A reviewed plan with independent unattended tasks | Makes confirmed [Night Shift](#night-shift) batches eligible. It neither approves nor runs them. |
+| `/workflow autonomous` | A reviewed plan with independent unattended tasks | Enables [Night Shift](#night-shift) batches and [background missions](#background-missions). It neither approves nor runs them. |
 
 Switch while idle with no pending messages or running board tasks. [Workflow state](src/flow/state.ts) follows the active Pi session branch, not the Git branch. No mode relaxes permissions, budgets or verification. Recommendations do not grant execution or publication authority.
 
@@ -189,6 +212,16 @@ Use unique IDs matching `[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}`, nonempty `criteria` an
 
 The [graph scanner](src/project-graph.ts) reads literal relative JS/TS references, including type imports. It skips hidden paths, symlinks and common output directories. Limits: 8,192 paths, 256 KiB per file and 64 MiB total. Aliases, package resolution, computed imports and skipped files can hide edges. Check partial-scan warnings and unresolved counts.
 
+[Engineering tools](src/engineering-tools.ts) use the same scan in a trusted project. `/dna` reports import hubs, self or mutual imports, non-test imports of tests and files with no import path from indexed tests. `/simulate` takes a change, 1–16 comma-separated indexed paths and a criterion. It lists direct and indirect callers and candidate tests without editing, running checks or verifying the criterion.
+
+```text
+/simulate Normalize empty input | src/parser.ts, src/tokenizer.ts | Empty input returns an empty list
+```
+
+### Design previews
+
+In an idle trusted TUI, `/design demo` opens a fixed offline Checkout or Preferences simulation. `/design Show checkout totals and a retryable error` instead requests a plain-text wireframe. Use `/design feedback` to accept the concept, discard it or revise it (three previews total). Each generation requires confirmation for one potentially billable tool-free turn with session and project context, including configured retries and fallback. No implementation or verification. Closing a draft does not erase chat history.
+
 ### Reproduce one failure
 
 In a trusted, idle TUI, send a normal message in a saved session first so recovery entries can persist. Choose existing project-relative JS/TS files and a `.test` or `.spec` file runnable by Node's test runner.
@@ -197,6 +230,8 @@ In a trusted, idle TUI, send a normal message in a saved session first so recove
 /contract Fix empty input | src/parser.ts | test/parser.test.ts | Empty input returns an empty list
 /proof repro
 ```
+
+`/heal` offers reproduction only or reproduction followed by repair using the current contract. To replace it and choose an action in one step, use `/heal Fix empty input | src/parser.ts | test/parser.test.ts | Empty input returns an empty list`. Both paths use the same proof approvals and limits below.
 
 `/contract status` shows the agreement; `/contract clear`, session start and tree navigation clear it. The contract supplies context on related turns, not a general edit restriction. `/proof` defaults to `repro`. Each test needs approval and runs **unsandboxed** with your environment, filesystem and network access, with a 30-second timeout.
 
@@ -255,7 +290,7 @@ docker run --rm --pull=never --network=none --read-only --entrypoint=sh lyra-san
 lyra --nightshift-docker-image lyra-sandbox:local
 ```
 
-Alternatively set `LYRA_NIGHTSHIFT_DOCKER_IMAGE=lyra-sandbox:local` before launching Lyra. The CLI flag wins. An embedding host can pass `nightshiftSandbox: createDockerNightshiftSandbox({ image: "lyra-sandbox:local" })` to `createSuperHarnessExtension`. A custom [NightshiftSandbox](src/flow/execute.ts) must verify isolation with `check`, implement isolated `runCommand`, and supply `createTools` for the native runner or its own isolated `runHarness`. A checkout alone does not satisfy this contract.
+Alternatively set `LYRA_NIGHTSHIFT_DOCKER_IMAGE=lyra-sandbox:local` before launching Lyra. For zero-Docker local isolation on macOS (`sandbox-exec`) or Linux (`bwrap`), launch with `lyra --nightshift-os-sandbox` or set `LYRA_NIGHTSHIFT_OS_SANDBOX=1` (network denied; writes restricted to the detached worktree and scratch dir). The CLI flag wins. An embedding host can pass `nightshiftSandbox: createDockerNightshiftSandbox({ image: "lyra-sandbox:local" })` or `createOsNightshiftSandbox()` to `createSuperHarnessExtension`. A custom [NightshiftSandbox](src/flow/execute.ts) must verify isolation with `check`, implement isolated `runCommand`, and supply `createTools` for the native runner or its own isolated `runHarness`. A checkout alone does not satisfy this contract.
 
 #### Offline Node dependencies
 
@@ -291,6 +326,26 @@ Each task starts from a fresh shallow, detached checkout of committed `HEAD`. Th
 - **`review`:** Inspect `/board show empty` and `/workspaces list`, review the retained diff and evidence, then use `/board accept empty` only when satisfied. Integrate changes manually. A later batch starts from committed `HEAD`, not the previous task's uncommitted checkout.
 - **`blocked`:** Read the evidence and inspect any partial changes before `/board reopen empty`. A new run requires confirmation and starts from a fresh checkout.
 - **Still `running` after interruption:** Verify all workers have stopped before `/board reconcile`. See [Recovery](#recovery). No automatic retry or cleanup is implied.
+
+### Background missions
+
+[Autopilot](src/flow/autopilot.ts) runs a **fixed selection** in waves using the same Night Shift sandbox, checks and retained checkouts. It is not a daemon. On an empty or archived board, `/autopilot on Normalize parser input` saves a guided brief without sending it to a model. [Save and approve the plan](#plan-and-track-a-change) before execution. With no goal, `/autopilot on` selects autonomous mode only.
+
+Use a trusted idle TUI with a saved conversation, clean committed source, configured sandbox, selected model, `/harness auto`, native specialists, available budget and no unresolved effects. For example:
+
+```text
+/autopilot on
+/autopilot workers 2
+/autopilot duration 45m
+/autopilot preview 4
+/autopilot run 4
+/mission
+```
+
+- **Scope:** Preview dispatches nothing. `run` asks once for the listed independent, ready `afk` tasks, not the entire board or newly eligible dependencies. Check IDs, areas, criteria, dependencies, source branch and commit, model settings, fallback consent and limits. Calls may cost money. Each task gets a fresh checkout of that commit for coding, verification, review, bounded fixes and project checks. Declared areas are scheduling hints, not write restrictions.
+- **Limits:** `preview` and `run` take a task cap of 1–8 (default 8). `workers` sets wave size (1–8, default 1, subject to `/parallel`); `duration` sets the whole mission deadline (1 minute to 24 hours, default 30 minutes). The example allows at most two waves of two tasks. An unsuccessful or uncertain wave prevents the next one.
+- **Control:** `/mission` or `/autopilot status` shows progress and board state. `/autopilot pause` lets the current wave finish while the clock keeps running; `/autopilot resume` releases the pause. `/autopilot stop` requests cancellation; `/autopilot off` also requests a return to direct mode. `/ghost` uses the same controller, including `/ghost start 4` for `run 4` and `/ghost cancel` for `stop`.
+- **Afterward:** Session shutdown or branch navigation stops the mission. There is no automatic restart, acceptance or integration. Inspect `/board show <id>` and `/workspaces list`, including partial changes. Follow the [batch review and reconciliation steps](#run-and-review-a-batch) before authorizing more work.
 
 ### Docker constraints
 
@@ -354,6 +409,12 @@ IDs match `^[a-z][a-z0-9-]{0,63}$` except reserved IDs. `tools` is a preset (`co
 | [Private project memory](src/memory.ts) | Outside the checkout, keyed by working directory under `project-memory/` in the agent directory. Up to 32 confirmed notes of 240 characters each. |
 
 Feature and decision data can enter the router prompt. Use `/memory add <fact>`, `/memory lesson <text>`, `/memory decision <text>` or `/memory reject <approach and reason>` for non-sensitive notes. `/memory search <topic>`, `/memory list`, `/memory review`, `/memory forget <id>` and `/memory clear` manage them. Changes require confirmation. Up to three topic matches can go to the model on ordinary turns. Private storage does not mean model exclusion; these are user reports, not permissions or verified evidence.
+
+[Local intelligence](src/intelligence.ts) makes no model requests:
+
+- `/brain` summarizes the JS/TS map, import hubs and declared features. `/brain parser` also looks up up to three matching private notes locally.
+- `/context` shows estimated active context, remaining space, last prompt cache counts when available and advice on checkpoints or compaction. It performs neither action.
+- `/forge skills` previews a checklist when at least two completed tasks on this branch share a category and sequence of 2–8 successful tool steps. Completion does not prove correctness. `/forge skills save` confirms a versioned, inactive Markdown file under `project-memory/` using generic steps, not commands or results. Review and copy manually to reuse.
 
 ### Models and thinking
 
@@ -456,9 +517,9 @@ For startup policy, set `models` (an array of `provider/id` strings), `enabled`,
 
 An interrupted tool may have succeeded. For example, the remote branch may exist even if the shell never returned a result. Lyra blocks further potentially side-effecting tool calls on a branch with unresolved effects. Do not rerun the command to find out what happened.
 
-1. Reopen the **same saved session branch** in the trusted project's TUI. Run `/recovery inspect` (aliases `/recovery`, `/recovery status`, `/recovery review`). Inspect running and unresolved IDs, recent outcomes and the last eight tool milestones. `responded` means the model stopped normally, not that checks passed.
+1. Reopen the **same saved session branch** in the trusted project's TUI. Run `/recovery inspect` (aliases `/recovery`, `/recovery status`, `/recovery review`). Inspect running and unresolved IDs, timestamps, requested specialist labels where available, recent outcomes and the last eight tool milestones. A requested role is not evidence that it ran. `responded` means the model stopped normally, not that checks passed.
 2. Compare the transcript with actual files, Git state, retained checkouts and external effects. The [effect journal](src/recovery.ts) records opaque IDs, tool labels and states, not arguments or results. If the journal is damaged, verify state manually before starting a new session.
-3. Once idle, use `/recovery ack <id>` for **each** verified call. Acknowledgement records your review. It does not replay, undo or certify success. For orphaned Night Shift work, [reconcile the board](#run-and-review-a-batch) separately.
+3. Once idle, use `/recovery smart` or `/recovery ack` to select and confirm **one inspected effect**. Repeat for each verified call. `/recovery ack <id>` records that specific acknowledgement directly, without a picker. Acknowledgement records your review. It does not replay, undo or certify success. For orphaned Night Shift work, [reconcile the board](#run-and-review-a-batch) separately.
 4. Confirm `/recovery resume` (alias `/recovery continue`) for a new, potentially billable follow-up asking the agent to check state first. It requires an idle session, available budget, resolved effects and current task evidence in context. Restate the task if evidence is stale or missing. `/recovery discard` hides progress on this branch after confirmation without erasing history, resolving calls or undoing work.
 
 ### File changes and checkpoints
@@ -466,13 +527,18 @@ An interrupted tool may have succeeded. For example, the remote branch may exist
 | Command | What it can recover |
 | --- | --- |
 | `/changes` | Review eligible `write`/`edit` snapshots from the last completed run. Keep without staging, or discard a verified change to an existing file with confirmation. New files are keep-only. Discard keeps a local backup and clears older undo checkpoints. Shell changes, stale snapshots and skipped files need manual review. |
+| `/timeline` | While idle, choose from up to eight recent runs with captured edits in session memory. Uses the same file review, freshness checks and discard rules as `/changes`, not a full history or whole-run rollback. |
 | `/undo` | Restore the latest available in-memory [Git checkpoint](src/checkpoint.ts) taken before a potentially mutating delegation. This can overwrite tracked changes, affect the index and **delete newly created untracked files**. It does not back up the contents of existing untracked files or reverse external effects. Inspect unrelated work first. |
 | `/checkpoint save baseline Parser tests pass` | Save a private named pointer to committed `HEAD`, **not** staged, unstaged or untracked changes. Up to 32 per project. Use `/checkpoint list`, `/checkpoint show baseline` or `/checkpoint forget baseline`. |
 | `/checkpoint recover baseline` | If the commit is still available locally, confirm a separate temporary checkout. The current tree is untouched. Review and clean up manually. |
 
+[`/pr draft`](src/operations.ts) displays a local summary of Git status (up to 40 paths), risks and up to eight recent recognized session test command outcomes. These are shell results, possibly stale or unrelated to the final diff. It does not run tests, stage, commit, push or open a PR. Contrast [factory issue publication](#headless-factory-and-session-caps).
+
 ### Session alerts
 
-`/subscribe checks` watches failed `bash` and `powershell` tool results starting with recognized test commands. It does not watch other terminals or poll CI. With checks enabled, use `/subscribe report` to report a CI failure or emit `pi.events.emit("lyra:ci", { status: "failed", id: runId })` from a local extension. Use a nonblank string ID up to 256 characters. Lyra remembers 64 recent IDs and limits notifications to one per source per 30 seconds.
+[`/watch checks`](src/subscriptions.ts) enables test alerts only. `/watch ci` also listens for local CI events. `/watch status` and `/watch review` show state and manual guidance. `/watch stop` clears shared alerts, history and reminders, including those set with `/subscribe`. No polling, reruns or automatic repairs.
+
+`/subscribe checks` enables both sources. It watches failed `bash` and `powershell` tool results starting with recognized test commands. It does not watch other terminals or poll CI. With checks enabled, use `/subscribe report` to report a CI failure or emit `pi.events.emit("lyra:ci", { status: "failed", id: runId })` from a local extension. Use a nonblank string ID up to 256 characters. Lyra remembers 64 recent IDs and limits notifications to one per source per 30 seconds.
 
 `/subscribe status` shows counts, source and reminder. `/subscribe review` offers manual guidance, not a rerun or model request. `/subscribe remind 15m` sets or replaces an independent one-shot timer (1–1440 minutes). `/subscribe cancel` or session end clears alerts and history.
 

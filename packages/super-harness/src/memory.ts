@@ -14,8 +14,8 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { type ExtensionAPI, type ExtensionUIContext, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { arr, compile, lit, obj, oneOf, str } from "@earendil-works/pi-schema";
-import { formatProjectFactsForPrompt, type ProjectFact, recordProjectFact } from "./decisions.ts";
+import { arr, compile, lit, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { formatProjectFactsForPrompt, PROVENANCE_SCHEMA, type ProjectFact, recordProjectFact } from "./decisions.ts";
 import { redactSecrets } from "./secrets.ts";
 
 const limit = 32;
@@ -41,6 +41,7 @@ const store = compile(
 				fact: str({ minLength: 1, maxLength }),
 				evidence: lit(evidence),
 				verified: lit(true),
+				provenance: opt(PROVENANCE_SCHEMA),
 				recordedAt: str({ maxLength: 32 }),
 			}),
 			{ maxItems: limit },
@@ -89,6 +90,11 @@ export function registerMemory(pi: ExtensionAPI): (cwd: string, prompt: string) 
 							fact,
 							evidence,
 							verified: true,
+							provenance: {
+								agent: "user",
+								activity: `/memory ${verb}`,
+								recordedAt: new Date().toISOString(),
+							},
 						}),
 					];
 				} else if (command === "review" || command.startsWith("forget ")) {
@@ -115,7 +121,17 @@ export function registerMemory(pi: ExtensionAPI): (cwd: string, prompt: string) 
 					} else return;
 					next = facts.filter((item) => item !== entry);
 					// Recall breaks ties by insertion order, so a renewed fact belongs at the end.
-					if (action === "Re-confirm") next.push(recordProjectFact(entry));
+					if (action === "Re-confirm")
+						next.push(
+							recordProjectFact({
+								...entry,
+								provenance: {
+									agent: "user",
+									activity: "/memory review",
+									recordedAt: new Date().toISOString(),
+								},
+							}),
+						);
 				} else if (command === "clear") {
 					if (!(await ui.confirm(title, `Forget all ${facts.length} facts for this project?`))) return;
 					next = [];

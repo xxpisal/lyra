@@ -299,7 +299,7 @@ describe("createSuperHarnessExtension", () => {
 		}
 	});
 
-	async function createTestSession(faux: ReturnType<typeof fauxProvider>) {
+	async function createTestSession(faux: ReturnType<typeof fauxProvider>, options: { commandMenus?: boolean } = {}) {
 		const modelRuntime = await createTestModelRuntime(faux, agentDir);
 		const settingsManager = SettingsManager.inMemory();
 		const registry = new HarnessRegistry({ cwd, agentDir });
@@ -319,6 +319,7 @@ describe("createSuperHarnessExtension", () => {
 					modelRuntime,
 					settingsManager,
 					agentDir,
+					...options,
 				}),
 			],
 		});
@@ -335,6 +336,110 @@ describe("createSuperHarnessExtension", () => {
 			settingsManager,
 		});
 	}
+
+	it("exposes Lyra commands in CLI menu mode and shares watch state with subscriptions", async () => {
+		const faux = fauxProvider({ provider: "faux-cli-controls" });
+		const { session } = await createTestSession(faux, { commandMenus: true });
+		const notify = vi.fn();
+		try {
+			await session.bindExtensions({ uiContext: { ...session.extensionRunner.getUIContext(), notify } });
+			const names = session.extensionRunner.getRegisteredCommands().map((command) => command.invocationName);
+			expect(session.extensionRunner.getCommandDiagnostics()).toEqual([]);
+			expect(names).toEqual(
+				expect.arrayContaining([
+					"control",
+					"memory",
+					"brain",
+					"context",
+					"forge",
+					"council",
+					"autopilot",
+					"mission",
+					"ghost",
+					"contract",
+					"proof",
+					"heal",
+					"design",
+					"simulate",
+					"dna",
+					"watch",
+					"subscribe",
+					"timeline",
+					"changes",
+					"pr",
+					"permissions",
+					"checkpoint",
+					"alternatives",
+					"browser-test",
+					"graph",
+					"impact",
+					"architecture",
+				]),
+			);
+			await session.prompt("/watch ci");
+			await session.prompt("/subscribe status");
+			expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("Watch CI events: on"), "info");
+			await session.prompt("/subscribe cancel");
+			await session.prompt("/watch status");
+			expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("Watch CI events: off"), "info");
+			expect(faux.state.callCount).toBe(0);
+		} finally {
+			session.dispose();
+		}
+	});
+
+	it("admits only the approved council panel, excludes concurrent work and charges session usage", async () => {
+		vi.stubEnv("LYRA_NO_UPDATE_CHECK", "1");
+		vi.stubEnv("LYRA_DISABLE_FAST_FALLBACK", undefined);
+		vi.stubEnv("LYRA_MODEL_FAST", undefined);
+		const faux = fauxProvider({ provider: "faux-panel", models: [{ id: "main" }, { id: "peer" }] });
+		const { session } = await createTestSession(faux, { commandMenus: true });
+		const notify = vi.fn();
+		const confirm = vi.fn().mockResolvedValue(true);
+		const targets: string[] = [];
+		for (const text of ["First", "Second", "Judgment"]) {
+			faux.appendResponses([
+				async (_context, _options, _state, model) => {
+					targets.push(model.id);
+					if (targets.length === 1) await session.prompt("/evaluate coding");
+					return fauxAssistantMessage(text);
+				},
+			]);
+		}
+		try {
+			await session.bindExtensions({
+				mode: "tui",
+				uiContext: { ...session.extensionRunner.getUIContext(), notify, confirm },
+			});
+			await session.prompt("/fallback off");
+			await session.prompt("/fallback order faux-panel/peer");
+			await session.prompt("/fallback paid on");
+			await session.prompt("/council Compare approaches");
+			await session.prompt("/fallback on");
+			await session.prompt("/harness research");
+			await session.prompt("/council Compare approaches");
+			await session.prompt("/harness auto");
+			const journal = "super-harness:recovery:v1";
+			const id = "a".repeat(24);
+			session.sessionManager.appendCustomEntry(journal, { id, state: "started", tool: "write" });
+			await session.prompt("/council Compare approaches");
+			await session.prompt("/evaluate coding");
+			expect(confirm).not.toHaveBeenCalled();
+			session.sessionManager.appendCustomEntry(journal, { id, state: "acknowledged" });
+			await session.prompt("/council Compare approaches");
+			await vi.waitFor(() => expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("Judgment"), "info"));
+			expect(targets).toEqual(["main", "peer", "main"]);
+			expect(confirm).toHaveBeenCalledTimes(1);
+			await session.prompt("/budget tokens 1");
+			await session.prompt("/council Compare approaches");
+			expect(confirm).toHaveBeenCalledTimes(1);
+			expect(faux.state.callCount).toBe(3);
+		} finally {
+			await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			session.dispose();
+			vi.unstubAllEnvs();
+		}
+	});
 
 	it("saves offline evaluations and shows insights and recommendations without edits or model calls", async () => {
 		const faux = fauxProvider({ provider: "faux-super-evaluation" });
@@ -723,7 +828,7 @@ return total;`,
 	});
 
 	it("renders the one-line status strip and shortcut footer", () => {
-		expect(LYRA_VERSION).toBe("1.3.0");
+		expect(LYRA_VERSION).toBe("1.4.0");
 		const fakeTheme = {
 			getColorMode: () => "truecolor" as const,
 			fg: (_token: string, text: string) => text,
@@ -753,9 +858,7 @@ return total;`,
 			modelId: "gpt-6.2-sol",
 			thinkingLevel: "medium",
 		}).replace(/\x1b\[[0-9;]*m/g, "");
-		expect(footer).toContain(":MODE");
-		expect(footer).toContain(":CANCEL");
-		expect(footer).toContain(":SHORTCUTS");
+		expect(footer).toContain("F1:SHORTCUTS");
 		expect(footer).toBe(footer.toUpperCase());
 		expect(footer).not.toContain("[gpt-6.2-sol]");
 	});
@@ -769,24 +872,20 @@ return total;`,
 			}) as unknown as Parameters<typeof renderLyraIdleLogoLines>[0];
 		const fakeTheme = themeFor("truecolor");
 		const colored = renderLyraIdleLogoLines(fakeTheme, 80, `v${LYRA_VERSION} · Grok 4.7 medium`);
-		expect(colored[0]).toContain("\x1b[38;2;103;212;232m");
-		expect(colored[5]).toContain("\x1b[38;2;103;212;232m");
+		expect(colored.some((line) => line.includes("\x1b[38;2;103;212;232m"))).toBe(true);
 		expect(renderLyraIdleLogoLines(themeFor("256color"), 80, "v")[0]).toContain("\x1b[38;5;");
 
-		const idle = colored.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
-		expect(idle).toHaveLength(10);
-		expect(idle[7]?.trim()).toBe("Personal AI Engineering Agent");
-		expect(idle[8]?.trim()).toBe("Created by Pisal HENG");
-		expect(idle[0]?.trim()).toBe("██╗  ██╗   ██╗██████╗  █████╗");
-		expect(idle[0]?.startsWith(" ")).toBe(true);
-		expect(idle[5]?.trim()).toBe("╚══════╝╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝");
-		expect(idle.at(-1)).toContain(`v${LYRA_VERSION} · Grok 4.7 medium`);
+		const idle = colored.map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trim());
+		expect(idle).toContain("█   ▀▄ ▄▀ █▀▀▄ ▄▀█");
+		expect(idle).toContain("▀▀▀   █   ▀  ▀ ▀ ▀");
+		expect(idle).toContain("PERSONAL AI ENGINEERING AGENT");
+		expect(idle).toContain("CREATED BY PISAL HENG");
+		expect(idle.at(-1)).toContain(`V${LYRA_VERSION} · GROK 4.7 MEDIUM`);
 
 		const compact = renderLyraIdleLogoLines(fakeTheme, 20, "compact").map((line) =>
-			line.replace(/\x1b\[[0-9;]*m/g, ""),
+			line.replace(/\x1b\[[0-9;]*m/g, "").trim(),
 		);
-		expect(compact).toHaveLength(5);
-		expect(compact[0]?.trim()).toBe("█  ▀▄ ▄▀ █▀▀▄ ▄▀█");
+		expect(compact[0]).toBe("█   ▀▄ ▄▀ █▀▀▄ ▄▀█");
 		expect(renderLyraIdleLogoLines(fakeTheme, 4, "narrow").join("")).toContain("LYRA");
 
 		const header = renderLyraHeaderLines(fakeTheme, 80, {

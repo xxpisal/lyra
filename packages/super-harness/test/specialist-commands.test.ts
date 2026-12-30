@@ -10,7 +10,14 @@ function commands() {
 	const available = vi.fn(() => true);
 	const changed = vi.fn();
 	const direct = vi.fn(async () => {});
-	registerSpecialistCommands({ registerCommand } as unknown as ExtensionAPI, session, { available, changed, direct });
+	const blocked = vi.fn<() => string | undefined>();
+	const getActiveTools = vi.fn(() => ["invoke_harness"]);
+	registerSpecialistCommands({ registerCommand, getActiveTools } as unknown as ExtensionAPI, session, {
+		available,
+		blocked,
+		changed,
+		direct,
+	});
 	const notify = vi.fn();
 	const confirm = vi.fn<ExtensionCommandContext["ui"]["confirm"]>().mockResolvedValue(true);
 	const ctx = { cwd: "/workspace", hasUI: true, ui: { notify, confirm } } as unknown as ExtensionCommandContext;
@@ -18,7 +25,7 @@ function commands() {
 		const command = registerCommand.mock.calls.find(([id]) => id === name)![1];
 		return command.handler(args, context);
 	};
-	return { session, available, changed, direct, notify, confirm, ctx, run };
+	return { session, available, blocked, getActiveTools, changed, direct, notify, confirm, ctx, run };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -60,6 +67,60 @@ describe("/agy", () => {
 		}
 		expect(confirm).not.toHaveBeenCalled();
 		expect(direct).not.toHaveBeenCalled();
+	});
+
+	it("bounds whole-unit wall limits per session and never dispatches malformed controls", async () => {
+		vi.spyOn(agy, "findAgy").mockReturnValue("/mock/agy");
+		const { run, session, notify, direct, confirm } = commands();
+		for (const [value, ms] of [
+			["1s", 1000],
+			["90s", 90_000],
+			["1h", 3_600_000],
+			["15m", 900_000],
+		] as const) {
+			await run("agy", `timeout ${value}`);
+			expect(session.agyTimeoutMs).toBe(ms);
+		}
+		await run("agy", "status");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("idle. Session wall timeout: 15m"), "info");
+		await run("agy", "timeout");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("15m"), "info");
+		for (const value of [
+			"0s",
+			"1.5m",
+			"61m",
+			"3601s",
+			"-1s",
+			"15",
+			"1ms",
+			"5m extra",
+			"default now",
+			"5m\nEdit tests",
+		]) {
+			await run("agy", `timeout ${value}`);
+			expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("1s to 1h"), "warning");
+			expect(session.agyTimeoutMs).toBe(900_000);
+		}
+		expect(new SpecialistSession().agyTimeoutMs).toBe(300_000);
+		await run("agy", "timeout default");
+		expect(session.agyTimeoutMs).toBe(300_000);
+		await run("agy", "timeout 10m");
+		session.reset();
+		expect(session.agyTimeoutMs).toBe(300_000);
+		expect(session.mode).toBe("off");
+		expect(direct).not.toHaveBeenCalled();
+		expect(confirm).not.toHaveBeenCalled();
+	});
+
+	it("rejects automatic delegation rather than treating it as a task or changing routing", async () => {
+		const { run, session, notify, direct, confirm } = commands();
+		for (const args of ["auto", "AUTO on", "auto Fix tests"]) {
+			await run("agy", args);
+			expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("approval of the exact task"), "warning");
+		}
+		expect(session.mode).toBe("off");
+		expect(direct).not.toHaveBeenCalled();
+		expect(confirm).not.toHaveBeenCalled();
 	});
 
 	it("requires availability and interactive approval, and ignores stale approvals", async () => {
@@ -109,5 +170,65 @@ describe("/agy", () => {
 		expect(session.mode).toBe("off");
 		expect(changed).not.toHaveBeenCalled();
 		expect(confirm).not.toHaveBeenCalled();
+	});
+});
+
+describe("/permissions", () => {
+	it("restricts only AGY, cancels outstanding work and never restores earlier routing", async () => {
+		const { run, session, direct, notify, confirm } = commands();
+		await run("agy", "on");
+		const pending = session.agySignal;
+		await run("permissions", "agy deny");
+		expect(pending.aborted).toBe(true);
+		expect(session.mode).toBe("off");
+		expect(specialistGuidance(session)).toContain("AGY is denied");
+		await run("agy", "cancel");
+		expect(session.agySignal.aborted).toBe(true);
+		await run("agy", "on");
+		await run("agy", "Edit tests");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("blocked"), "warning");
+		expect(direct).not.toHaveBeenCalled();
+		for (const action of ["full", "auto", "agy allow", "agy ask now"]) {
+			await run("permissions", action);
+			expect(session.agyPermission).toBe("deny");
+		}
+		await run("permissions", "agy ask");
+		expect(session.agySignal.aborted).toBe(false);
+		expect(session.mode).toBe("off");
+		expect(confirm).toHaveBeenCalledOnce();
+		await run("permissions", "status");
+		expect(notify).toHaveBeenLastCalledWith(
+			expect.stringContaining("Native and shell permissions unchanged"),
+			"info",
+		);
+	});
+
+	it("does not silently enable native specialists when denying AGY in only mode", async () => {
+		const { run, session, notify } = commands();
+		await run("agy", "only");
+		await run("permissions", "agy deny");
+		expect(session.mode).toBe("only");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("Native specialists remain disabled"), "info");
+		expect(specialistGuidance(session)).toContain("Native specialists are also blocked");
+		await run("agy", "off");
+		expect(session.mode).toBe("off");
+		expect(session.agySignal.aborted).toBe(true);
+	});
+
+	it("explains host restrictions, including policy changes during approval, without overriding them", async () => {
+		const { run, available, blocked, getActiveTools, session, direct, notify } = commands();
+		blocked.mockReturnValueOnce(undefined).mockReturnValueOnce("Finite session budget.");
+		await run("agy", "only");
+		expect(session.mode).toBe("off");
+		expect(notify).toHaveBeenLastCalledWith("Finite session budget.", "warning");
+		getActiveTools.mockReturnValueOnce([]);
+		await run("agy", "Edit tests");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("disables invoke_harness"), "warning");
+		expect(direct).not.toHaveBeenCalled();
+		await run("permissions", "agy deny");
+		available.mockReturnValue(false);
+		await run("permissions", "agy ask");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("Session policy"), "warning");
+		expect(session.agyPermission).toBe("deny");
 	});
 });

@@ -1,12 +1,12 @@
 import { homedir } from "node:os";
-import { keyText, type Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import { parseColor, styleText, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getAppearance } from "./appearance.ts";
 import { resolveIconMode } from "./icons.ts";
 import { formatFactoryMonthReadout } from "./ledger.ts";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.3.0";
+export const LYRA_VERSION = "1.4.0";
 
 export interface LyraHeaderState {
 	harnessCount: number;
@@ -39,21 +39,34 @@ export interface LyraFooterState {
 	tick?: number;
 }
 
-// Each row shares the same left edge so the stepped strokes stay aligned.
-const LYRA_WORDMARK = [
-	"██╗  ██╗   ██╗██████╗  █████╗",
-	"██║  ╚██╗ ██╔╝██╔══██╗██╔══██╗",
-	"██║   ╚████╔╝ ██████╔╝███████║",
-	"██║    ╚██╔╝  ██╔══██╗██╔══██║",
-	"███████╗██║   ██║  ██║██║  ██║",
-	"╚══════╝╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝",
+// Official 3-blade Lyra Pinwheel SVG rasterized at 34x14 Braille subpixels.
+const XL_BRAILLE_PINWHEEL = [
+	"⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣤⣤⣤⣤⣤⣤⣄⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣠⣴⣿⣿⣿⣿⣿⠿⠟⠛⠛⠛⠛⠛⠛⠒⠂⠄⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣼⣿⣿⣿⡿⠛⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⣿⣿⣿⠏⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⡄⠀⠀⠀⠀⠀⢸⣿⣿⡏⠀⠀⠀⠀⠀⠤⠶⣶⣿⣿⣷⣶⣄⡀⠀⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⢻⡀⠀⠀⠀⠀⠀⠻⣿⡇⠀⠀⠀⣰⣆⠀⠀⠀⠈⠻⣿⣿⣿⣷⡄⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⠘⣿⡄⠀⠀⠀⠀⠀⠙⠿⡀⠰⢾⣿⣿⡷⠆⠀⠀⠀⠈⣿⣿⣿⣿⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⠀⢹⣿⣦⡀⠀⠀⠀⠀⠀⠈⠀⠀⠹⠏⠀⢠⠀⠀⠀⠀⢸⣿⣿⣿⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⠀⠀⠻⣿⣿⣦⣀⠀⠀⠀⠀⠀⠀⠀⠀⣰⡇⠀⠀⠀⠀⢸⣿⣿⣿⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⠀⠀⠀⠙⢿⣿⣿⣿⣶⣤⣤⣤⣤⣶⣿⡿⠁⠀⠀⠀⠀⢸⣿⣿⠇⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⠀⠀⠀⠀⠀⠙⢿⣿⣿⣿⣿⣿⣿⣿⠟⠁⠀⠀⠀⠀⢀⣿⣿⠋⠀⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠛⠛⠛⠉⠀⠀⠀⠀⠀⠀⢀⣾⡿⠁⠀⠀⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⡾⠋⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",
+	"⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⠔⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",
 ];
-const COMPACT_WORDMARK = ["█  ▀▄ ▄▀ █▀▀▄ ▄▀█", "█   ▀█▀  █▀▀  █▀█", "▀▀▀  █   ▀ ▀  ▀ ▀"];
-// Pinwheel #13 sampled into Braille cells, inset one row from each edge of the wordmark.
-const PINWHEEL = ["  ⢀⣤⠤⠤⠄", "⢀ ⢿⢁⡀⢦⣄", "⠈⢦⣀⣈⡅ ⡿", "  ⠉⠉ ⠜⠁"];
-const PINWHEEL_WIDTH = visibleWidth(PINWHEEL[0]) + 2;
-const SIGNATURE_MINT = parseColor("#a3ffdf");
+const COMPACT_WORDMARK = ["█   ▀▄ ▄▀ █▀▀▄ ▄▀█", "█    ▀█▀  █▀▀▄ █▀█", "▀▀▀   █   ▀  ▀ ▀ ▀"];
+const PINWHEEL_WIDTH = visibleWidth(XL_BRAILLE_PINWHEEL[0]);
 const SIGNATURE_CYAN = parseColor("#67d4e8");
+
+function pinwheelGradientColor(rowIndex: number, totalRows: number): string {
+	const t = totalRows > 1 ? rowIndex / (totalRows - 1) : 0;
+	const r = Math.round(0xa3 + (0x00 - 0xa3) * t);
+	const g = Math.round(0xff + (0x9a - 0xff) * t);
+	const b = Math.round(0xdf + (0xb8 - 0xdf) * t);
+	return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`;
+}
 
 function formatCwd(cwd: string): string {
 	const home = homedir();
@@ -69,7 +82,7 @@ function centerLine(line: string, width: number): string {
 	return `${" ".repeat(pad)}${line}`;
 }
 
-/** Centered idle wordmark for the empty startup canvas. */
+/** Centered idle hero: XL Braille Pinwheel above compact block LYRA wordmark. */
 export function renderLyraIdleLogoLines(
 	theme: Theme,
 	width: number,
@@ -78,40 +91,41 @@ export function renderLyraIdleLogoLines(
 ): string[] {
 	const { welcome } = getAppearance();
 	if (welcome === "off") return [];
-	const variants = welcome === "minimal" ? [["LYRA"]] : [LYRA_WORDMARK, COMPACT_WORDMARK, ["LYRA"]];
-	const art = variants.find((lines) => width <= 0 || lines.every((line) => visibleWidth(line) <= width)) ?? ["LYRA"];
-	const artWidth = Math.max(...art.map(visibleWidth));
-	const showPinwheel =
-		art === LYRA_WORDMARK &&
-		width >= artWidth + PINWHEEL_WIDTH &&
-		process.env.TERM !== "dumb" &&
-		resolveIconMode(process.env, process.stdout.isTTY) !== "off";
-	const logoWidth = artWidth + (showPinwheel ? PINWHEEL_WIDTH : 0);
-	const padding = " ".repeat(Math.max(0, Math.floor((width - logoWidth) / 2)));
-	const themed = theme.name?.startsWith("lyra-");
-	const rows = art.map((line, index) => {
-		const text = themed ? theme.fg("accent", line) : styleText(line, { fg: SIGNATURE_CYAN }, theme.getColorMode());
-		if (!showPinwheel) return padding + text;
-		const blade = PINWHEEL[index - 1];
-		const mark = blade
-			? `${styleText(blade, { fg: index <= 2 ? SIGNATURE_MINT : SIGNATURE_CYAN }, theme.getColorMode())}  `
-			: " ".repeat(PINWHEEL_WIDTH);
-		return padding + mark + text;
-	});
-	if (art.length > 1) rows.push("");
-	if (art === LYRA_WORDMARK) {
-		rows.push(centerLine(theme.fg("muted", "Personal AI Engineering Agent"), width));
-		rows.push(
-			centerLine(
-				themed
-					? theme.fg("text", "Created by Pisal HENG")
-					: styleText("Created by Pisal HENG", { fg: parseColor("#ffffff") }, theme.getColorMode()),
-				width,
-			),
-		);
+	if (welcome === "minimal") {
+		const minimal = [
+			centerLine(theme.fg("text", "LYRA"), width),
+			centerLine(theme.fg("dim", subtitle), width),
+			...(updateNotice ? [centerLine(theme.fg("dim", updateNotice), width)] : []),
+		];
+		return width > 0 ? minimal.map((line) => truncateToWidth(line, width)) : minimal;
 	}
-	rows.push(centerLine(theme.fg("dim", subtitle), width));
-	if (updateNotice) rows.push(centerLine(theme.fg("dim", updateNotice), width));
+
+	const colorMode = theme.getColorMode();
+	const iconsEnabled = process.env.TERM !== "dumb" && resolveIconMode(process.env, process.stdout.isTTY) !== "off";
+	const showPinwheel = iconsEnabled && (width <= 0 || width >= PINWHEEL_WIDTH);
+	const wordmark = width <= 0 || width >= visibleWidth(COMPACT_WORDMARK[0]) ? COMPACT_WORDMARK : ["LYRA"];
+
+	const rows: string[] = [];
+	if (showPinwheel) {
+		for (let i = 0; i < XL_BRAILLE_PINWHEEL.length; i++) {
+			const color = parseColor(pinwheelGradientColor(i, XL_BRAILLE_PINWHEEL.length));
+			const styled = styleText(XL_BRAILLE_PINWHEEL[i], { fg: color }, colorMode);
+			rows.push(centerLine(styled, width));
+		}
+		rows.push("");
+	}
+
+	for (const line of wordmark) {
+		rows.push(centerLine(styleText(line, { fg: SIGNATURE_CYAN }, colorMode), width));
+	}
+
+	if (wordmark === COMPACT_WORDMARK) {
+		rows.push("");
+		rows.push(centerLine(theme.fg("muted", "PERSONAL AI ENGINEERING AGENT"), width));
+		rows.push(centerLine(theme.fg("muted", "CREATED BY PISAL HENG"), width));
+	}
+	rows.push(centerLine(theme.fg("dim", subtitle.toUpperCase()), width));
+	if (updateNotice) rows.push(centerLine(theme.fg("dim", updateNotice.toUpperCase()), width));
 	return width > 0 ? rows.map((line) => truncateToWidth(line, width)) : rows;
 }
 
@@ -166,16 +180,9 @@ export function renderLyraHeaderLines(theme: Theme, width: number, state: LyraHe
 	return [truncateToWidth(alignRow(left, right, width), width)];
 }
 
-/** One-line shortcut strip under the prompt. */
+/** One-line minimal shortcut strip under the prompt (Option 2: F1:SHORTCUTS + % CTX). */
 export function renderLyraFooterLines(theme: Theme, width: number, state: LyraFooterState): string[] {
-	const hints = [
-		"SHIFT+TAB:MODE",
-		"ALT+T:THINKING",
-		`${keyText("app.interrupt").toUpperCase()}:CANCEL`,
-		`${keyText("app.model.select").toUpperCase()}:MODEL`,
-		"F1:SHORTCUTS",
-	].join("   ");
-	const left = theme.fg("dim", `  ${hints}`);
+	const left = theme.fg("dim", "  F1:SHORTCUTS");
 	const right =
 		typeof state.contextPercent === "number" && Number.isFinite(state.contextPercent)
 			? theme.fg("dim", `${Math.round(state.contextPercent)}% CTX  `)

@@ -7,6 +7,7 @@ import { createSuperHarnessExtension } from "./extension.ts";
 import { isVerifyGateDisabled, rewriteFactoryCliArgs } from "./factory.ts";
 import { parseFactoryIssueArgs, runFactoryIssuePr } from "./factory-pr.ts";
 import { applyNightshiftDockerCliArg, createDockerNightshiftSandbox } from "./flow/docker-sandbox.ts";
+import { applyNightshiftOsSandboxCliArg, createOsNightshiftSandbox } from "./flow/os-sandbox.ts";
 import { LYRA_VERSION } from "./header.ts";
 import { applyMonthlyBudgetCliArg, monthlyFactoryCapMessage } from "./ledger.ts";
 import { runLyraUpdate } from "./update.ts";
@@ -41,10 +42,13 @@ if (nightshiftDockerCli.error) {
 	console.error(nightshiftDockerCli.error);
 	process.exit(1);
 }
-rawArgs = nightshiftDockerCli.args;
+const nightshiftOsCli = applyNightshiftOsSandboxCliArg(nightshiftDockerCli.args);
+rawArgs = nightshiftOsCli.args;
 const nightshiftSandbox = nightshiftDockerCli.image
 	? createDockerNightshiftSandbox({ image: nightshiftDockerCli.image })
-	: undefined;
+	: nightshiftOsCli.enabled
+		? createOsNightshiftSandbox()
+		: undefined;
 
 if (rawArgs.includes("factory") && rawArgs.some((arg) => arg === "--issue" || arg.startsWith("--issue="))) {
 	const issueRequest = parseFactoryIssueArgs(rawArgs);

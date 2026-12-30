@@ -8,6 +8,7 @@ import { stripVTControlCharacters } from "node:util";
 import { evaluatePermissionGate, fitToolResult, screenToolResult } from "./guardrails.ts";
 import { AGY_SUB_HARNESS } from "./presets.ts";
 import { redactSecrets } from "./secrets.ts";
+import { agyAttemptFor, DEFAULT_AGY_TIMEOUT_MS, formatAgyTimeout, validAgyTimeout } from "./specialists.ts";
 import type { SubHarnessUsage } from "./types.ts";
 
 export const AGY_NOTICE =
@@ -103,8 +104,15 @@ export async function runAgy(
 	task: string,
 	signal: AbortSignal,
 	usage: SubHarnessUsage,
+	standaloneTimeoutMs = DEFAULT_AGY_TIMEOUT_MS,
 ): Promise<AgyReply> {
 	if (signal.aborted) return { kind: "failed", error: "AGY cancelled." };
+	const attempt = agyAttemptFor(signal);
+	const timeoutMs = attempt?.timeoutMs ?? standaloneTimeoutMs;
+	if (!validAgyTimeout(timeoutMs)) {
+		return { kind: "failed", error: "Invalid AGY timeout. Use whole seconds from 1s to 1h." };
+	}
+	const duration = formatAgyTimeout(timeoutMs);
 	const blocked = checkAgyTask(task);
 	if (blocked) return { kind: "failed", error: blocked };
 	const startupError = "AGY could not start or communicate. Check the CLI installation.";
@@ -116,7 +124,7 @@ export async function runAgy(
 		}
 		child = spawn(
 			path,
-			["-p", task, "--output-format", "json", "--print-timeout", "5m", "--disable-slash-commands", "--sandbox"],
+			["-p", task, "--output-format", "json", "--print-timeout", duration, "--disable-slash-commands", "--sandbox"],
 			{
 				cwd,
 				detached: true,
@@ -128,11 +136,13 @@ export async function runAgy(
 	} catch {
 		return { kind: "failed", error: startupError };
 	}
+	if (attempt) attempt.state = "running";
 	return new Promise((resolve) => {
 		let error: string | undefined;
 		const stop = (reason: string) => {
 			if (error) return;
 			error = reason;
+			if (attempt) attempt.state = "stopping";
 			if (child.pid) {
 				try {
 					process.kill(-child.pid, "SIGKILL");
@@ -144,7 +154,7 @@ export async function runAgy(
 			child.stderr.destroy();
 		};
 		const abort = () => stop("AGY cancelled.");
-		const timeout = setTimeout(() => stop("AGY timed out after five minutes."), 300_000);
+		const timeout = setTimeout(() => stop(`AGY timed out after ${duration}. Verify workspace effects.`), timeoutMs);
 		signal.addEventListener("abort", abort, { once: true });
 		const ioError = () => stop(startupError);
 		child.on("error", ioError);

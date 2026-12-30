@@ -21,8 +21,21 @@ import type { DetectedVerifyCommand } from "../src/verify-detect.ts";
 
 const INITIAL_SHA = "a".repeat(40);
 const CHANGED_SHA = "b".repeat(40);
+const INITIAL_FINGERPRINT = "1".repeat(64);
+const CHANGED_FINGERPRINT = "2".repeat(64);
 const HOST_CWD = "/tmp/lyra-host-repo";
 const ISOLATED_CWD = "/tmp/lyra-isolated-worktree-1";
+
+const DEFAULT_MODEL = {
+	provider: "anthropic",
+	id: "claude-sonnet-4-5",
+	api: "anthropic-messages",
+	baseUrl: "https://api.anthropic.com",
+	input: ["text"],
+	cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+	contextWindow: 200_000,
+	maxTokens: 8192,
+};
 
 function makeTask(overrides: Partial<Task> = {}): Task {
 	return {
@@ -94,7 +107,9 @@ function createTestContext(flow?: Flow, options: { cwd?: string; signal?: AbortS
 		hasUI: true,
 		signal: options.signal,
 		sessionManager,
-		modelRegistry: { getAvailable: () => [] },
+		model: DEFAULT_MODEL,
+		scopedModels: [],
+		modelRegistry: { getAvailable: () => [DEFAULT_MODEL] },
 		ui: { notify },
 	} as unknown as ExtensionContext;
 	return { ctx, notify, sessionManager, pi };
@@ -112,11 +127,13 @@ function createDeps(
 		specialists?: SpecialistSession;
 		maxFixRounds?: number;
 		headRef?: { current: string };
+		fingerprintRef?: { current: string };
 		statusOutput?: string;
 		checkCommandResult?: SandboxCommandResult;
 	} = {},
 ) {
 	const headRef = overrides.headRef ?? { current: INITIAL_SHA };
+	const fingerprintRef = overrides.fingerprintRef ?? { current: INITIAL_FINGERPRINT };
 	const releaseIsolation = vi.fn();
 	const requireIsolation = vi.fn(() => releaseIsolation);
 	const remember = vi.fn();
@@ -149,6 +166,9 @@ function createDeps(
 		if (command.includes("git symbolic-ref -q HEAD")) return { code: 0, output: "\n" };
 		if (command === "git rev-parse --verify HEAD") {
 			return { code: 0, output: `${headRef.current}\n` };
+		}
+		if (command.includes("ls-files") && command.includes("sha256")) {
+			return { code: 0, output: `${fingerprintRef.current}\n` };
 		}
 		if (command === "git status --porcelain") {
 			return { code: 0, output: overrides.statusOutput ?? " M packages/super-harness/src/flow/execute.ts\n" };
@@ -458,7 +478,15 @@ describe("isolated TDD, verification, review, and integration execution", () => 
 			expect(codingReq.task.task).toContain("NEVER run git commit");
 		}
 		expect(codingOpts?.cwd).toBe(ISOLATED_CWD);
-		expect(codingOpts?.routing).toBe(h.routing);
+		expect(codingOpts?.routing).toMatchObject({
+			pinned: true,
+			policy: { enabled: false, models: [] },
+			health: h.routing.health,
+		});
+		expect(codingOpts?.approvedModels?.get("coding")).toMatchObject({
+			provider: DEFAULT_MODEL.provider,
+			id: DEFAULT_MODEL.id,
+		});
 		expect(h.sandbox?.createTools).toHaveBeenCalledWith(ISOLATED_CWD);
 		expect(codingOpts?.sandboxTools?.map((tool) => tool.name)).toEqual(BUILTIN_CODING_TOOLS);
 		expect(h.runnerExecute.mock.calls[1][1]?.sandboxTools).toBe(codingOpts?.sandboxTools);
@@ -644,9 +672,12 @@ describe("isolated TDD, verification, review, and integration execution", () => 
 		const hSandboxHarness = createDeps({
 			sandbox: {
 				check: vi.fn(async () => ({ ok: true as const, label: "custom-sandbox" })),
-				runCommand: vi.fn(async (cmd: string) =>
-					cmd === "git rev-parse --verify HEAD" ? { code: 0, output: INITIAL_SHA } : { code: 0, output: "" },
-				),
+				runCommand: vi.fn(async (cmd: string) => {
+					if (cmd === "git rev-parse --verify HEAD") return { code: 0, output: INITIAL_SHA };
+					if (cmd.includes("ls-files") && cmd.includes("sha256"))
+						return { code: 0, output: `${INITIAL_FINGERPRINT}\n` };
+					return { code: 0, output: "" };
+				}),
 				runHarness,
 			},
 		});
@@ -685,5 +716,107 @@ describe("isolated TDD, verification, review, and integration execution", () => 
 		expect(rMidBudget.ok).toBe(false);
 		expect(hMidBudget.runnerExecute).toHaveBeenCalledTimes(1);
 		expect(rMidBudget.evidence.join("\n")).toContain("Token budget exhausted");
+	});
+
+	it("rejects worktree mutations during verify/review or integration checks even when HEAD is unchanged", async () => {
+		const { ctx } = createTestContext(makeFlow());
+
+		// Worktree changes during verify/review (HEAD stays INITIAL_SHA)
+		const verifyFp = { current: INITIAL_FINGERPRINT };
+		const hVerifyMutate = createDeps({
+			maxFixRounds: 0,
+			fingerprintRef: verifyFp,
+			runnerExecute: async (request) => {
+				if (request.kind === "single") {
+					return { mode: "single", results: [completedResult("coding", "Done")], usage: makeUsage() };
+				}
+				verifyFp.current = CHANGED_FINGERPRINT;
+				return {
+					mode: "parallel",
+					results: [
+						completedResult("verify", "vitest: exit 0"),
+						completedResult("reviewer", '<review verdict="approve">OK</review>'),
+					],
+					usage: makeUsage(),
+				};
+			},
+		});
+		const rVerifyMutate = await createExecutor(hVerifyMutate.deps)(makeTask(), ctx);
+		expect(rVerifyMutate.ok).toBe(false);
+		expect(rVerifyMutate.evidence.join("\n")).toContain("worktree changed during verification or review");
+
+		// Worktree changes during integration checks (HEAD stays INITIAL_SHA)
+		const checkFp = { current: INITIAL_FINGERPRINT };
+		const hCheckMutate = createDeps({ maxFixRounds: 0, fingerprintRef: checkFp });
+		const baseRunCommand = hCheckMutate.runCommand.getMockImplementation();
+		expect.assert(baseRunCommand);
+		hCheckMutate.runCommand.mockImplementation(async (command: string) => {
+			if (command === "npm run check") {
+				checkFp.current = CHANGED_FINGERPRINT;
+				return { code: 0, output: "formatted files" };
+			}
+			return baseRunCommand(command);
+		});
+		const rCheckMutate = await createExecutor(hCheckMutate.deps)(makeTask(), ctx);
+		expect(rCheckMutate.ok).toBe(false);
+		expect(rCheckMutate.evidence.join("\n")).toContain("worktree changed during integration checks");
+	});
+
+	it("binds resolved worker destinations through confirmation and rejects mismatches or mixed models", async () => {
+		const { ctx } = createTestContext(makeFlow());
+		const h = createDeps({ maxFixRounds: 0 });
+		const prepared = createExecutor(h.deps).prepare(ctx);
+		expect.assert(prepared);
+		expect(prepared.description).toContain(`coding: ${DEFAULT_MODEL.provider}/${DEFAULT_MODEL.id}`);
+
+		// Mismatched actual model reported by worker fails closed
+		const hWrongModel = createDeps({
+			maxFixRounds: 0,
+			runnerExecute: async () => ({
+				mode: "single",
+				results: [completedResult("coding", "Done", { model: "openai/gpt-5" })],
+				usage: makeUsage(),
+			}),
+		});
+		const rWrongModel = await createExecutor(hWrongModel.deps)(makeTask(), ctx);
+		expect(rWrongModel.ok).toBe(false);
+		expect(rWrongModel.evidence.join("\n")).toContain("Unexpected worker destination");
+
+		// Mixed models during a worker run fails closed
+		const hMixed = createDeps({
+			maxFixRounds: 0,
+			runnerExecute: async () => ({
+				mode: "single",
+				results: [completedResult("coding", "Done", { mixedModels: true })],
+				usage: makeUsage(),
+			}),
+		});
+		const rMixed = await createExecutor(hMixed.deps)(makeTask(), ctx);
+		expect(rMixed.ok).toBe(false);
+		expect(rMixed.evidence.join("\n")).toContain("Unexpected worker destination");
+	});
+
+	it("enforces optional mutationCheck gate (blocks surviving mutations, accepts killed mutations)", async () => {
+		const { ctx } = createTestContext(makeFlow());
+
+		const hSurvived = createDeps({ maxFixRounds: 0 });
+		hSurvived.deps.mutationCheck = async () => ({
+			kind: "survived",
+			mutation: { kind: "equality_flip", line: 10, original: "a === b", mutated: "a !== b", mutatedSource: "" },
+			detail: "Mutation SURVIVED at line 10",
+		});
+		const rSurvived = await createExecutor(hSurvived.deps)(makeTask(), ctx);
+		expect(rSurvived.ok).toBe(false);
+		expect(rSurvived.evidence.join("\n")).toContain("weak tests: Mutation SURVIVED at line 10");
+
+		const hKilled = createDeps({ maxFixRounds: 0 });
+		hKilled.deps.mutationCheck = async () => ({
+			kind: "killed",
+			mutation: { kind: "equality_flip", line: 10, original: "a === b", mutated: "a !== b", mutatedSource: "" },
+			detail: "Mutation killed at line 10",
+		});
+		const rKilled = await createExecutor(hKilled.deps)(makeTask(), ctx);
+		expect(rKilled.ok).toBe(true);
+		expect(rKilled.evidence.join("\n")).toContain("Mutation killed at line 10");
 	});
 });

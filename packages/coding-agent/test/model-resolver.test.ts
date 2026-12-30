@@ -15,6 +15,7 @@ import {
 	resolveCliModel,
 	resolveModelReference,
 	resolveModelScopeWithDiagnostics,
+	selectLatestModel,
 } from "../src/core/model-resolver.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
@@ -1030,5 +1031,36 @@ describe("default model selection", () => {
 			]);
 			expect(settingsManager.getEnabledModels()).toEqual([`${sonnet.provider}/${sonnet.id}`]);
 		});
+	});
+
+	test("selectLatestModel dynamically picks the highest version flagship model for any provider", () => {
+		const fake = (provider: string, id: string, reasoning = true, contextWindow = 200_000) =>
+			({
+				provider,
+				id,
+				api: "openai-responses",
+				reasoning,
+				contextWindow,
+			}) as unknown as Model<Api>;
+
+		const models = [
+			fake("openai", "gpt-6.1-mini"),
+			fake("openai", "gpt-6.3-astra"),
+			fake("openai", "gpt-6.2-sol"),
+			fake("anthropic", "claude-sonnet-5-6"),
+			fake("anthropic", "claude-opus-5-6"),
+			fake("anthropic", "claude-haiku-5-5"),
+			fake("google", "gemini-4-hydrogen"),
+			fake("google", "gemini-4-neon"),
+			fake("google", "gemini-4-carbon"),
+			fake("custom", "my-model-v2.4-flash"),
+			fake("custom", "my-model-v2.4-pro"),
+		];
+
+		expect(selectLatestModel(models, "openai")?.id).toBe("gpt-6.3-astra");
+		expect(selectLatestModel(models, "anthropic")?.id).toBe("claude-opus-5-6");
+		expect(selectLatestModel(models, "google")?.id).toBe("gemini-4-carbon");
+		expect(selectLatestModel(models, "custom")?.id).toBe("my-model-v2.4-pro");
+		expect(selectLatestModel(models)?.id).toBe("gpt-6.3-astra");
 	});
 });

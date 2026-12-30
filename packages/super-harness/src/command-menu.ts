@@ -13,7 +13,9 @@ const commandGroups = {
 	Session: {
 		new: "Start a new session",
 		resume: "Resume a saved session",
+		control: "Search commands and prefill for review",
 		session: "Show session details and statistics",
+		handoff: "Export or inspect a verified cross-device handoff packet",
 		name: "Rename the current session",
 		tree: "Navigate session branches",
 		fork: "Branch from an earlier message",
@@ -36,11 +38,13 @@ const commandGroups = {
 		logout: "Remove provider credentials",
 	},
 	"Agents & Workflows": {
+		go: "Classify a goal and prefill the best workflow",
 		harnesses: "List available harnesses",
 		dashboard: "Monitor live workers and costs",
 		tasks: "Manage background research",
 		harness: "Pin a harness or restore auto-routing",
-		agy: "Manage the Antigravity specialist",
+		agy: "Manage Antigravity routing, activity and timeout",
+		council: "Compare two approved models and judge their answers",
 		parallel: "Set specialist concurrency",
 		factory: "Run implementation, review and fixes",
 		swarm: "Investigate and triage across agents",
@@ -48,6 +52,15 @@ const commandGroups = {
 		prototype: "Build a quick prototype",
 		promote: "Save a temporary harness to disk",
 		workflow: "Select workflow mode or view risk guidance",
+		autopilot: "Configure or confirm a background mission",
+		mission: "Show mission progress and board status",
+		ghost: "Control the same isolated mission",
+		design: "Preview and revise a wireframe",
+		contract: "Define a scoped task and acceptance check",
+		proof: "Reproduce and verify a scoped repair",
+		heal: "Review a reproduction or repair plan",
+		alternatives: "Compare implementation alternatives",
+		"browser-test": "Check browser behavior",
 		grill: "Run a repo-grounded alignment interview",
 		prd: "Draft or persist a scoped PRD",
 		slice: "Plan or persist vertical slices",
@@ -58,7 +71,18 @@ const commandGroups = {
 		nightshift: "Preview or run one confirmed AFK batch",
 	},
 	Workspace: {
+		attach: "Pick and attach a workspace file (@path)",
+		xray: "X-ray diff capabilities/taint or file fix history",
 		changes: "Review verified file edits",
+		timeline: "Review edits from recent runs",
+		checkpoint: "Record or inspect committed milestones",
+		pr: "Draft a local pull request summary",
+		watch: "Manage test and CI alerts",
+		graph: "Inspect local project dependencies",
+		impact: "Find affected callers and tests",
+		architecture: "Inspect dependency cycles",
+		dna: "Measure dependency and test signals",
+		simulate: "Preview change impact without editing",
 		workspaces: "Manage parallel Git workspaces",
 		features: "Show the project feature map",
 		decisions: "View project decisions",
@@ -68,6 +92,10 @@ const commandGroups = {
 	},
 	"Memory & Intelligence": {
 		memory: "Manage private project facts",
+		sync: "Opt-in SQLite memory and $0 encrypted GitHub sync",
+		brain: "Map the project and recall relevant facts",
+		context: "Inspect context pressure and cache usage",
+		forge: "Review repeated tool patterns as skills",
 		learn: "Save a project convention",
 		lessons: "Review recurring failures and fixes",
 		insights: "Summarize saved evaluations",
@@ -77,9 +105,12 @@ const commandGroups = {
 	},
 	"Security & Recovery": {
 		recovery: "Review interrupted tool calls",
+		guardrails: "Inspect or init domain contracts and 2-gate rules",
+		permissions: "Review or restrict Antigravity access",
 		trust: "Save the project trust decision",
 		"high-trust": "Run a task with verification and fixes",
 		audit: "Check for overlapping harness roles",
+		friction: "Mine audit logs for top agent bottlenecks",
 	},
 	"Settings & Utilities": {
 		settings: "Open settings",
@@ -124,9 +155,57 @@ export function withLyraCommandMenu(current: AutocompleteProvider): Autocomplete
 	};
 }
 
+/**
+ * Commands kept registered for feature routing (/go, /control, direct typing)
+ * but hidden from the bare `/` browse menu to keep the menu clean and focused.
+ */
+export const ROUTED_HIDDEN_COMMANDS = new Set([
+	"harnesses",
+	"harness",
+	"tasks",
+	"parallel",
+	"factory",
+	"swarm",
+	"phased",
+	"prototype",
+	"promote",
+	"ghost",
+	"design",
+	"contract",
+	"proof",
+	"heal",
+	"alternatives",
+	"browser-test",
+	"xray",
+	"timeline",
+	"checkpoint",
+	"watch",
+	"graph",
+	"impact",
+	"architecture",
+	"dna",
+	"simulate",
+	"workspaces",
+	"features",
+	"decisions",
+	"pstack",
+	"performance",
+	"subscribe",
+	"forge",
+	"lessons",
+	"insights",
+	"evaluate",
+	"benchmark",
+	"improve",
+	"high-trust",
+	"audit",
+	"friction",
+]);
+
 function commandItems(items: AutocompleteItem[], prefix: string): SelectItem[] {
 	const grouped = prefix === "/";
-	const ordered = grouped ? items.toSorted((a, b) => commandRank(a) - commandRank(b)) : items;
+	const visible = grouped ? items.filter((item) => !ROUTED_HIDDEN_COMMANDS.has(item.value)) : items;
+	const ordered = grouped ? visible.toSorted((a, b) => commandRank(a) - commandRank(b)) : visible;
 	return ordered.map((item) => {
 		const command = commands.get(item.value);
 		const group = command?.group ?? "Extensions";

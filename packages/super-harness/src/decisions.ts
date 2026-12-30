@@ -1,9 +1,16 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { arr, compile, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
-import type { DecisionEntry } from "./types.ts";
+import type { DecisionEntry, Provenance } from "./types.ts";
 
 export const DECISIONS_RELATIVE_PATH = join(".pi", "decisions.json");
+
+export const PROVENANCE_SCHEMA = obj({
+	agent: str({ minLength: 1, maxLength: 80 }),
+	activity: str({ minLength: 1, maxLength: 120 }),
+	inputs: opt(arr(str({ minLength: 1, maxLength: 240 }), { maxItems: 16 })),
+	recordedAt: str({ minLength: 1, maxLength: 40 }),
+});
 
 const DECISION_ENTRY_SCHEMA = obj({
 	id: str({ minLength: 1, maxLength: 64 }),
@@ -12,6 +19,7 @@ const DECISION_ENTRY_SCHEMA = obj({
 	rationale: str({ minLength: 1, maxLength: 2000 }),
 	expectedPain: union([lit("low"), lit("medium"), lit("high")]),
 	files: opt(arr(str({ minLength: 1 }))),
+	provenance: opt(PROVENANCE_SCHEMA),
 	recordedAt: str({ minLength: 1 }),
 });
 
@@ -80,6 +88,7 @@ export function appendDecision(
 			.replace(/[^a-z0-9]+/g, "-")
 			.replace(/^-|-$/g, "")
 			.slice(0, 40)}`;
+	const recordedAt = new Date().toISOString();
 	const entry: DecisionEntry = {
 		id: slug,
 		title: input.title,
@@ -87,7 +96,10 @@ export function appendDecision(
 		rationale: input.rationale,
 		expectedPain: input.expectedPain,
 		...(input.files && input.files.length > 0 ? { files: [...input.files] } : {}),
-		recordedAt: new Date().toISOString(),
+		...(input.provenance
+			? { provenance: { ...input.provenance, recordedAt: input.provenance.recordedAt || recordedAt } }
+			: {}),
+		recordedAt,
 	};
 
 	const next = { decisions: [...loaded.decisions, entry] };
@@ -122,6 +134,7 @@ export interface ProjectFact {
 	fact: string;
 	evidence: string;
 	verified: boolean;
+	provenance?: Provenance;
 	recordedAt: string;
 }
 
@@ -132,6 +145,7 @@ export interface ProjectFactInput {
 	fact: string;
 	evidence: string;
 	verified: boolean;
+	provenance?: Provenance;
 	task?: string;
 	output?: string;
 	paths?: readonly string[];
@@ -145,6 +159,7 @@ export function recordProjectFact(input: ProjectFactInput): ProjectFact {
 		.replace(/[^a-z0-9]+/g, "-")
 		.replace(/^-|-$/g, "")
 		.slice(0, 40);
+	const recordedAt = new Date().toISOString();
 	return {
 		kind: "fact",
 		id: input.id ?? (slug.length > 0 ? slug : "fact"),
@@ -152,7 +167,17 @@ export function recordProjectFact(input: ProjectFactInput): ProjectFact {
 		fact: input.fact,
 		evidence: input.evidence,
 		verified: input.verified,
-		recordedAt: new Date().toISOString(),
+		...(input.provenance
+			? {
+					provenance: {
+						agent: input.provenance.agent,
+						activity: input.provenance.activity,
+						...(input.provenance.inputs?.length ? { inputs: [...input.provenance.inputs] } : {}),
+						recordedAt: input.provenance.recordedAt || recordedAt,
+					},
+				}
+			: {}),
+		recordedAt,
 	};
 }
 

@@ -1,5 +1,6 @@
 // Lyra Engineering Workflow registration, opt-in mode selection (/workflow), and risk-based guidance.
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { registerAutopilot } from "./autopilot.ts";
 import { ready, registerBoard } from "./board.ts";
 import { createExecutor, execute, type NightshiftExecutorDeps } from "./execute.ts";
 import { type NightshiftOptions, type RunTask, registerNightshift } from "./nightshift.ts";
@@ -17,6 +18,8 @@ export interface WorkflowRecommendation {
 }
 
 export interface RegisterFlowOptions {
+	/** Session-level exclusivity and recovery checks for background missions. */
+	canContinue?: (ctx: ExtensionCommandContext) => boolean;
 	/** Typed extension dependencies for the isolated nightshift executor factory. */
 	executorDeps?: NightshiftExecutorDeps;
 	/** Explicit nightshift task runner override (takes precedence over `executorDeps` and standalone `execute`). */
@@ -60,6 +63,7 @@ export function registerFlow(pi: ExtensionAPI, options: RegisterFlowOptions = {}
 	registerBoard(pi);
 	registerQuality(pi);
 	registerNightshift(pi, run, nightshiftOptions);
+	registerAutopilot(pi, options);
 
 	pi.registerCommand("workflow", {
 		description: "Select opt-in workflow mode (direct | guided | autonomous) or view status and risk guidance",
@@ -337,6 +341,7 @@ function formatWorkflowHelp(): string {
 		"- Planning: /grill, /prd, /slice",
 		"- Board: /board [status|show|approve|archive|reconcile|accept|done|review|block|reopen|evidence|qa]",
 		"- Quality: /tdd, /qa [checklist], /architect (read-only)",
+		"- Background: /autopilot on [goal], /autopilot preview, /autopilot run [1-8], /mission, /ghost status",
 		"- Execution: /nightshift [preview|run] [1-8] (requires autonomous mode, /board approve, confirmation, and sandbox)",
 	].join("\n");
 }

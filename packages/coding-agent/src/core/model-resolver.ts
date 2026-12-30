@@ -531,7 +531,43 @@ export interface InitialModelResult {
 	fallbackMessage: string | undefined;
 }
 
-/** A recommendation may name a model the credential doesn't allow. Try the built-in default next. */
+function parseModelVersion(id: string): [number, number, number] {
+	// Match version numbers like 6.3, 5-5, v4.1, 3.8, ignoring pure date stamps like 20260101.
+	const cleaned = id.replace(/\b20\d{6}\b/g, "").replace(/\b\d+b\b/gi, "");
+	const match = /(?:^|[-_/v])(\d{1,2})(?:[.-](\d{1,2}))?(?:[.-](\d{1,2}))?(?=$|[-_/.])/i.exec(cleaned);
+	if (!match) return [0, 0, 0];
+	return [Number(match[1] ?? 0), Number(match[2] ?? 0), Number(match[3] ?? 0)];
+}
+
+function modelTierRank(id: string): number {
+	const lower = id.toLowerCase();
+	if (/\b(opus|fable|mythos|astra|carbon|ultra|max|pro)\b/.test(lower)) return 4;
+	if (/\b(sol|neon|sonnet|code|coder|reasoning|medium)\b/.test(lower)) return 3;
+	if (/\b(haiku|flash|mini|lite|nano|fast|luna|helium)\b/.test(lower)) return 1;
+	return 2;
+}
+
+/** Dynamically pick the latest flagship non-virtual model from a list of available models. */
+export function selectLatestModel(models: readonly Model<Api>[], provider?: string): Model<Api> | undefined {
+	const candidates = models.filter(
+		(m) => m.api !== "pi-virtual" && (!provider || m.provider.toLowerCase() === provider.toLowerCase()),
+	);
+	if (candidates.length === 0) return undefined;
+	return [...candidates].sort((a, b) => {
+		const va = parseModelVersion(a.id);
+		const vb = parseModelVersion(b.id);
+		for (let i = 0; i < 3; i++) {
+			if (va[i] !== vb[i]) return vb[i] - va[i];
+		}
+		const ta = modelTierRank(a.id);
+		const tb = modelTierRank(b.id);
+		if (ta !== tb) return tb - ta;
+		if (a.reasoning !== b.reasoning) return a.reasoning ? -1 : 1;
+		return b.contextWindow - a.contextWindow;
+	})[0];
+}
+
+/** A recommendation may name a model the credential doesn't allow. Try built-in default, then dynamic latest. */
 export function findProviderDefault(
 	runtime: ModelRuntime,
 	provider: string,
@@ -545,6 +581,7 @@ export function findProviderDefault(
 	}
 	return (
 		models.find((model) => model.id === recommended) ??
+		selectLatestModel(models, provider) ??
 		models.find((model) => model.id === defaultModelPerProvider[provider as KnownProvider])
 	);
 }

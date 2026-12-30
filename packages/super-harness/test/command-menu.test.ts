@@ -106,21 +106,23 @@ describe("Lyra command menu", () => {
 		]);
 	});
 
-	it("orders shuffled commands by category and action on bare / only", async () => {
+	it("orders shuffled visible commands by category on bare / and hides feature-routed commands until typed", async () => {
 		const groups = {
-			Session: "new resume session name tree fork clone compact undo quit",
+			Session: "new resume control session handoff name tree fork clone compact undo quit",
 			"Models & Providers":
 				"model thinking providers accounts fallback health usage budget scoped-models login logout",
-			"Agents & Workflows": "harnesses harness agy parallel factory swarm phased prototype promote",
-			Workspace: "workspaces features decisions pstack performance subscribe",
-			"Memory & Intelligence": "memory learn lessons insights evaluate benchmark improve",
-			"Security & Recovery": "recovery trust high-trust audit",
+			"Agents & Workflows":
+				"go agy council workflow autopilot mission grill prd slice board tdd qa architect nightshift",
+			Workspace: "attach changes pr",
+			"Memory & Intelligence": "memory sync brain context learn",
+			"Security & Recovery": "recovery guardrails permissions trust",
 			"Settings & Utilities": "settings hotkeys reload copy export import share changelog bug",
 		};
 		const expected = Object.entries(groups).flatMap(([group, names]) =>
 			names.split(" ").map((value) => ({ group, value })),
 		);
-		const names = expected.map((item) => item.value);
+		const hidden = ["swarm", "phased", "xray", "friction", "benchmark", "pstack", "high-trust"];
+		const names = [...expected.map((item) => item.value), ...hidden];
 		const shuffled = [...names.filter((_, i) => i % 2 === 1), ...names.filter((_, i) => i % 2 === 0).reverse()];
 		const items = shuffled.map((value) => ({ value, label: value, description: "Original description" }));
 		const wrapped = withLyraCommandMenu({
@@ -130,6 +132,21 @@ describe("Lyra command menu", () => {
 		const result = await wrapped.getSuggestions(["/"], 0, 1, options);
 		if (!result) throw new Error("Expected commands");
 		expect(result.items).toMatchObject(expected);
+		for (const h of hidden) {
+			expect(result.items.some((item) => item.value === h)).toBe(false);
+		}
+
+		// Typing a prefix still surfaces hidden feature-routed commands for direct invocation.
+		const typedWrapped = withLyraCommandMenu({
+			...provider,
+			getSuggestions: vi.fn().mockResolvedValue({
+				prefix: "/xr",
+				items: [{ value: "xray", label: "xray", description: "raw" }],
+			}),
+		});
+		const typedResult = await typedWrapped.getSuggestions(["/xr"], 0, 3, options);
+		expect(typedResult?.items.map((item) => item.value)).toEqual(["xray"]);
+
 		expect(items.map((item) => item.value)).toEqual(shuffled);
 		const list = new SelectList(result.items, result.maxVisible ?? 5, theme);
 		expect(list.render(80)[1]).toContain(theme.description("Start a new session"));
@@ -155,7 +172,7 @@ describe("Lyra command menu", () => {
 
 	it("keeps extensions in provider order and gives ten slots to commands, not headings", async () => {
 		const extensions = ["skill:help", ...Array.from({ length: 10 }, (_, i) => `extra-${9 - i}`)];
-		const values = [...extensions, "usage", "audit", "undo", "agy", "model", "new", "copy", "learn", "pstack"];
+		const values = [...extensions, "usage", "recovery", "undo", "agy", "model", "new", "copy", "learn", "changes"];
 		const items = values.map((value) => ({ value, label: value === "undo" ? "Revert" : value }));
 		const wrapped = withLyraCommandMenu({
 			...provider,
