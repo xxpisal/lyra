@@ -6,7 +6,7 @@ import { resolveIconMode } from "./icons.ts";
 import { formatFactoryMonthReadout } from "./ledger.ts";
 import type { SubHarnessUsage } from "./types.ts";
 
-export const LYRA_VERSION = "1.4.0";
+export const LYRA_VERSION = "1.4.1";
 
 export interface LyraHeaderState {
 	harnessCount: number;

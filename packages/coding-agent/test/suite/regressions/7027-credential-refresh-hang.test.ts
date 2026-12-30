@@ -192,7 +192,7 @@ describe("post-login model discovery", () => {
 
 	it.each([
 		{ models: ["fast", "deepseek-v4.1-flash"], selected: "deepseek-v4.1-flash" },
-		{ models: ["fast", "powerful"], selected: "fast" },
+		{ models: ["fast", "powerful"], selected: "powerful" },
 	])("selects $selected from the refreshed catalog $models", async ({ models, selected }) => {
 		expect(defaultModelPerProvider.radius).toBe("deepseek-v4.1-flash");
 		const login = await startLogin();

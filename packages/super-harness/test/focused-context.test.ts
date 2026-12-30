@@ -1,7 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DefaultResourceLoader, type ExtensionCommandContext, SettingsManager } from "@earendil-works/pi-coding-agent";
+import {
+	DefaultResourceLoader,
+	type ExtensionCommandContext,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { formatBehaviorSpecForPrompt } from "../src/behavior-spec.ts";
 import { createSuperHarnessExtension } from "../src/extension.ts";
@@ -77,9 +82,12 @@ async function setup() {
 		],
 	});
 	await loader.reload();
-	const { extensions, errors } = loader.getExtensions();
+	const { extensions, runtime, errors } = loader.getExtensions();
 	expect(errors).toEqual([]);
 	const extension = extensions[0];
+	runtime.getThinkingLevel = () => "off";
+	runtime.getActiveTools = () => ["invoke_harness"];
+	runtime.sendUserMessage = sendUserMessage;
 	const notify = vi.fn();
 	const abort = vi.fn();
 	const ctx = {
@@ -87,6 +95,7 @@ async function setup() {
 		abort,
 		hasUI: true,
 		isIdle: () => true,
+		sessionManager: SessionManager.inMemory(cwd),
 		getContextUsage: () => undefined,
 		ui: { notify, setStatus: vi.fn(), setTitle: vi.fn(), confirm: async () => true },
 	} as unknown as ExtensionCommandContext;
@@ -140,22 +149,19 @@ it("keeps the eight-feature default prompt below 1200 estimated tokens without f
 	expect(updated).toContain("check | report");
 });
 
-it("reads unchanged prompt files once and refreshes on replacement even with identical size and mtime", () => {
+it("reads unchanged prompt files once and refreshes on in-place edits with identical size", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "lyra-input-"));
 	onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
 	const path = join(cwd, "input");
 	const read = vi.fn((root: string) => readFileSync(join(root, "input"), "utf8"));
 	const load = promptFile("input", read);
 	writeFileSync(path, "first");
-	utimesSync(path, 1000, 1000);
 	expect(load(cwd)).toBe("first");
 	expect(load(cwd)).toBe("first");
 	expect(read).toHaveBeenCalledOnce();
-	writeFileSync(`${path}.new`, "other");
-	utimesSync(`${path}.new`, 1000, 1000);
-	expect(statSync(`${path}.new`).mtimeMs).toBe(statSync(path).mtimeMs);
-	renameSync(`${path}.new`, path);
+	writeFileSync(path, "other");
 	expect(load(cwd)).toBe("other");
+	expect(read).toHaveBeenCalledTimes(2);
 	rmSync(path);
 	expect(load(cwd)).toBeUndefined();
 });

@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-ai/providers/radius-config";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
+import { selectLatestModel } from "../src/core/model-resolver.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 import { getRadiusCreditPool, RADIUS_PROVIDER_ID } from "../src/core/radius.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
@@ -239,14 +240,20 @@ describe("Radius provider", () => {
 				model: scenario === "explicit" ? cached : undefined,
 			});
 			try {
+				const latest = selectLatestModel(
+					session.modelRuntime.getAvailableSnapshot().filter((model) => model.provider === "radius"),
+					"radius",
+				)?.id;
+				const expected =
+					scenario === "recommended" ? "auto" : scenario === "saved" || scenario === "explicit" ? bundled : latest;
 				expect(session.model).toMatchObject({
 					provider: "radius",
-					id: scenario === "recommended" ? "auto" : bundled,
+					id: expected,
 				});
 				expect(fetch).toHaveBeenCalledTimes(["offline", "saved", "explicit"].includes(scenario) ? 0 : 1);
 				expect(modelFallbackMessage).toBe(
 					scenario === "failed"
-						? `Could not refresh the Radius model catalog. Using radius/${bundled}`
+						? `Could not refresh the Radius model catalog. Using radius/${expected}`
 						: undefined,
 				);
 			} finally {

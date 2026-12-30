@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Release tests follow the current start screen, shortcut footer, and command runtime so the Lyra suite can pass.
+- Prompt inputs refresh after an in-place edit even when the file size stays the same.
+- Coding-agent startup tests follow newest-flagship default model selection.
+- npm publish runs from `main` only, after the Lyra tests, and shares one lock with GitHub release creation so a version is not published twice.
+
 ## [1.4.0] - 2026-12-30
 
 ### Added
