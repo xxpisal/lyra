@@ -19,9 +19,18 @@ describe("registerLyraShortcuts", () => {
 		const cycleThinking = vi.fn(() => "Thinking level: high");
 		const toggleDashboard = vi.fn(() => true);
 		const sessionSummary = vi.fn(() => "Model: test | Spend: $0.0000");
-		registerLyraShortcuts(pi, { cycleThinking, toggleDashboard, sessionSummary });
+		const toggleVoice = vi.fn();
+		const paste = new KeybindingsManager().getKeys("app.clipboard.pasteImage").includes("alt+v");
+		registerLyraShortcuts(pi, { cycleThinking, toggleDashboard, sessionSummary, toggleVoice });
 
-		expect([...shortcuts.keys()].sort()).toEqual(["alt+k", "alt+r", "alt+s", "alt+t", "f1"]);
+		expect([...shortcuts.keys()].sort()).toEqual([
+			"alt+k",
+			"alt+r",
+			"alt+s",
+			"alt+t",
+			...(paste ? [] : ["alt+v"]),
+			"f1",
+		]);
 
 		const notify = vi.fn();
 		const custom = vi.fn(async (factory: Parameters<ExtensionContext["ui"]["custom"]>[0]) => {
@@ -42,6 +51,10 @@ describe("registerLyraShortcuts", () => {
 			ui: { notify, custom },
 		} as unknown as ExtensionContext;
 
+		if (!paste) {
+			await shortcuts.get("alt+v")!.handler(ctx);
+			expect(toggleVoice).toHaveBeenCalledExactlyOnceWith(ctx);
+		}
 		await shortcuts.get("f1")!.handler(ctx);
 		expect(custom).toHaveBeenCalledTimes(1);
 

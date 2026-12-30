@@ -155,6 +155,20 @@ For deterministic validation without a model, pass a `StatechartSpec` to `valida
 - `/workspaces on` gives parallel `invoke_harness` tasks separate shallow, detached checkouts of the same committed Git `HEAD` (up to eight tasks). Default: `/workspaces off`. The checkout must be clean, including no untracked files. The temporary directory must be outside the repository. Ignored files and initialized submodules do not come along. Setup failure stops dispatch.
 - `/workspaces list` shows retained directories for the session. Review changes, integrate them and remove copies manually. These [checkouts](src/workspaces.ts) separate edits, not permissions. Do not use isolated copies to verify uncommitted edits in another tree.
 
+### Local voice input
+
+On macOS or Linux, install SoX (`rec`) and whisper.cpp (`whisper-cli`) on your PATH outside the workspace. Use a trusted multilingual whisper.cpp model (not an English-only `.en` model). No tools or models are downloaded automatically.
+
+```sh
+export LYRA_WHISPER_MODEL="$HOME/models/ggml-small.bin"
+export LYRA_VOICE_LANGUAGE=auto  # or en for English, km for Khmer
+lyra
+```
+
+Press **Alt+V** to record and again to stop, or use `/voice` (use the command on WSL, where Alt+V pastes). Allow microphone access for the terminal. **Esc** cancels recording or transcription. Recording stops after two minutes. Review the text appended to the current draft and press Enter to send it. Language detection and transcription quality depend on the model.
+
+Audio and transcription stay local in a private temporary directory removed on completion, cancellation or normal shutdown. A forced termination may leave temporary files. Inline suggestions pause for dictated drafts; submitting the prompt sends its text to the selected provider as usual.
+
 ### Terminal controls
 
 | Control | Effect |

@@ -140,6 +140,7 @@ import {
 	type DetectedVerifyCommand,
 	formatDetectedVerifyForPrompt,
 } from "./verify-detect.ts";
+import { createVoice } from "./voice.ts";
 import { isolateParallel, registerWorkspaces } from "./workspaces.ts";
 
 export const SUPER_HARNESS_SPEC_ENTRY = "super-harness:spec";
@@ -721,6 +722,11 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		let pinnedHarnessId: string | undefined;
 		let activeHarnessLabel: string | undefined;
 		let promptEditor: LyraPromptEditor | undefined;
+		const voice = createVoice();
+		pi.registerCommand("voice", {
+			description: "Start or stop local dictation (Alt+V, Esc cancels)",
+			handler: async (_args, ctx) => voice.toggle(ctx),
+		});
 		let isWorking = false;
 		let workStartedAt = 0;
 		let workTick = 0;
@@ -913,7 +919,8 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			runner?.disposeSessions();
 		};
 		let sessionContext: ExtensionContext | undefined;
-		pi.on("session_tree", (_event, ctx) => {
+		pi.on("session_tree", async (_event, ctx) => {
+			await voice.cancel();
 			sessionContext = ctx;
 			resetSpecialists();
 		});
@@ -1005,7 +1012,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 						onModeCycle: () => cycleLyraMode(ctx),
 						suggestPrompt: async (text, signal) => {
 							const activeModel = ctx.model;
-							if (!activeModel || isWorking || signal.aborted) return undefined;
+							if (!activeModel || isWorking || signal.aborted || !voice.canSuggest()) return undefined;
 							const response = await ctx.modelRegistry
 								.streamSimple(
 									activeModel,
@@ -1383,6 +1390,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 		});
 
 		pi.on("session_shutdown", async () => {
+			await voice.cancel();
 			promptEditor?.clearInlineSuggestion();
 			clearTimeout(titleTimer);
 			settleFactory?.();
@@ -1403,6 +1411,9 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			return errors.length ? undefined : decisions;
 		});
 		const promptVerification = createPromptVerification();
+		pi.on("input", (event, ctx) => {
+			if (event.source === "interactive" && ctx.mode === "tui" && !ctx.ui.getEditorText()) voice.submitted();
+		});
 		pi.on("before_agent_start", (event, ctx) => {
 			ctx.ui.setTitle(windowTitle);
 			const design = event.messageType === "custom" && event.message.customType === "lyra:design";
@@ -2469,6 +2480,7 @@ export function createSuperHarnessExtension(options: SuperHarnessExtensionOption
 			maxConcurrency: () => (canRunFlow() ? specialists.limit : 0),
 		});
 		registerLyraShortcuts(pi, {
+			toggleVoice: voice.toggle,
 			cycleThinking: (ctx) => {
 				const model = ctx.model;
 				if (!model) return "No model selected.";

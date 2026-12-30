@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-30
+
+### Added
+
+- [Local voice input](README.md#local-voice-input) on macOS and Linux. Use Alt+V or `/voice` to dictate an editable draft with SoX and whisper.cpp. Choose English, Khmer or automatic detection. Esc cancels without sending.
+
 ## [1.4.2] - 2026-12-30
 
 ### Added

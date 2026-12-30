@@ -1,8 +1,19 @@
 // Grok-CLI-style interactive shortcuts and quick-reference modal for Lyra.
+import { release } from "node:os";
 import { type ExtensionAPI, type ExtensionContext, keyText } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
+// Windows and WSL reserve Alt+V for paste.
+const voiceShortcut =
+	process.platform === "darwin" ||
+	(process.platform === "linux" &&
+		!process.env.WSL_DISTRO_NAME &&
+		!process.env.WSL_INTEROP &&
+		!process.env.WSLENV &&
+		!/microsoft|wsl/i.test(release()));
+
 export interface LyraShortcutHooks {
+	toggleVoice: (ctx: ExtensionContext) => void;
 	cycleThinking: (ctx: ExtensionContext) => string;
 	toggleDashboard: (ctx: ExtensionContext) => boolean;
 	sessionSummary: (ctx: ExtensionContext) => string;
@@ -20,6 +31,7 @@ function buildShortcutGroups(): ShortcutGroup[] {
 			rows: [
 				["SHIFT+TAB", "Cycle Lyra mode (auto / coding / research / reviewer)"],
 				["ALT+T", "Cycle thinking effort level"],
+				...(!voiceShortcut ? [] : [["ALT+V", "Start / stop dictation (Esc cancels)"] as [string, string]]),
 				["TAB / →", "Accept inline LLM prompt suggestion"],
 				[keyText("app.interrupt").toUpperCase(), "Cancel run / close overlay / exit bash"],
 				["/", "Open grouped command menu (←→ category)"],
@@ -117,6 +129,10 @@ export function registerLyraShortcuts(pi: ExtensionAPI, hooks: LyraShortcutHooks
 			open = false;
 		}
 	};
+
+	if (voiceShortcut) {
+		pi.registerShortcut("alt+v", { description: "Start or stop local dictation", handler: hooks.toggleVoice });
+	}
 
 	pi.registerShortcut("alt+t", {
 		description: "Cycle thinking effort level",
